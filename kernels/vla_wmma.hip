@@ -686,6 +686,26 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
             out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
     }
 }
+typedef _Float16 v16h __attribute__((ext_vector_type(16)));
+
+/* lds_v16 for fp16 operands. */
+__device__ __forceinline__ v16h lds_v16h(const wf16 *p, int lane) {
+    return __builtin_bit_cast(v16h, lds_v16(reinterpret_cast<const uint16_t *>(p), lane));
+}
+
+/* __shfl_xor(x, o) for o < 16 as a DPP row_xmask move (VALU, no LDS traffic). */
+__device__ __forceinline__ float xor16(float x, int o) {
+    const int v = __float_as_int(x);
+    int r;
+    switch (o) {
+    case 1: r = __builtin_amdgcn_mov_dpp(v, 0x161, 0xf, 0xf, false); break;
+    case 2: r = __builtin_amdgcn_mov_dpp(v, 0x162, 0xf, 0xf, false); break;
+    case 4: r = __builtin_amdgcn_mov_dpp(v, 0x164, 0xf, 0xf, false); break;
+    default: r = __builtin_amdgcn_mov_dpp(v, 0x168, 0xf, 0xf, false); break;
+    }
+    return __int_as_float(r);
+}
+
 /* Four f32 to fp16 (round to nearest), packed for one 8-byte LDS store. */
 __device__ __forceinline__ uint2 f4_to_h4(float4 f) {
     const __half2 a = __floats2half2_rn(f.x, f.y), b = __floats2half2_rn(f.z, f.w);
@@ -708,9 +728,9 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
                const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
                int T, int S, int hdiv, float scale, int64_t zq, int64_t zk, int64_t zo,
                int nsplit, float *__restrict__ ws, int og) {
-    constexpr int LD = D + 8;
+    constexpr int LD = D + 8, LDV = BK + 8;
     __shared__ __align__(16) wf16 sk[BK * LD];
-    __shared__ __align__(16) wf16 sv[BK * LD];
+    __shared__ __align__(16) wf16 svt[D * LDV]; /* V transposed: [d][key] */
     __shared__ __align__(16) wf16 sq[WAVES][16 * LD];
     __shared__ __align__(16) wf16 sp[WAVES][16 * BK];
 
@@ -735,10 +755,10 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
         *reinterpret_cast<uint2 *>(sq[wave] + r * LD + d) = f4_to_h4(qq);
     }
 
-    wm::fragment<wm::accumulator, 16, 16, 16, float> fo[D / 16];
+    v8f fo[D / 16];
 #pragma unroll
     for (int j = 0; j < D / 16; ++j)
-        wm::fill_fragment(fo[j], 0.0f);
+        fo[j] = (v8f){};
     float row_max[8], row_sum[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
@@ -756,23 +776,24 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
                 vv = *reinterpret_cast<const float4 *>(v + (size_t)g * v_ld + d);
             }
             *reinterpret_cast<uint2 *>(sk + r * LD + d) = f4_to_h4(kk);
-            *reinterpret_cast<uint2 *>(sv + r * LD + d) = f4_to_h4(vv);
+            svt[(d + 0) * LDV + r] = (wf16)vv.x;
+            svt[(d + 1) * LDV + r] = (wf16)vv.y;
+            svt[(d + 2) * LDV + r] = (wf16)vv.z;
+            svt[(d + 3) * LDV + r] = (wf16)vv.w;
         }
         __syncthreads();
 
-        wm::fragment<wm::accumulator, 16, 16, 16, float> fs[BK / 16];
+        v8f fs[BK / 16];
 #pragma unroll
         for (int t = 0; t < BK / 16; ++t)
-            wm::fill_fragment(fs[t], 0.0f);
+            fs[t] = (v8f){};
 #pragma unroll
         for (int i = 0; i < D / 16; ++i) {
-            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fq;
-            wm::load_matrix_sync(fq, sq[wave] + i * 16, LD);
+            const v16h fq = lds_v16h(sq[wave] + col * LD + i * 16, lane);
 #pragma unroll
             for (int t = 0; t < BK / 16; ++t) {
-                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::col_major> fk;
-                wm::load_matrix_sync(fk, sk + t * 16 * LD + i * 16, LD);
-                wm::mma_sync(fs[t], fq, fk, fs[t]);
+                const v16h fk = lds_v16h(sk + (t * 16 + col) * LD + i * 16, lane);
+                fs[t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(fq, fk, fs[t]);
             }
         }
 
@@ -785,12 +806,12 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
 #pragma unroll
             for (int t = 0; t < BK / 16; ++t) {
                 const int g = k0 + t * 16 + col;
-                sc[t] = g < s_end ? fs[t].x[i] * scale : -INFINITY;
+                sc[t] = g < s_end ? fs[t][i] * scale : -INFINITY;
                 mx = fmaxf(mx, sc[t]);
             }
 #pragma unroll
             for (int o = 1; o < 16; o <<= 1)
-                mx = fmaxf(mx, __shfl_xor(mx, o));
+                mx = fmaxf(mx, xor16(mx, o));
             const float nm = fmaxf(row_max[i], mx);
             const float ref = nm == -INFINITY ? 0.0f : nm;
             alpha[i] = expf(row_max[i] - ref);
@@ -803,7 +824,7 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
             }
 #pragma unroll
             for (int o = 1; o < 16; o <<= 1)
-                ps += __shfl_xor(ps, o);
+                ps += xor16(ps, o);
             row_sum[i] = row_sum[i] * alpha[i] + ps;
             row_max[i] = nm;
         }
@@ -811,17 +832,15 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
         for (int j = 0; j < D / 16; ++j)
 #pragma unroll
             for (int i = 0; i < 8; ++i)
-                fo[j].x[i] *= alpha[i];
+                fo[j][i] *= alpha[i];
 
 #pragma unroll
         for (int t = 0; t < BK / 16; ++t) {
-            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fp;
-            wm::load_matrix_sync(fp, sp[wave] + t * 16, BK);
+            const v16h fp = lds_v16h(sp[wave] + col * BK + t * 16, lane);
 #pragma unroll
             for (int j = 0; j < D / 16; ++j) {
-                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::row_major> fv;
-                wm::load_matrix_sync(fv, sv + t * 16 * LD + j * 16, LD);
-                wm::mma_sync(fo[j], fp, fv, fo[j]);
+                const v16h fv = lds_v16h(svt + (j * 16 + col) * LDV + t * 16, lane);
+                fo[j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(fp, fv, fo[j]);
             }
         }
     }
@@ -837,7 +856,7 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
 #pragma unroll
             for (int j = 0; j < D / 16; ++j)
                 if (j * 16 + col < DR)
-                    po[j * 16 + col] = fo[j].x[i];
+                    po[j * 16 + col] = fo[j][i];
             if (col == 0) {
                 float *ml = ws + (size_t)nsplit * T * DR + ((size_t)sp_i * T + qrow) * 2;
                 ml[0] = row_max[i];
@@ -850,7 +869,7 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
 #pragma unroll
         for (int j = 0; j < D / 16; ++j)
             if (j * 16 + col < DR)
-                o[j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
+                o[j * 16 + col] = f2bf_w(fo[j][i] * inv);
     }
 }
 
@@ -870,13 +889,22 @@ __global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restri
         L += p[1] * expf(p[0] - ref);
     }
     const float inv = L > 0.0f ? 1.0f / L : 0.0f;
-    for (int d = threadIdx.x; d < DR; d += blockDim.x) {
-        float o = 0.0f;
+    __shared__ float wsh[64];
+    for (int s = threadIdx.x; s < nsplit; s += blockDim.x)
+        wsh[s] = expf(ml[((size_t)s * T + row) * 2] - ref);
+    __syncthreads();
+    /* DR % 4 == 0 */
+    for (int d = threadIdx.x * 4; d < DR; d += blockDim.x * 4) {
+        float4 o = make_float4(0.f, 0.f, 0.f, 0.f);
         for (int s = 0; s < nsplit; ++s) {
-            const float w = expf(ml[((size_t)s * T + row) * 2] - ref);
-            o += ws[((size_t)s * T + row) * DR + d] * w;
+            const float w = wsh[s];
+            const float4 p = *reinterpret_cast<const float4 *>(ws + ((size_t)s * T + row) * DR + d);
+            o.x += p.x * w; o.y += p.y * w; o.z += p.z * w; o.w += p.w * w;
         }
-        out[d] = f2bf_w(o * inv);
+        out[d + 0] = f2bf_w(o.x * inv);
+        out[d + 1] = f2bf_w(o.y * inv);
+        out[d + 2] = f2bf_w(o.z * inv);
+        out[d + 3] = f2bf_w(o.w * inv);
     }
 }
 
@@ -1430,7 +1458,7 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
         int ns = split_env > 0 ? split_env : 1;
         if (split_env <= 0 && Hq == 1 && batch == 1 && blocks < 80)
             ns = (80 + blocks - 1) / blocks;
-        ns = min(ns, max(1, S / (2 * bk)));
+        ns = min(min(ns, 64), max(1, S / (2 * bk))); /* 64: k_flash_combine weights */
         if (Hq != 1 || batch != 1 || !ws || (size_t)ns * T * (head_dim + 2) > ws_floats)
             ns = 1;
         return ns;
@@ -1454,7 +1482,7 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
         return -1;
     }
     if (ns > 1)
-        k_flash_combine<<<T, 128, 0, s>>>(ws, out, out_ld, og, T, head_dim, ns);
+        k_flash_combine<<<T, 64, 0, s>>>(ws, out, out_ld, og, T, head_dim, ns);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
