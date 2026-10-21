@@ -127,6 +127,26 @@ k_gemm_bf16_wmma(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X,
  * the same weight tile in L2. Needs K % BK == 0 and 16-byte aligned rows
  * (ldx % 8 == 0).
  */
+typedef unsigned v4u __attribute__((ext_vector_type(4)));
+typedef unsigned v8u __attribute__((ext_vector_type(8)));
+typedef short v16s __attribute__((ext_vector_type(16)));
+typedef float v8f __attribute__((ext_vector_type(8)));
+
+/*
+ * One lane's 16 bf16 of a WMMA A/B operand straight from LDS: two 16-byte
+ * reads instead of rocWMMA's one read plus 4 ds_swizzle per fragment. Lanes
+ * 16-31 hold k 8..15 then 0..7, the order rocWMMA's swizzle produces; the
+ * hardware sums the upper-half rows in that order, so keeping it keeps the
+ * results bitwise identical to the rocWMMA path.
+ */
+__device__ __forceinline__ v16s lds_v16(const uint16_t *p, int lane) {
+    const v4u a = reinterpret_cast<const v4u *>(p)[0];
+    const v4u b = reinterpret_cast<const v4u *>(p)[1];
+    const bool up = lane >= 16;
+    const v4u lo = up ? b : a, hi = up ? a : b;
+    return __builtin_bit_cast(v16s, __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7));
+}
+
 template <int BM, int BN, int WM, int WN, int BK = 32>
 __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
@@ -137,7 +157,7 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     constexpr int WCOLS = BN / WN;
     constexpr int FM = WM / 16, FN = WN / 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per row, rows per pass */
-    constexpr int AV = BM / RPP, BV = BN / RPP; /* uint4 per thread */
+    constexpr int AV = BM / RPP, BV = BN / RPP; /* v4u per thread */
     static_assert(BM % RPP == 0 && BN % RPP == 0, "tile rows");
     __shared__ __align__(16) uint16_t as[2][BM * LDK];
     __shared__ __align__(16) uint16_t bs[2][BN * LDK];
@@ -146,26 +166,26 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     const int r0 = blockIdx.x * BM, n0 = blockIdx.y * BN;
 
     const int lr = tid / TPR, lk = (tid % TPR) * 8;
-    const uint4 *ag[AV];
-    const uint4 *bg[BV];
+    const v4u *ag[AV];
+    const v4u *bg[BV];
 #pragma unroll
     for (int v = 0; v < AV; ++v)
-        ag[v] = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + lr + RPP * v, T - 1) * ldx + lk);
+        ag[v] = reinterpret_cast<const v4u *>(X + (size_t)min(r0 + lr + RPP * v, T - 1) * ldx + lk);
 #pragma unroll
     for (int v = 0; v < BV; ++v)
-        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + RPP * v, N - 1) * ldw + lk);
+        bg[v] = reinterpret_cast<const v4u *>(W + (size_t)min(n0 + lr + RPP * v, N - 1) * ldw + lk);
 
-    wm::fragment<wm::accumulator, 16, 16, 16, float> acc[FM][FN];
+    v8f acc[FM][FN];
 #pragma unroll
     for (int i = 0; i < FM; ++i)
 #pragma unroll
         for (int j = 0; j < FN; ++j)
-            wm::fill_fragment(acc[i][j], 0.0f);
+            acc[i][j] = (v8f){};
 
     const int nk = K / BK;
     /* rot staggers the K start per block so concurrent blocks spread over channels */
     const int k0 = rot ? (int)((blockIdx.x * 7u + blockIdx.y * 13u) % (unsigned)nk) : 0;
-    uint4 ra[AV], rb[BV];
+    v4u ra[AV], rb[BV];
 #pragma unroll
     for (int v = 0; v < AV; ++v) ra[v] = ag[v][k0 * BK / 8];
 #pragma unroll
@@ -174,10 +194,10 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
         const int buf = kt & 1;
 #pragma unroll
         for (int v = 0; v < AV; ++v)
-            *reinterpret_cast<uint4 *>(&as[buf][(lr + RPP * v) * LDK + lk]) = ra[v];
+            *reinterpret_cast<v4u *>(&as[buf][(lr + RPP * v) * LDK + lk]) = ra[v];
 #pragma unroll
         for (int v = 0; v < BV; ++v)
-            *reinterpret_cast<uint4 *>(&bs[buf][(lr + RPP * v) * LDK + lk]) = rb[v];
+            *reinterpret_cast<v4u *>(&bs[buf][(lr + RPP * v) * LDK + lk]) = rb[v];
         __syncthreads();
         if (kt + 1 < nk) {
             int kn = k0 + kt + 1;
@@ -189,25 +209,18 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
         }
 #pragma unroll
         for (int kk = 0; kk < BK; kk += 16) {
-            wm::fragment<wm::matrix_a, 16, 16, 16, wbf16, wm::row_major> fa[FM];
-            wm::fragment<wm::matrix_b, 16, 16, 16, wbf16, wm::col_major> fb[FN];
+            v16s fa[FM], fb[FN];
 #pragma unroll
             for (int i = 0; i < FM; ++i)
-                wm::load_matrix_sync(fa[i],
-                                     reinterpret_cast<const wbf16 *>(
-                                         &as[buf][(wr * WM + i * 16) * LDK + kk]),
-                                     LDK);
+                fa[i] = lds_v16(&as[buf][(wr * WM + i * 16 + (lane & 15)) * LDK + kk], lane);
 #pragma unroll
             for (int j = 0; j < FN; ++j)
-                wm::load_matrix_sync(fb[j],
-                                     reinterpret_cast<const wbf16 *>(
-                                         &bs[buf][(wc * WN + j * 16) * LDK + kk]),
-                                     LDK);
+                fb[j] = lds_v16(&bs[buf][(wc * WN + j * 16 + (lane & 15)) * LDK + kk], lane);
 #pragma unroll
             for (int i = 0; i < FM; ++i)
 #pragma unroll
                 for (int j = 0; j < FN; ++j)
-                    wm::mma_sync(acc[i][j], fa[i], fb[j], acc[i][j]);
+                    acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(fa[i], fb[j], acc[i][j]);
         }
     }
 
@@ -228,7 +241,7 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
                         const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
                         if (row < T)
                             static_cast<uint16_t *>(Yv)[(size_t)row * ldy + c] = f2bf_w(
-                                gelu_w(acc[i][2 * jj].x[e], 0) * acc[i][2 * jj + 1].x[e]);
+                                gelu_w(acc[i][2 * jj][e], 0) * acc[i][2 * jj + 1][e]);
                     }
                 }
             return;
@@ -247,7 +260,7 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
                 const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
                 if (row >= T)
                     continue;
-                const float a = bias ? acc[i][j].x[e] + b : acc[i][j].x[e];
+                const float a = bias ? acc[i][j][e] + b : acc[i][j][e];
                 const size_t o = (size_t)row * ldy + n;
                 if (epi == VK_EPI_F32) {
                     float *y = static_cast<float *>(Yv) + o;
@@ -402,9 +415,6 @@ __global__ void k_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K) {
     const int kt = (int)(tile % (K / 16)), nt = (int)(tile / (K / 16));
     P[i] = W[(int64_t)(nt * 16 + c) * K + kt * 16 + kk];
 }
-
-typedef short v16s __attribute__((ext_vector_type(16)));
-typedef float v8f __attribute__((ext_vector_type(8)));
 
 __device__ __forceinline__ v16s ld_v16(const uint16_t *p) {
     const uint4 lo = reinterpret_cast<const uint4 *>(p)[0];
