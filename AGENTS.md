@@ -18,13 +18,17 @@ ggml or chase a multi-backend runtime here.
 
 ## Build
 
-No Makefile yet. When it exists, `HIP_ARCH` is required on every build except
-`make clean` (same rule as h3-hip.c):
+`HIP_ARCH` is required on every build except `make clean` (same rule as
+h3-hip.c):
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc)
+make HIP_ARCH=gfx1151 test   # kernel unit checks + numeric gate vs vla.cpp CPU
 make clean
 ```
+
+Any numeric change must keep `tests/run_gate.sh` passing (graph == eager
+bitwise, cos / max|delta| vs `ref.f32`). Performance ledger: `docs/smolvla.md`.
 
 After changing arch, always `make clean` before rebuilding.
 

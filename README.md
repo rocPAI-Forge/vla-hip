@@ -22,4 +22,21 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 
 ## Status
 
-Scaffold only. Build, kernels, and first SmolVLA forward are next.
+SmolVLA runs end to end on gfx1151 and passes the CPU numeric gate
+(cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
+
+| views | HIP (graph) | vla.cpp CPU | speedup |
+|-------|-------------|-------------|---------|
+| 1 | 45.2 ms | 265.5 ms | 5.9x |
+| 2 | 62.0 ms | 548.5 ms | 8.8x |
+
+```bash
+make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
+./vla-hip --gguf smolvla-libero.gguf --inputs tests/data/front --out actions.f32
+make HIP_ARCH=gfx1151 test     # kernel checks + gate (needs vla.cpp ref data)
+./bench/bench.sh
+```
+
+Inputs are a directory of raw files: `image<i>.rgb` (u8 HWC), `tokens.i32`,
+`state.f32`, `noise.f32`. Design notes, the performance ledger and runtime
+switches are in [docs/smolvla.md](docs/smolvla.md).

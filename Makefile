@@ -55,14 +55,15 @@ tests/test_kernels.o: tests/test_kernels.hip
 tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.o
 	$(HIPCC) -o $@ $^ $(LDLIBS)
 
-test: vla-hip tests/test_kernels tests/*.o tests/*.d
-	./tests/test_kernels tests/*.o tests/*.d
+test: vla-hip tests/test_kernels
+	./tests/test_kernels
 	./tests/run_gate.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh
 
 clean:
-	rm -f vla-hip vla-oracle tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o
+	rm -f vla-hip vla-oracle tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+		tests/*.o tests/*.d
 
--include $(wildcard src/*.d kernels/*.d)
+-include $(wildcard src/*.d kernels/*.d tests/*.d)
