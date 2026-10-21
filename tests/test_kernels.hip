@@ -1,0 +1,251 @@
+/*
+ * Kernel unit checks against a double-precision host reference:
+ * vk_gemm_bf16 / vk_gemm_f32 over the shapes SmolVLA uses, and the two WMMA
+ * attention kernels against exact softmax attention on the same fp16 inputs.
+ */
+#include "vla_kernels.h"
+
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+#define CK(x)                                                                          \
+    do {                                                                               \
+        hipError_t e_ = (x);                                                           \
+        if (e_ != hipSuccess) {                                                        \
+            fprintf(stderr, "%s:%d %s\n", __FILE__, __LINE__, hipGetErrorString(e_)); \
+            exit(1);                                                                   \
+        }                                                                              \
+    } while (0)
+
+static uint32_t rng = 12345u;
+static float frand() {
+    rng = rng * 1664525u + 1013904223u;
+    return ((rng >> 8) * (1.0f / 16777216.0f)) * 2.f - 1.f;
+}
+static uint16_t to_bf16(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
+}
+static float from_bf16(uint16_t b) {
+    uint32_t u = (uint32_t)b << 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+static float from_half(float f) { return __half2float(__float2half_rn(f)); }
+
+template <class T> static T *dev(const std::vector<T> &h, size_t slack = 1 << 20) {
+    T *d;
+    CK(hipMalloc(&d, h.size() * sizeof(T) + slack));
+    CK(hipMemset(d, 0, h.size() * sizeof(T) + slack));
+    CK(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice));
+    return d;
+}
+
+static int fails = 0;
+
+static void report(const char *what, double max_rel, double tol) {
+    const int ok = max_rel <= tol;
+    fails += !ok;
+    printf("%-44s max_rel=%.2e (tol %.0e) %s\n", what, max_rel, tol, ok ? "ok" : "FAIL");
+}
+
+/* f32 = 2 selects the packed-weight bf16 path. */
+static void test_gemm(int T, int N, int K, int ldx, float beta, int f32) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * ldx), y0((size_t)T * N);
+    for (auto &v : w) v = frand() * 0.05f;
+    for (auto &v : x) v = frand();
+    for (auto &v : y0) v = frand();
+    std::vector<uint16_t> wb(w.size()), xb(x.size());
+    for (size_t i = 0; i < w.size(); ++i) { wb[i] = to_bf16(w[i]); if (f32 != 1) w[i] = from_bf16(wb[i]); }
+    for (size_t i = 0; i < x.size(); ++i) { xb[i] = to_bf16(x[i]); if (f32 != 1) x[i] = from_bf16(xb[i]); }
+
+    float *dy = dev(y0);
+    int rc;
+    if (f32 == 2) {
+        uint16_t *dw = dev(wb), *dp = dev(wb), *dx = dev(xb);
+        rc = vk_pack_bf16(dw, dp, N, K, 0);
+        if (!rc)
+            rc = vk_gemm_bf16_packed(dp, dx, ldx, dy, N, N, K, T, beta, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(dw)); CK(hipFree(dp)); CK(hipFree(dx));
+    } else if (f32) {
+        float *dw = dev(w), *dx = dev(x);
+        rc = vk_gemm_f32(dw, dx, ldx, dy, N, N, K, T, beta, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(dw)); CK(hipFree(dx));
+    } else {
+        uint16_t *dw = dev(wb), *dx = dev(xb);
+        rc = vk_gemm_bf16(dw, dx, ldx, dy, N, N, K, T, beta, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(dw)); CK(hipFree(dx));
+    }
+    std::vector<float> y(y0.size());
+    CK(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+    CK(hipFree(dy));
+    double mr = 0, scale = 0;
+    std::vector<double> ref(y.size());
+    for (int t = 0; t < T; ++t)
+        for (int n = 0; n < N; ++n) {
+            double s = 0;
+            for (int k = 0; k < K; ++k) s += (double)x[(size_t)t * ldx + k] * w[(size_t)n * K + k];
+            ref[(size_t)t * N + n] = s + (beta != 0.f ? y0[(size_t)t * N + n] : 0.0);
+            scale = fmax(scale, fabs(ref[(size_t)t * N + n]));
+        }
+    for (size_t i = 0; i < y.size(); ++i) mr = fmax(mr, fabs(y[i] - ref[i]) / scale);
+    char what[96];
+    snprintf(what, sizeof what, "gemm_%s T=%d N=%d K=%d ldx=%d beta=%g%s",
+             f32 == 2 ? "packed" : f32 ? "f32" : "bf16",
+             T, N, K, ldx, beta, rc ? " (unsupported)" : "");
+    /* f32 accumulation error grows like sqrt(K) */
+    report(what, rc ? 1.0 : mr, 5e-7 * sqrt((double)K));
+}
+
+/* Exact attention on the fp16-rounded q/k/v the kernels see. */
+static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
+    const int D = 64, qld = Hq * D, kld = Hkv * D;
+    std::vector<float> q((size_t)T * qld), k((size_t)S * kld), v((size_t)S * kld), mask;
+    for (auto &a : q) a = from_half(frand() * 2.f);
+    for (auto &a : k) a = from_half(frand() * 2.f);
+    for (auto &a : v) a = from_half(frand());
+    if (masked) {
+        mask.resize((size_t)T * S);
+        for (int i = 0; i < T; ++i)
+            for (int j = 0; j < S; ++j)
+                mask[(size_t)i * S + j] = (j > S - T + i || (j % 7 == 3 && i != j)) ? -INFINITY : 0.f;
+    }
+    const float scale = 0.125f;
+    std::vector<uint16_t> out((size_t)T * qld);
+    float *dq = dev(q), *dk = dev(k), *dv = dev(v), *dm = masked ? dev(mask) : nullptr;
+    uint16_t *dout = dev(out);
+    int rc;
+    if (kv16) {
+        std::vector<uint16_t> kh(k.size()), vh(v.size());
+        uint16_t *dk16 = dev(kh), *dv16 = dev(vh);
+        vk_f32_to_f16_2d(dk, kld, dk16, kld, S, kld, 0);
+        vk_f32_to_f16_2d(dv, kld, dv16, kld, S, kld, 0);
+        rc = vk_attn_kv16(dq, qld, dk16, dv16, kld, dm, dout, qld, T, S, Hq, Hkv, scale, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(dk16)); CK(hipFree(dv16));
+    } else {
+        rc = vk_flash_attn(dq, qld, dk, kld, dv, kld, dm, dout, qld, T, S, Hq, Hkv, scale, 1, 0,
+                           0, 0, 0);
+        CK(hipDeviceSynchronize());
+    }
+    CK(hipMemcpy(out.data(), dout, out.size() * 2, hipMemcpyDeviceToHost));
+    double mr = 0;
+    std::vector<double> sc(S);
+    for (int h = 0; h < Hq; ++h) {
+        const int hk = h / (Hq / Hkv);
+        for (int i = 0; i < T; ++i) {
+            double mx = -INFINITY;
+            for (int j = 0; j < S; ++j) {
+                double s = 0;
+                for (int d = 0; d < D; ++d)
+                    s += (double)q[(size_t)i * qld + h * D + d] * k[(size_t)j * kld + hk * D + d];
+                s = s * scale + (masked ? mask[(size_t)i * S + j] : 0.f);
+                sc[j] = s;
+                mx = fmax(mx, s);
+            }
+            double den = 0;
+            for (int j = 0; j < S; ++j) { sc[j] = exp(sc[j] - mx); den += sc[j]; }
+            for (int d = 0; d < D; ++d) {
+                double o = 0;
+                for (int j = 0; j < S; ++j) o += sc[j] * v[(size_t)j * kld + hk * D + d];
+                o /= den;
+                const double got = from_bf16(out[(size_t)i * qld + h * D + d]);
+                mr = fmax(mr, fabs(got - o));
+            }
+        }
+    }
+    CK(hipFree(dq)); CK(hipFree(dk)); CK(hipFree(dv)); CK(hipFree(dout));
+    if (dm) CK(hipFree(dm));
+    char what[96];
+    snprintf(what, sizeof what, "%s T=%d S=%d Hq=%d Hkv=%d mask=%d%s",
+             kv16 ? "attn_kv16" : "flash_attn", T, S, Hq, Hkv, masked, rc ? " (unsupported)" : "");
+    /* |v| <= 1; bf16 output rounding is 2^-9 and P is fp16 */
+    report(what, rc ? 1.0 : mr, 6e-3);
+}
+
+/* Effective weight bandwidth of the T <= 64 GEMM at the denoise shapes. */
+static int g_packed = 1;
+static void gemm_any(const uint16_t *w, const uint16_t *x, int ldx, float *y, int N, int K, int T) {
+    if (g_packed)
+        vk_gemm_bf16_packed(w, x, ldx, y, N, N, K, T, 0.f, 0);
+    else
+        vk_gemm_bf16(w, x, ldx, y, N, N, K, T, 0.f, 0);
+}
+
+static void bench_gemm(int T, int N, int K) {
+    std::vector<uint16_t> wb((size_t)N * K, 0x3c00), xb((size_t)T * K, 0x3c00);
+    std::vector<float> y((size_t)T * N, 0.f);
+    uint16_t *dw = dev(wb), *dx = dev(xb);
+    float *dy = dev(y);
+    /* rotate over enough weight copies to defeat the 32 MB last-level cache */
+    const int copies = (int)(256.0e6 / (wb.size() * 2.0)) + 1;
+    std::vector<uint16_t *> ws(copies);
+    for (int c = 0; c < copies; ++c) ws[c] = dev(wb, 0);
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    for (int i = 0; i < copies; ++i) gemm_any(ws[i], dx, K, dy, N, K, T);
+    const int iters = copies * 4;
+    CK(hipEventRecord(a, 0));
+    for (int i = 0; i < iters; ++i) gemm_any(ws[i % copies], dx, K, dy, N, K, T);
+    CK(hipEventRecord(b, 0));
+    CK(hipEventSynchronize(b));
+    float ms;
+    CK(hipEventElapsedTime(&ms, a, b));
+    const double us = ms * 1e3 / iters;
+    printf("bench gemm_bf16 T=%d N=%-5d K=%-5d %7.2f us  %6.1f GB/s\n", T, N, K, us,
+           wb.size() * 2.0 / us * 1e-3);
+    for (auto p : ws) CK(hipFree(p));
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--bench")) {
+        g_packed = !(argc > 2 && !strcmp(argv[2], "--unpacked"));
+        bench_gemm(50, 1600, 480);
+        bench_gemm(50, 960, 480);
+        bench_gemm(50, 480, 960);
+        bench_gemm(50, 2560, 480);
+        bench_gemm(50, 480, 1280);
+        return 0;
+    }
+    /* denoise, prefix (1 and 2 views), vision, odd shapes */
+    test_gemm(50, 1600, 480, 480, 0.f, 0);
+    test_gemm(50, 480, 1280, 1280, 1.f, 0);
+    test_gemm(50, 32, 480, 480, 0.f, 0);
+    test_gemm(113, 5120, 960, 960, 0.f, 0);
+    test_gemm(177, 960, 2560, 2560, 1.f, 0);
+    test_gemm(1024, 2304, 768, 768, 0.f, 0);
+    test_gemm(2048, 768, 3072, 3072, 1.f, 0);
+    test_gemm(128, 960, 12288, 12288, 0.f, 0);
+    test_gemm(37, 48, 64, 96, 1.f, 0);
+    test_gemm(50, 1600, 480, 480, 0.f, 2);
+    test_gemm(50, 480, 1280, 1280, 1.f, 2);
+    test_gemm(50, 480, 960, 960, 1.f, 2);
+    test_gemm(50, 32, 480, 960, 0.f, 2);
+    test_gemm(7, 48, 64, 96, 1.f, 2);
+    test_gemm(64, 2560, 480, 480, 0.f, 2);
+    test_gemm(50, 480, 960, 960, 0.f, 1);
+    test_gemm(1024, 768, 768, 768, 0.f, 1);
+    test_gemm(113, 320, 320, 320, 0.f, 1);
+    test_gemm(1, 960, 32, 32, 0.f, 1);
+
+    test_attn(1024, 1024, 12, 12, 0, 0);
+    test_attn(50, 163, 15, 5, 1, 0);
+    test_attn(50, 163, 15, 5, 1, 1);
+    test_attn(113, 113, 15, 5, 1, 1);
+    test_attn(50, 113, 15, 5, 0, 1);
+    test_attn(7, 5, 15, 5, 0, 1);
+
+    printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
+    return fails ? 1 : 0;
+}

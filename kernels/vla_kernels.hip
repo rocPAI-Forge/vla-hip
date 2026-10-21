@@ -1,0 +1,479 @@
+#include "vla_kernels.h"
+
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+#include <math.h>
+
+#ifndef VLA_WAVE
+#error "VLA_WAVE must be set from HIP_ARCH (32 on RDNA, 64 on CDNA)"
+#endif
+
+#define HD 64
+
+/* Round-to-nearest-even, the same rounding ggml applies before a BF16 GEMM. */
+__device__ __forceinline__ uint16_t f2bf(float f) {
+    const uint32_t u = __float_as_uint(f);
+    if ((u & 0x7fffffffu) > 0x7f800000u)
+        return (uint16_t)((u >> 16) | 64);
+    return (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
+}
+
+__device__ __forceinline__ float wave_sum(float v) {
+    for (int o = VLA_WAVE / 2; o > 0; o >>= 1)
+        v += __shfl_xor(v, o);
+    return v;
+}
+
+__device__ __forceinline__ float wave_max(float v) {
+    for (int o = VLA_WAVE / 2; o > 0; o >>= 1)
+        v = fmaxf(v, __shfl_xor(v, o));
+    return v;
+}
+
+/* blockDim.x must be a multiple of VLA_WAVE and at most 1024. */
+__device__ float block_sum(float v) {
+    __shared__ float sh[32];
+    const int lane = threadIdx.x % VLA_WAVE, w = threadIdx.x / VLA_WAVE;
+    const int nw = blockDim.x / VLA_WAVE;
+    v = wave_sum(v);
+    __syncthreads();
+    if (lane == 0)
+        sh[w] = v;
+    __syncthreads();
+    v = (int)threadIdx.x < nw ? sh[threadIdx.x] : 0.f;
+    if (w == 0)
+        v = wave_sum(v);
+    if (threadIdx.x == 0)
+        sh[0] = v;
+    __syncthreads();
+    return sh[0];
+}
+
+__device__ float block_max(float v) {
+    __shared__ float sh[32];
+    const int lane = threadIdx.x % VLA_WAVE, w = threadIdx.x / VLA_WAVE;
+    const int nw = blockDim.x / VLA_WAVE;
+    v = wave_max(v);
+    __syncthreads();
+    if (lane == 0)
+        sh[w] = v;
+    __syncthreads();
+    v = (int)threadIdx.x < nw ? sh[threadIdx.x] : -INFINITY;
+    if (w == 0)
+        v = wave_max(v);
+    if (threadIdx.x == 0)
+        sh[0] = v;
+    __syncthreads();
+    return sh[0];
+}
+
+static inline unsigned nblk(int64_t n, int bs) {
+    return (unsigned)((n + bs - 1) / bs);
+}
+
+/* ------------------------------------------------------------------------ */
+
+__global__ void k_f32_to_bf16(const float *x, uint16_t *y, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        y[i] = f2bf(x[i]);
+}
+
+extern "C" void vk_f32_to_bf16(const float *x, uint16_t *y, int64_t n, hipStream_t s) {
+    k_f32_to_bf16<<<nblk(n, 256), 256, 0, s>>>(x, y, n);
+}
+
+__global__ void k_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb, int cols,
+                          float eps) {
+    const float *xr = x + (int64_t)blockIdx.x * cols;
+    float ss = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        ss += xr[c] * xr[c];
+    ss = block_sum(ss);
+    const float scale = 1.0f / sqrtf(ss / (float)cols + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float y = (xr[c] * scale) * w[c];
+        if (yf)
+            yf[(int64_t)blockIdx.x * cols + c] = y;
+        if (yb)
+            yb[(int64_t)blockIdx.x * cols + c] = f2bf(y);
+    }
+}
+
+extern "C" void vk_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb, int rows,
+                           int cols, float eps, hipStream_t s) {
+    k_rmsnorm<<<rows, 256, 0, s>>>(x, w, yf, yb, cols, eps);
+}
+
+__global__ void k_layernorm(const float *x, const float *w, const float *b, float *yf,
+                            uint16_t *yb, int cols, float eps) {
+    const float *xr = x + (int64_t)blockIdx.x * cols;
+    float sum = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        sum += xr[c];
+    const float mean = block_sum(sum) / (float)cols;
+    float var = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float d = xr[c] - mean;
+        var += d * d;
+    }
+    var = block_sum(var) / (float)cols;
+    const float scale = 1.0f / sqrtf(var + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float y = ((xr[c] - mean) * scale) * w[c] + b[c];
+        if (yf)
+            yf[(int64_t)blockIdx.x * cols + c] = y;
+        if (yb)
+            yb[(int64_t)blockIdx.x * cols + c] = f2bf(y);
+    }
+}
+
+extern "C" void vk_layernorm(const float *x, const float *w, const float *b, float *yf,
+                             uint16_t *yb, int rows, int cols, float eps, hipStream_t s) {
+    k_layernorm<<<rows, 256, 0, s>>>(x, w, b, yf, yb, cols, eps);
+}
+
+__global__ void k_bias(float *x, const float *b, int rows, int cols, int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    x[(int64_t)r * ld + c] += b[c];
+}
+
+extern "C" void vk_bias(float *x, const float *b, int rows, int cols, int ld, hipStream_t s) {
+    k_bias<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, rows, cols, ld);
+}
+
+__device__ __forceinline__ float silu(float x) {
+    return x / (1.0f + expf(-x));
+}
+
+__global__ void k_bias_silu(float *x, const float *b, int rows, int cols, int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    float *p = &x[(int64_t)r * ld + c];
+    *p = silu(*p + b[c]);
+}
+
+extern "C" void vk_bias_silu(float *x, const float *b, int rows, int cols, int ld, hipStream_t s) {
+    k_bias_silu<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, rows, cols, ld);
+}
+
+__device__ __forceinline__ float gelu_tanh(float x) {
+    const float k = 0.79788456080286535587989211986876f;
+    return 0.5f * x * (1.0f + tanhf(k * x * (1.0f + 0.044715f * x * x)));
+}
+
+__global__ void k_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
+                                 int fp16_lut) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    float v = x[i] + b[i % cols];
+    if (fp16_lut) {
+        if (v <= -10.0f)
+            v = 0.0f;
+        else if (v < 10.0f)
+            v = __half2float(__float2half_rn(gelu_tanh(__half2float(__float2half_rn(v)))));
+    } else {
+        v = gelu_tanh(v);
+    }
+    y[i] = f2bf(v);
+}
+
+extern "C" void vk_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
+                                  int fp16_lut, hipStream_t s) {
+    k_bias_gelu_bf16<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, y, rows, cols,
+                                                                    fp16_lut);
+}
+
+__global__ void k_silu_mul_bf16(const float *gu, uint16_t *y, int rows, int inter) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * inter)
+        return;
+    const int64_t r = i / inter, c = i % inter;
+    const float g = gu[r * 2 * inter + c], u = gu[r * 2 * inter + inter + c];
+    y[i] = f2bf(silu(g) * u);
+}
+
+extern "C" void vk_silu_mul_bf16(const float *gu, uint16_t *y, int rows, int inter,
+                                 hipStream_t s) {
+    k_silu_mul_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gu, y, rows, inter);
+}
+
+/* One thread per (t, h, pair). theta follows ggml's iterated theta *= theta_scale. */
+__global__ void k_rope_neox(const float *src, int src_ld, float *dst, int dst_ld,
+                            const int32_t *pos, int T, int H, float theta_scale) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int half = HD / 2;
+    if (i >= (int64_t)T * H * half)
+        return;
+    const int ic = (int)(i % half);
+    const int h  = (int)((i / half) % H);
+    const int t  = (int)(i / ((int64_t)half * H));
+    float theta = (float)pos[t];
+    for (int k = 0; k < ic; ++k)
+        theta *= theta_scale;
+    const float c = cosf(theta), sn = sinf(theta);
+    const float *xs = src + (int64_t)t * src_ld + h * HD;
+    float *xd = dst + (int64_t)t * dst_ld + h * HD;
+    const float x0 = xs[ic], x1 = xs[ic + half];
+    xd[ic]        = x0 * c - x1 * sn;
+    xd[ic + half] = x0 * sn + x1 * c;
+}
+
+extern "C" void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld,
+                             const int32_t *pos, int T, int H, float base, hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)HD);
+    const int64_t n = (int64_t)T * H * (HD / 2);
+    k_rope_neox<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, dst, dst_ld, pos, T, H, theta_scale);
+}
+
+__device__ __forceinline__ uint16_t f2h_bits(float f) {
+    const __half h = __float2half_rn(f);
+    return *reinterpret_cast<const uint16_t *>(&h);
+}
+
+/* One thread per (token, head slot, rotary pair); slots are nq q-heads, nkv k-heads, nkv v-heads. */
+__global__ void k_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
+                            int nkv, float theta_scale, float *q, int q_ld, float *k, float *v,
+                            int kv_ld, uint16_t *k16, uint16_t *v16) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int half = HD / 2, slots = nq + 2 * nkv;
+    if (i >= (int64_t)T * slots * half)
+        return;
+    const int ic = (int)(i % half);
+    const int hs = (int)((i / half) % slots);
+    const int t  = (int)(i / ((int64_t)half * slots));
+    const float *xs = qkv + (int64_t)t * qkv_ld + hs * HD;
+    const float x0 = xs[ic], x1 = xs[ic + half];
+    if (hs >= nq + nkv) {
+        const int64_t o = (int64_t)t * kv_ld + (hs - nq - nkv) * HD + ic;
+        v[o] = x0;
+        v[o + half] = x1;
+        if (v16) {
+            v16[o] = f2h_bits(x0);
+            v16[o + half] = f2h_bits(x1);
+        }
+        return;
+    }
+    float theta = (float)pos[t];
+    for (int kk = 0; kk < ic; ++kk)
+        theta *= theta_scale;
+    const float c = cosf(theta), sn = sinf(theta);
+    const float y0 = x0 * c - x1 * sn, y1 = x0 * sn + x1 * c;
+    if (hs < nq) {
+        float *xd = q + (int64_t)t * q_ld + hs * HD;
+        xd[ic] = y0;
+        xd[ic + half] = y1;
+        return;
+    }
+    const int64_t o = (int64_t)t * kv_ld + (hs - nq) * HD + ic;
+    k[o] = y0;
+    k[o + half] = y1;
+    if (k16) {
+        k16[o] = f2h_bits(y0);
+        k16[o + half] = f2h_bits(y1);
+    }
+}
+
+extern "C" void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
+                             int nkv, float base, float *q, int q_ld, float *k, float *v,
+                             int kv_ld, uint16_t *k16, uint16_t *v16, hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)HD);
+    const int64_t n = (int64_t)T * (nq + 2 * nkv) * (HD / 2);
+    k_qkv_store<<<nblk(n, 256), 256, 0, s>>>(qkv, qkv_ld, pos, T, nq, nkv, theta_scale, q, q_ld,
+                                             k, v, kv_ld, k16, v16);
+}
+
+__global__ void k_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows,
+                         int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    dst[(int64_t)r * dst_ld + c] = src[(int64_t)r * src_ld + c];
+}
+
+extern "C" void vk_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows,
+                          int cols, hipStream_t s) {
+    k_copy2d<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(src, src_ld, dst, dst_ld, rows,
+                                                            cols);
+}
+
+__global__ void k_scale(const float *src, float *dst, int64_t n, float scale) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        dst[i] = src[i] * scale;
+}
+
+extern "C" void vk_scale(const float *src, float *dst, int64_t n, float scale, hipStream_t s) {
+    k_scale<<<nblk(n, 256), 256, 0, s>>>(src, dst, n, scale);
+}
+
+/* One block per (query, q-head); scores for all S keys live in LDS. */
+#define ATT_THREADS 128
+__global__ void __launch_bounds__(ATT_THREADS)
+k_attention(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+            const float *mask, uint16_t *out, int out_ld, int S, int Hq, int Hkv, float scale) {
+    extern __shared__ float sc[];
+    __shared__ float qs[HD];
+    __shared__ float red[ATT_THREADS];
+    const int t = blockIdx.x, h = blockIdx.y, hk = h / (Hq / Hkv);
+    const int tid = threadIdx.x;
+    if (tid < HD)
+        qs[tid] = q[(int64_t)t * q_ld + h * HD + tid];
+    __syncthreads();
+
+    float lmax = -INFINITY;
+    for (int j = tid; j < S; j += ATT_THREADS) {
+        const float4 *kr = (const float4 *)(k + (int64_t)j * k_ld + hk * HD);
+        float acc = 0.f;
+#pragma unroll
+        for (int d4 = 0; d4 < HD / 4; ++d4) {
+            const float4 kk = kr[d4];
+            acc += qs[4 * d4 + 0] * kk.x;
+            acc += qs[4 * d4 + 1] * kk.y;
+            acc += qs[4 * d4 + 2] * kk.z;
+            acc += qs[4 * d4 + 3] * kk.w;
+        }
+        float s = acc * scale;
+        if (mask)
+            s += mask[(int64_t)t * S + j];
+        sc[j] = s;
+        lmax = fmaxf(lmax, s);
+    }
+    const float m = block_max(lmax);
+    float lsum = 0.f;
+    for (int j = tid; j < S; j += ATT_THREADS) {
+        const float e = expf(sc[j] - m);
+        sc[j] = e;
+        lsum += e;
+    }
+    const float sum = block_sum(lsum);
+
+    const int d = tid & (HD - 1), part = tid / HD;
+    float acc = 0.f;
+    for (int j = part; j < S; j += ATT_THREADS / HD)
+        acc += sc[j] * v[(int64_t)j * v_ld + hk * HD + d];
+    red[tid] = acc;
+    __syncthreads();
+    if (tid < HD) {
+        float o = 0.f;
+        for (int p = 0; p < ATT_THREADS / HD; ++p)
+            o += red[p * HD + tid];
+        out[(int64_t)t * out_ld + h * HD + tid] = f2bf(o / sum);
+    }
+}
+
+extern "C" void vk_attention_bf16out(const float *q, int q_ld, const float *k, int k_ld,
+                                     const float *v, int v_ld, const float *mask, uint16_t *out,
+                                     int out_ld, int T, int S, int Hq, int Hkv, float scale,
+                                     hipStream_t s) {
+    dim3 grid((unsigned)T, (unsigned)Hq);
+    k_attention<<<grid, ATT_THREADS, (size_t)S * sizeof(float), s>>>(
+        q, q_ld, k, k_ld, v, v_ld, mask, out, out_ld, S, Hq, Hkv, scale);
+}
+
+__global__ void k_softmax_rows(float *x, int cols, float scale) {
+    float *xr = x + (int64_t)blockIdx.x * cols;
+    float lmax = -INFINITY;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        lmax = fmaxf(lmax, xr[c] * scale);
+    const float m = block_max(lmax);
+    float lsum = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float e = expf(xr[c] * scale - m);
+        xr[c] = e;
+        lsum += e;
+    }
+    const float inv = 1.0f / block_sum(lsum);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        xr[c] *= inv;
+}
+
+extern "C" void vk_softmax_rows(float *x, int rows, int cols, float scale, hipStream_t s) {
+    k_softmax_rows<<<rows, 256, 0, s>>>(x, cols, scale);
+}
+
+__global__ void k_im2col_patch(const float *chw, float *out, int side, int patch) {
+    const int grid = side / patch, pd = 3 * patch * patch;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)grid * grid * pd)
+        return;
+    const int p = (int)(i / pd), e = (int)(i % pd);
+    const int c = e / (patch * patch), kh = (e / patch) % patch, kw = e % patch;
+    const int r = p / grid, cc = p % grid;
+    out[i] = chw[((int64_t)c * side + (r * patch + kh)) * side + cc * patch + kw];
+}
+
+extern "C" void vk_im2col_patch(const float *chw, float *out, int side, int patch,
+                                hipStream_t s) {
+    const int grid = side / patch;
+    const int64_t n = (int64_t)grid * grid * 3 * patch * patch;
+    k_im2col_patch<<<nblk(n, 256), 256, 0, s>>>(chw, out, side, patch);
+}
+
+__global__ void k_bias_pos(float *y, const float *b, const float *pos, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        y[i] = (y[i] + b[i % cols]) + pos[i];
+}
+
+extern "C" void vk_bias_pos(float *y, const float *b, const float *pos, int rows, int cols,
+                            hipStream_t s) {
+    k_bias_pos<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(y, b, pos, rows, cols);
+}
+
+__global__ void k_rgb_to_chw(const uint8_t *rgb, float *chw, int side) {
+    const int64_t n = (int64_t)side * side;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= 3 * n)
+        return;
+    const int c = (int)(i / n);
+    const int64_t px = i % n;
+    chw[i] = ((float)rgb[px * 3 + c] / 255.0f - 0.5f) / 0.5f;
+}
+
+extern "C" void vk_rgb_to_chw(const uint8_t *rgb, float *chw, int side, hipStream_t s) {
+    const int64_t n = 3 * (int64_t)side * side;
+    k_rgb_to_chw<<<nblk(n, 256), 256, 0, s>>>(rgb, chw, side);
+}
+
+/*
+ * Token (c/sc) + (grid/sc)*(r/sc), feature h + H*(c%sc) + H*sc*(r%sc), for the
+ * input patch at row r, column c of the grid. This is the order ggml's two
+ * reshape/permute pairs produce.
+ */
+__global__ void k_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)grid * grid * H)
+        return;
+    const int h = (int)(i % H);
+    const int p = (int)(i / H);
+    const int r = p / grid, c = p % grid;
+    const int g2 = grid / sc;
+    const int64_t tok = (c / sc) + (int64_t)g2 * (r / sc);
+    const int64_t f = h + (int64_t)H * (c % sc) + (int64_t)H * sc * (r % sc);
+    y[tok * ((int64_t)H * sc * sc) + f] = f2bf(x[i]);
+}
+
+extern "C" void vk_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H,
+                                      hipStream_t s) {
+    const int64_t n = (int64_t)grid * grid * H;
+    k_pixel_shuffle_bf16<<<nblk(n, 256), 256, 0, s>>>(x, y, grid, sc, H);
+}
+
+__global__ void k_euler(float *x, const float *v, const float *b, int rows, int cols, float dt) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        x[i] = x[i] + (v[i] + b[i % cols]) * dt;
+}
+
+extern "C" void vk_euler(float *x, const float *v, const float *b, int rows, int cols, float dt,
+                         hipStream_t s) {
+    k_euler<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, v, b, rows, cols, dt);
+}

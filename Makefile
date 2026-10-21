@@ -1,0 +1,68 @@
+HIPCC := hipcc
+CC := gcc
+ROCM_PATH ?= /opt/rocm
+
+# No hardware probe. Pass HIP_ARCH to match the GPU you are building for:
+#   gfx1151  Strix Halo (RDNA 3.5, wave32)
+#   gfx90a   MI210 / MI250X (CDNA2, wave64)
+#   gfx942   MI300X (CDNA3, wave64)
+ifneq ($(MAKECMDGOALS),clean)
+  ifndef HIP_ARCH
+    $(error HIP_ARCH is required. Supported: gfx1151 (Strix Halo), gfx90a (MI210/MI250X), gfx942 (MI300X). Example: make HIP_ARCH=gfx1151)
+  endif
+endif
+
+ifneq ($(filter gfx11% gfx12%,$(HIP_ARCH)),)
+  VLA_WAVE := 32
+else
+  VLA_WAVE := 64
+endif
+
+# vla.cpp CPU build that provides libvla.so for the numeric oracle.
+VLA_CPP_DIR   ?= /home/amd/Repo/vla.cpp
+VLA_CPP_BUILD ?= $(VLA_CPP_DIR)/build-cpu
+
+CFLAGS := -std=c11 -O3 -MMD -MP -Wall -Wextra -Wshadow -D_GNU_SOURCE \
+	-D__HIP_PLATFORM_AMD__ -Isrc -Ikernels -I$(ROCM_PATH)/include
+HIPFLAGS := -std=c++17 -O3 -MMD -MP -Wall -Isrc -Ikernels \
+	-DVLA_WAVE=$(VLA_WAVE) --offload-arch=$(HIP_ARCH)
+LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
+
+LIB_OBJ := src/gguf.o src/io.o src/smolvla.o kernels/vla_kernels.o kernels/vla_wmma.o
+
+.PHONY: all clean oracle test bench
+
+all: vla-hip
+
+vla-hip: src/vla_cli.o $(LIB_OBJ)
+	$(HIPCC) -o $@ $^ $(LDLIBS)
+
+oracle: vla-oracle
+
+vla-oracle: tools/oracle.c src/io.c
+	$(CC) -std=c11 -O2 -Wall -D_GNU_SOURCE -Isrc -I$(VLA_CPP_DIR)/include -o $@ $^ \
+		-L$(VLA_CPP_BUILD) -Wl,-rpath,$(VLA_CPP_BUILD) -Wl,-rpath,$(VLA_CPP_BUILD)/bin -lvla -lm
+
+src/%.o: src/%.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+kernels/%.o: kernels/%.hip
+	$(HIPCC) $(HIPFLAGS) -c -o $@ $<
+
+tests/test_kernels.o: tests/test_kernels.hip
+	$(HIPCC) $(HIPFLAGS) -c -o $@ $<
+
+tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.o
+	$(HIPCC) -o $@ $^ $(LDLIBS)
+
+test: vla-hip tests/test_kernels tests/*.o tests/*.d
+	./tests/test_kernels tests/*.o tests/*.d
+	./tests/run_gate.sh
+
+bench: vla-hip vla-oracle
+	./bench/bench.sh
+
+clean:
+	rm -f vla-hip vla-oracle tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o
+
+-include $(wildcard src/*.d kernels/*.d)

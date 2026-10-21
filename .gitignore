@@ -19,6 +19,7 @@ __pycache__/
 *.so
 *.a
 build/
-vla
-vla_*
+/vla-hip
+/vla-oracle
+/tests/test_kernels
 .DS_Store

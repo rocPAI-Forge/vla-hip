@@ -1,0 +1,885 @@
+/*
+ * SmolVLA forward on HIP: SigLIP tower -> pixel shuffle -> 32-layer VLM prefix
+ * (K/V kept resident) -> 10 Euler steps of the 32-layer action expert.
+ *
+ * The numeric contract follows vla.cpp's CPU path: BF16 weights multiply BF16
+ * activations (rounded to nearest even) with f32 accumulation, F32 weights take
+ * an f32 GEMM, and norms, RoPE, softmax and the residual stream stay f32.
+ */
+#include "smolvla.h"
+
+#include "gguf.h"
+#include "vla_kernels.h"
+
+#include <hip/hip_runtime_api.h>
+#include <hipblas/hipblas.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK_HIP(x)                                                                   \
+    do {                                                                               \
+        hipError_t e_ = (x);                                                           \
+        if (e_ != hipSuccess) {                                                        \
+            fprintf(stderr, "vla-hip: %s:%d %s: %s\n", __FILE__, __LINE__, #x,        \
+                    hipGetErrorString(e_));                                            \
+            exit(3);                                                                   \
+        }                                                                              \
+    } while (0)
+
+#define CHECK_BLAS(x)                                                                  \
+    do {                                                                               \
+        hipblasStatus_t e_ = (x);                                                      \
+        if (e_ != HIPBLAS_STATUS_SUCCESS) {                                            \
+            fprintf(stderr, "vla-hip: %s:%d %s: hipblas status %d\n", __FILE__,       \
+                    __LINE__, #x, (int)e_);                                            \
+            exit(3);                                                                   \
+        }                                                                              \
+    } while (0)
+
+#define HDIM 64
+
+typedef struct {
+    uint16_t *wqkv, *wo, *wgu, *wdown; /* bf16 [out][in] */
+    float *ln_in, *ln_post;
+    float *wk_x, *wv_x;                /* expert cross layers: f32 [kv][kv] */
+    int self_attn;
+} lm_layer;
+
+typedef struct {
+    uint16_t *wqkv, *wo, *wfc1, *wfc2;
+    float *bqkv, *bo, *bfc1, *bfc2;
+    float *ln1w, *ln1b, *ln2w, *ln2b;
+} vit_layer;
+
+struct vla_hip {
+    vla_hip_opts opts;
+    gguf_file g;
+    hipStream_t stream;
+    hipblasHandle_t blas;
+    int use_blas; /* VLA_HIP_BLAS=1: hipBLAS GEMMs and the f32 reference attention */
+    int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 reference attention only */
+    int ex_packed; /* expert bf16 weights are fragment-major (vk_pack_bf16) */
+
+    /* config */
+    int hidden, inter, n_q, n_kv, n_layers, vocab;
+    int ex_h, ex_inter, chunk, steps, max_state, max_action, real_state, real_action;
+    int self_every, n_lang;
+    float norm_eps, rms_eps, rope_base;
+    double min_period, max_period;
+    int vit_h, vit_layers, vit_heads, vit_inter, side, patch, shuffle, n_img_tok;
+    float vit_eps;
+    int grid, n_patch;
+    int max_views;
+
+    /* weights */
+    vit_layer *vit;
+    float *patch_w, *patch_b, *pos, *post_lnw, *post_lnb;
+    uint16_t *mm_fc;
+    lm_layer *vlm, *ex;
+    float *ex_norm;
+    float *w_state, *b_state, *w_ain, *b_ain, *w_at1, *b_at1, *w_at2, *b_at2, *w_aout, *b_aout;
+    float *state_mean, *state_std, *action_mean, *action_std;
+    const uint16_t *tok_emb; /* host mmap, [vocab][hidden] bf16 */
+
+    /* time embedding tiles, [steps][chunk][ex_h] */
+    float *time_tiles;
+
+    /* activations */
+    uint8_t *d_rgb;
+    float *d_chw, *d_cols, *d_hv, *d_big, *d_scores, *d_img_emb;
+    uint16_t *d_vb, *d_shuf;
+    float *d_hpre, *d_qkv, *d_q, *d_gu, *d_tmpk, *d_tmpv;
+    uint16_t *d_xb, *d_attn;
+    float **d_kfull, **d_vfull;  /* even expert layers: [n_prefix + chunk][kv] */
+    float **d_krep, **d_vrep;    /* odd expert layers: [n_prefix][kv] */
+    uint16_t **d_k16, **d_v16;   /* fp16 copies of kfull / krep per layer */
+    uint16_t *d_tmpk16, *d_tmpv16;
+    float *d_lang, *d_state;
+    float *d_mask_pre, *d_mask_full, *d_mask_pfx;
+    int32_t *d_pos_pre, *d_pos_full, *d_pos_reb;
+    float *d_x, *d_h, *d_hn, *d_vt, *d_at, *d_mlp1;
+    uint16_t *d_exb, *d_ex_attn;
+    float *d_ex_qkv, *d_ex_q, *d_ex_gu;
+
+    /* graph cache, keyed by view count */
+    hipGraphExec_t graph[VLA_MAX_VIEWS + 1];
+    hipEvent_t ev[4];
+};
+
+/* ---------------------------------------------------------------------------- */
+
+/* Tail slack covers the WMMA GEMM reading a partial last row tile. */
+#define DM_SLACK ((size_t)512 << 10)
+
+static void *dmalloc(size_t n) {
+    void *p = NULL;
+    CHECK_HIP(hipMalloc(&p, n + DM_SLACK));
+    /* hipMemset is async on the null stream, which our non-blocking stream does not wait on */
+    CHECK_HIP(hipMemset(p, 0, n + DM_SLACK));
+    CHECK_HIP(hipDeviceSynchronize());
+    return p;
+}
+
+static const gguf_tensor *need_t(vla_hip *m, const char *name) {
+    const gguf_tensor *t = gguf_find(&m->g, name);
+    if (!t) {
+        fprintf(stderr, "vla-hip: missing tensor %s\n", name);
+        exit(2);
+    }
+    return t;
+}
+
+static float *up_f32(vla_hip *m, const char *name, int64_t expect) {
+    const gguf_tensor *t = need_t(m, name);
+    const int64_t n = gguf_nelem(t);
+    if (expect && n != expect) {
+        fprintf(stderr, "vla-hip: %s has %lld elements, expected %lld\n", name, (long long)n,
+                (long long)expect);
+        exit(2);
+    }
+    float *h = malloc((size_t)n * 4);
+    if (gguf_read_f32(t, h))
+        exit(2);
+    float *d = dmalloc((size_t)n * 4);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)n * 4, hipMemcpyHostToDevice));
+    free(h);
+    return d;
+}
+
+static float *host_f32(vla_hip *m, const char *name, int64_t expect) {
+    const gguf_tensor *t = need_t(m, name);
+    if (gguf_nelem(t) != expect) {
+        fprintf(stderr, "vla-hip: %s size mismatch\n", name);
+        exit(2);
+    }
+    float *h = malloc((size_t)expect * 4);
+    if (gguf_read_f32(t, h))
+        exit(2);
+    return h;
+}
+
+/* Concatenates bf16 [out_i][in] matrices along out into one device matrix. */
+static uint16_t *up_bf16_cat(vla_hip *m, const char **names, int n, int64_t in) {
+    int64_t rows = 0;
+    for (int i = 0; i < n; ++i) {
+        const gguf_tensor *t = need_t(m, names[i]);
+        if (t->type != GGUF_T_BF16 || t->ne[0] != in) {
+            fprintf(stderr, "vla-hip: %s: expected bf16 with %lld inputs\n", names[i],
+                    (long long)in);
+            exit(2);
+        }
+        rows += t->ne[1];
+    }
+    uint16_t *d = dmalloc((size_t)(rows * in) * 2);
+    int64_t off = 0;
+    for (int i = 0; i < n; ++i) {
+        const gguf_tensor *t = need_t(m, names[i]);
+        CHECK_HIP(hipMemcpy(d + off, t->data, t->nbytes, hipMemcpyHostToDevice));
+        off += t->ne[1] * in;
+    }
+    return d;
+}
+
+static uint16_t *up_bf16(vla_hip *m, const char *name, int64_t in) {
+    const char *names[1] = { name };
+    return up_bf16_cat(m, names, 1, in);
+}
+
+/* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
+static uint16_t *pack_bf16(vla_hip *m, uint16_t *W, int N, int K) {
+    uint16_t *P = dmalloc((size_t)N * K * 2);
+    if (vk_pack_bf16(W, P, N, K, m->stream)) {
+        fprintf(stderr, "vla-hip: cannot pack %dx%d expert weight\n", N, K);
+        exit(2);
+    }
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    CHECK_HIP(hipFree(W));
+    return P;
+}
+
+/* Concatenates f32 vectors (biases) into one device vector. */
+static float *up_f32_cat(vla_hip *m, const char **names, int n) {
+    int64_t total = 0;
+    for (int i = 0; i < n; ++i)
+        total += gguf_nelem(need_t(m, names[i]));
+    float *h = malloc((size_t)total * 4);
+    int64_t off = 0;
+    for (int i = 0; i < n; ++i) {
+        const gguf_tensor *t = need_t(m, names[i]);
+        gguf_read_f32(t, h + off);
+        off += gguf_nelem(t);
+    }
+    float *d = dmalloc((size_t)total * 4);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)total * 4, hipMemcpyHostToDevice));
+    free(h);
+    return d;
+}
+
+/* ---------------------------------------------------------------------------- */
+
+/* Y[T][out] (+)= X[T][in] . W^T, W bf16 [out][in], X bf16 at row stride ldx. */
+static void gemm_bf16(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y,
+                      int ldy, int out, int in, int T, float beta) {
+    if (!m->use_blas && !vk_gemm_bf16(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
+        return;
+    const float alpha = 1.0f;
+    CHECK_BLAS(hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W,
+                             HIP_R_16BF, in, X, HIP_R_16BF, ldx, &beta, Y, HIP_R_32F, ldy,
+                             HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+}
+
+/* Expert-weight GEMM: packed weights when m->ex_packed. */
+static void gemm_ex(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
+                    int out, int in, int T, float beta) {
+    if (!m->ex_packed) {
+        gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
+        return;
+    }
+    if (vk_gemm_bf16_packed(W, X, ldx, Y, ldy, out, in, T, beta, m->stream)) {
+        fprintf(stderr, "vla-hip: packed GEMM %dx%d (T=%d) unsupported\n", out, in, T);
+        exit(3);
+    }
+}
+
+/* Same with f32 W [out][in] and f32 X. */
+static void gemm_f32(vla_hip *m, const float *W, const float *X, int ldx, float *Y, int ldy,
+                     int out, int in, int T, float beta) {
+    if (!m->use_blas && !vk_gemm_f32(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
+        return;
+    const float alpha = 1.0f;
+    CHECK_BLAS(hipblasSgemm(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W, in, X,
+                            ldx, &beta, Y, ldy));
+}
+
+/* LM attention: fp16 K/V cache on WMMA targets, f32 K/V otherwise. */
+static void attention(vla_hip *m, const float *q, int q_ld, const float *k, const float *v,
+                      const uint16_t *k16, const uint16_t *v16, int kv_ld, const float *mask,
+                      uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv, float scale) {
+    if (!m->attn_f32 && !vk_attn_kv16(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S, Hq, Hkv,
+                                      scale, m->stream))
+        return;
+    vk_attention_bf16out(q, q_ld, k, kv_ld, v, kv_ld, mask, out, out_ld, T, S, Hq, Hkv, scale,
+                         m->stream);
+}
+
+static int n_prefix_of(const vla_hip *m, int n_views) {
+    return n_views * m->n_img_tok + m->n_lang + 1;
+}
+
+/* ---------------------------------------------------------------------------- */
+
+static void load_config(vla_hip *m) {
+    gguf_file *g = &m->g;
+    m->hidden      = (int)gguf_u(g, "smolvla.hidden", 0);
+    m->inter       = (int)gguf_u(g, "smolvla.intermediate", 0);
+    m->n_q         = (int)gguf_u(g, "smolvla.n_q_heads", 0);
+    m->n_kv        = (int)gguf_u(g, "smolvla.n_kv_heads", 0);
+    m->n_layers    = (int)gguf_u(g, "smolvla.n_layers", 0);
+    m->vocab       = (int)gguf_u(g, "smolvla.vocab_size", 0);
+    m->ex_h        = (int)gguf_u(g, "smolvla.expert_h", 0);
+    m->ex_inter    = (int)gguf_u(g, "smolvla.expert_inter", 0);
+    m->chunk       = (int)gguf_u(g, "smolvla.chunk_size", 0);
+    m->steps       = (int)gguf_u(g, "smolvla.num_steps", 0);
+    m->max_state   = (int)gguf_u(g, "smolvla.max_state_dim", 0);
+    m->max_action  = (int)gguf_u(g, "smolvla.max_action_dim", 0);
+    m->real_state  = (int)gguf_u(g, "smolvla.real_state_dim", 0);
+    m->real_action = (int)gguf_u(g, "smolvla.real_action_dim", 0);
+    m->self_every  = (int)gguf_u(g, "smolvla.self_attn_every_n_layers", 0);
+    m->n_lang      = (int)gguf_u(g, "smolvla.tokenizer_max_length", 0);
+    m->min_period  = gguf_f(g, "smolvla.min_period", 4e-3);
+    m->max_period  = gguf_f(g, "smolvla.max_period", 4.0);
+    m->norm_eps    = (float)gguf_f(g, "smolvla.norm_eps", 1e-8);
+    m->rms_eps     = 1e-5f;
+    m->rope_base   = 10000.f;
+    m->vit_h       = (int)gguf_u(g, "smolvla.vit_hidden", 768);
+    m->vit_layers  = (int)gguf_u(g, "smolvla.vit_layers", 12);
+    m->vit_heads   = (int)gguf_u(g, "smolvla.vit_heads", 12);
+    m->vit_inter   = (int)gguf_u(g, "smolvla.vit_inter", 3072);
+    m->side        = (int)gguf_u(g, "smolvla.image_size", 512);
+    m->patch       = (int)gguf_u(g, "smolvla.patch_size", 16);
+    m->shuffle     = (int)gguf_u(g, "smolvla.vit_pixel_shuffle", 4);
+    m->n_img_tok   = (int)gguf_u(g, "smolvla.n_img_tokens", 64);
+    m->vit_eps     = (float)gguf_f(g, "smolvla.vit_ln_eps", 1e-6);
+    m->grid        = m->side / m->patch;
+    m->n_patch     = m->grid * m->grid;
+    if (!m->hidden || !m->n_layers || m->n_q * HDIM != m->hidden || m->n_q % m->n_kv ||
+        m->vit_h / m->vit_heads != HDIM || (m->grid / m->shuffle) * (m->grid / m->shuffle) != m->n_img_tok) {
+        fprintf(stderr, "vla-hip: unsupported SmolVLA geometry\n");
+        exit(2);
+    }
+}
+
+static void load_weights(vla_hip *m) {
+    char a[160], b[160], c[160];
+    const int H = m->vit_h, kv = m->n_kv * HDIM;
+
+    m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
+    for (int i = 0; i < m->vit_layers; ++i) {
+        vit_layer *L = &m->vit[i];
+        snprintf(a, sizeof a, "vit.blk.%d.attn_q.weight", i);
+        snprintf(b, sizeof b, "vit.blk.%d.attn_k.weight", i);
+        snprintf(c, sizeof c, "vit.blk.%d.attn_v.weight", i);
+        const char *qkv[3] = { a, b, c };
+        L->wqkv = up_bf16_cat(m, qkv, 3, H);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_q.bias", i);
+        snprintf(b, sizeof b, "vit.blk.%d.attn_k.bias", i);
+        snprintf(c, sizeof c, "vit.blk.%d.attn_v.bias", i);
+        L->bqkv = up_f32_cat(m, qkv, 3);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_o.weight", i); L->wo = up_bf16(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_o.bias", i);   L->bo = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.fc1.weight", i);    L->wfc1 = up_bf16(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.fc1.bias", i);      L->bfc1 = up_f32(m, a, m->vit_inter);
+        snprintf(a, sizeof a, "vit.blk.%d.fc2.weight", i);    L->wfc2 = up_bf16(m, a, m->vit_inter);
+        snprintf(a, sizeof a, "vit.blk.%d.fc2.bias", i);      L->bfc2 = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln1.weight", i);    L->ln1w = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln1.bias", i);      L->ln1b = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln2.weight", i);    L->ln2w = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln2.bias", i);      L->ln2b = up_f32(m, a, H);
+    }
+    m->patch_w  = up_f32(m, "vit.patch_embd.weight", (int64_t)H * 3 * m->patch * m->patch);
+    m->patch_b  = up_f32(m, "vit.patch_embd.bias", H);
+    m->pos      = up_f32(m, "vit.pos_embd", (int64_t)H * m->n_patch);
+    m->post_lnw = up_f32(m, "vit.post_ln.weight", H);
+    m->post_lnb = up_f32(m, "vit.post_ln.bias", H);
+    m->mm_fc    = up_bf16(m, "mm.fc.weight", (int64_t)H * m->shuffle * m->shuffle);
+
+    m->vlm = calloc((size_t)m->n_layers, sizeof(lm_layer));
+    m->ex  = calloc((size_t)m->n_layers, sizeof(lm_layer));
+    for (int i = 0; i < m->n_layers; ++i) {
+        lm_layer *L = &m->vlm[i];
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_q.weight", i);
+        snprintf(b, sizeof b, "vlm.blk.%d.attn_k.weight", i);
+        snprintf(c, sizeof c, "vlm.blk.%d.attn_v.weight", i);
+        const char *qkv[3] = { a, b, c };
+        L->wqkv = up_bf16_cat(m, qkv, 3, m->hidden);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_o.weight", i);   L->wo = up_bf16(m, a, m->hidden);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_gate.weight", i);
+        snprintf(b, sizeof b, "vlm.blk.%d.ffn_up.weight", i);
+        const char *gu[2] = { a, b };
+        L->wgu = up_bf16_cat(m, gu, 2, m->hidden);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_down.weight", i); L->wdown = up_bf16(m, a, m->inter);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_norm.weight", i); L->ln_in = up_f32(m, a, m->hidden);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_norm.weight", i);  L->ln_post = up_f32(m, a, m->hidden);
+
+        lm_layer *E = &m->ex[i];
+        E->self_attn = m->self_every > 0 && i % m->self_every == 0;
+        if (E->self_attn) {
+            snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i);
+            snprintf(b, sizeof b, "aex.blk.%d.attn_k.weight", i);
+            snprintf(c, sizeof c, "aex.blk.%d.attn_v.weight", i);
+            const char *eqkv[3] = { a, b, c };
+            E->wqkv = up_bf16_cat(m, eqkv, 3, m->ex_h);
+        } else {
+            snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i); E->wqkv = up_bf16(m, a, m->ex_h);
+            snprintf(a, sizeof a, "aex.blk.%d.attn_k.weight", i); E->wk_x = up_f32(m, a, (int64_t)kv * kv);
+            snprintf(a, sizeof a, "aex.blk.%d.attn_v.weight", i); E->wv_x = up_f32(m, a, (int64_t)kv * kv);
+        }
+        snprintf(a, sizeof a, "aex.blk.%d.attn_o.weight", i);   E->wo = up_bf16(m, a, m->hidden);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_gate.weight", i);
+        snprintf(b, sizeof b, "aex.blk.%d.ffn_up.weight", i);
+        const char *egu[2] = { a, b };
+        E->wgu = up_bf16_cat(m, egu, 2, m->ex_h);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_down.weight", i); E->wdown = up_bf16(m, a, m->ex_inter);
+        snprintf(a, sizeof a, "aex.blk.%d.attn_norm.weight", i); E->ln_in = up_f32(m, a, m->ex_h);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_norm.weight", i);  E->ln_post = up_f32(m, a, m->ex_h);
+        if (m->ex_packed) {
+            const int qrows = E->self_attn ? m->hidden + 2 * kv : m->hidden;
+            E->wqkv  = pack_bf16(m, E->wqkv, qrows, m->ex_h);
+            E->wo    = pack_bf16(m, E->wo, m->ex_h, m->hidden);
+            E->wgu   = pack_bf16(m, E->wgu, 2 * m->ex_inter, m->ex_h);
+            E->wdown = pack_bf16(m, E->wdown, m->ex_h, m->ex_inter);
+        }
+    }
+    m->ex_norm = up_f32(m, "aex.output_norm.weight", m->ex_h);
+    m->w_state = up_f32(m, "state_proj.weight", (int64_t)m->max_state * m->hidden);
+    m->b_state = up_f32(m, "state_proj.bias", m->hidden);
+    m->w_ain   = up_f32(m, "action_in_proj.weight", (int64_t)m->max_action * m->ex_h);
+    m->b_ain   = up_f32(m, "action_in_proj.bias", m->ex_h);
+    m->w_at1   = up_f32(m, "action_time_mlp_in.weight", (int64_t)2 * m->ex_h * m->ex_h);
+    m->b_at1   = up_f32(m, "action_time_mlp_in.bias", m->ex_h);
+    m->w_at2   = up_f32(m, "action_time_mlp_out.weight", (int64_t)m->ex_h * m->ex_h);
+    m->b_at2   = up_f32(m, "action_time_mlp_out.bias", m->ex_h);
+    m->w_aout  = up_f32(m, "action_out_proj.weight", (int64_t)m->ex_h * m->max_action);
+    m->b_aout  = up_f32(m, "action_out_proj.bias", m->max_action);
+    m->state_mean  = host_f32(m, "state_mean", m->real_state);
+    m->state_std   = host_f32(m, "state_std", m->real_state);
+    m->action_mean = host_f32(m, "action_mean", m->real_action);
+    m->action_std  = host_f32(m, "action_std", m->real_action);
+
+    const gguf_tensor *te = need_t(m, "token_embd.weight");
+    if (te->type != GGUF_T_BF16 || te->ne[0] != m->hidden) {
+        fprintf(stderr, "vla-hip: token_embd.weight must be bf16 [hidden, vocab]\n");
+        exit(2);
+    }
+    m->vocab   = (int)te->ne[1];
+    m->tok_emb = te->data;
+
+    /* Same sinusoid as vla.cpp's sinusoidal_time_emb, tiled over the chunk. */
+    const int half = m->ex_h / 2;
+    const size_t tile = (size_t)m->chunk * m->ex_h;
+    float *tt = malloc(tile * m->steps * sizeof(float));
+    const float dt = -1.f / (float)m->steps;
+    for (int s = 0; s < m->steps; ++s) {
+        const double time = 1.0 + (double)s * (double)dt;
+        float *row = tt + (size_t)s * tile;
+        for (int i = 0; i < half; ++i) {
+            const double frac = half == 1 ? 0.0 : (double)i / (double)(half - 1);
+            const double period = m->min_period * pow(m->max_period / m->min_period, frac);
+            const double ang = (2.0 * M_PI / period) * time;
+            row[i]        = (float)sin(ang);
+            row[half + i] = (float)cos(ang);
+        }
+        for (int t = 1; t < m->chunk; ++t)
+            memcpy(row + (size_t)t * m->ex_h, row, (size_t)m->ex_h * sizeof(float));
+    }
+    m->time_tiles = dmalloc(tile * m->steps * sizeof(float));
+    CHECK_HIP(hipMemcpy(m->time_tiles, tt, tile * m->steps * sizeof(float), hipMemcpyHostToDevice));
+    free(tt);
+}
+
+static void alloc_activations(vla_hip *m) {
+    const int V = m->max_views, H = m->vit_h;
+    const size_t rows = (size_t)V * m->n_patch;
+    const int c4 = H * m->shuffle * m->shuffle;
+    const int kv = m->n_kv * HDIM;
+    const int np = n_prefix_of(m, V), nf = np + m->chunk;
+    const int qkv_w = m->hidden + 2 * kv;
+
+    m->d_rgb     = dmalloc((size_t)V * m->side * m->side * 3);
+    m->d_chw     = dmalloc((size_t)V * 3 * m->side * m->side * 4);
+    m->d_cols    = dmalloc(rows * 3 * m->patch * m->patch * 4);
+    m->d_hv      = dmalloc(rows * H * 4);
+    m->d_big     = dmalloc(rows * (size_t)(m->vit_inter > 3 * H ? m->vit_inter : 3 * H) * 4);
+    m->d_vb      = dmalloc(rows * (size_t)m->vit_inter * 2);
+    m->d_scores  = dmalloc((size_t)m->vit_heads * m->n_patch * m->n_patch * 4);
+    m->d_shuf    = dmalloc((size_t)V * m->n_img_tok * c4 * 2);
+    m->d_img_emb = dmalloc((size_t)V * m->n_img_tok * m->hidden * 4);
+
+    m->d_hpre = dmalloc((size_t)np * m->hidden * 4);
+    m->d_qkv  = dmalloc((size_t)np * qkv_w * 4);
+    m->d_q    = dmalloc((size_t)np * m->hidden * 4);
+    m->d_gu   = dmalloc((size_t)np * 2 * m->inter * 4);
+    m->d_xb   = dmalloc((size_t)np * m->inter * 2);
+    m->d_attn = dmalloc((size_t)np * m->hidden * 2);
+    m->d_tmpk = dmalloc((size_t)np * kv * 4);
+    m->d_tmpv = dmalloc((size_t)np * kv * 4);
+    m->d_kfull = calloc((size_t)m->n_layers, sizeof(float *));
+    m->d_vfull = calloc((size_t)m->n_layers, sizeof(float *));
+    m->d_krep  = calloc((size_t)m->n_layers, sizeof(float *));
+    m->d_vrep  = calloc((size_t)m->n_layers, sizeof(float *));
+    m->d_k16   = calloc((size_t)m->n_layers, sizeof(uint16_t *));
+    m->d_v16   = calloc((size_t)m->n_layers, sizeof(uint16_t *));
+    m->d_tmpk16 = dmalloc((size_t)np * kv * 2);
+    m->d_tmpv16 = dmalloc((size_t)np * kv * 2);
+    for (int i = 0; i < m->n_layers; ++i) {
+        if (m->ex[i].self_attn) {
+            m->d_kfull[i] = dmalloc((size_t)nf * kv * 4);
+            m->d_vfull[i] = dmalloc((size_t)nf * kv * 4);
+            m->d_k16[i] = dmalloc((size_t)nf * kv * 2);
+            m->d_v16[i] = dmalloc((size_t)nf * kv * 2);
+        } else {
+            m->d_krep[i] = dmalloc((size_t)np * kv * 4);
+            m->d_vrep[i] = dmalloc((size_t)np * kv * 4);
+            m->d_k16[i] = dmalloc((size_t)np * kv * 2);
+            m->d_v16[i] = dmalloc((size_t)np * kv * 2);
+        }
+    }
+    m->d_lang      = dmalloc((size_t)m->n_lang * m->hidden * 4);
+    m->d_state     = dmalloc((size_t)m->max_state * 4);
+    m->d_mask_pre  = dmalloc((size_t)np * np * 4);
+    m->d_mask_full = dmalloc((size_t)m->chunk * nf * 4);
+    m->d_mask_pfx  = dmalloc((size_t)m->chunk * np * 4);
+    m->d_pos_pre   = dmalloc((size_t)np * 4);
+    m->d_pos_full  = dmalloc((size_t)m->chunk * 4);
+    m->d_pos_reb   = dmalloc((size_t)m->chunk * 4);
+
+    const int ch = m->chunk;
+    m->d_x      = dmalloc((size_t)ch * m->max_action * 4);
+    m->d_vt     = dmalloc((size_t)ch * m->max_action * 4);
+    m->d_h      = dmalloc((size_t)ch * m->ex_h * 4);
+    m->d_hn     = dmalloc((size_t)ch * m->ex_h * 4);
+    m->d_at     = dmalloc((size_t)ch * 2 * m->ex_h * 4);
+    m->d_mlp1   = dmalloc((size_t)ch * m->ex_h * 4);
+    m->d_exb    = dmalloc((size_t)ch * (m->ex_inter > m->ex_h ? m->ex_inter : m->ex_h) * 2);
+    m->d_ex_attn= dmalloc((size_t)ch * m->hidden * 2);
+    m->d_ex_qkv = dmalloc((size_t)ch * qkv_w * 4);
+    m->d_ex_q   = dmalloc((size_t)ch * m->hidden * 4);
+    m->d_ex_gu  = dmalloc((size_t)ch * 2 * m->ex_inter * 4);
+}
+
+vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts) {
+    vla_hip *m = calloc(1, sizeof(*m));
+    if (opts)
+        m->opts = *opts;
+    m->max_views = max_views < 1 ? 1 : (max_views > VLA_MAX_VIEWS ? VLA_MAX_VIEWS : max_views);
+    if (gguf_open(&m->g, path)) {
+        free(m);
+        return NULL;
+    }
+    const gguf_kv *arch = gguf_find_kv(&m->g, "general.architecture");
+    if (!arch || !arch->s || strcmp(arch->s, "smolvla")) {
+        fprintf(stderr, "vla-hip: %s is not a smolvla GGUF\n", path);
+        gguf_close(&m->g);
+        free(m);
+        return NULL;
+    }
+    CHECK_HIP(hipStreamCreateWithFlags(&m->stream, hipStreamNonBlocking));
+    CHECK_BLAS(hipblasCreate(&m->blas));
+    CHECK_BLAS(hipblasSetStream(m->blas, m->stream));
+    const char *eb = getenv("VLA_HIP_BLAS");
+    m->use_blas = eb && *eb && strcmp(eb, "0");
+    const char *ea = getenv("VLA_HIP_ATTN_F32");
+    m->attn_f32 = m->use_blas || (ea && *ea && strcmp(ea, "0"));
+    m->ex_packed = !m->use_blas && vk_have_wmma();
+    for (int i = 0; i < 4; ++i)
+        CHECK_HIP(hipEventCreate(&m->ev[i]));
+    load_config(m);
+    load_weights(m);
+    alloc_activations(m);
+    CHECK_HIP(hipDeviceSynchronize());
+    return m;
+}
+
+void vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d) {
+    d->chunk           = m->chunk;
+    d->max_action_dim  = m->max_action;
+    d->real_action_dim = m->real_action;
+    d->max_state_dim   = m->max_state;
+    d->image_side      = m->side;
+    d->num_steps       = m->steps;
+}
+
+/* ---------------------------------------------------------------------------- */
+
+static void run_vision(vla_hip *m, int n_views) {
+    hipStream_t s = m->stream;
+    const int H = m->vit_h, P = m->n_patch, rows = n_views * P;
+    const int qkv_w = 3 * H, heads = m->vit_heads;
+    const float scale = 1.0f / sqrtf((float)HDIM);
+    const size_t img = (size_t)m->side * m->side;
+
+    for (int v = 0; v < n_views; ++v) {
+        vk_rgb_to_chw(m->d_rgb + (size_t)v * img * 3, m->d_chw + (size_t)v * img * 3, m->side, s);
+        vk_im2col_patch(m->d_chw + (size_t)v * img * 3,
+                        m->d_cols + (size_t)v * P * 3 * m->patch * m->patch, m->side, m->patch, s);
+    }
+    const int pd = 3 * m->patch * m->patch;
+    gemm_f32(m, m->patch_w, m->d_cols, pd, m->d_hv, H, H, pd, rows, 0.f);
+    for (int v = 0; v < n_views; ++v)
+        vk_bias_pos(m->d_hv + (size_t)v * P * H, m->patch_b, m->pos, P, H, s);
+
+    for (int l = 0; l < m->vit_layers; ++l) {
+        const vit_layer *L = &m->vit[l];
+        vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, rows, H, m->vit_eps, s);
+        gemm_bf16(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f);
+        vk_bias(m->d_big, L->bqkv, rows, qkv_w, qkv_w, s);
+        const int64_t zqk = (int64_t)P * qkv_w;
+        if (!m->attn_f32 && !vk_flash_attn(m->d_big, qkv_w, m->d_big + H, qkv_w, m->d_big + 2 * H,
+                                           qkv_w, NULL, m->d_vb, H, P, P, heads, heads, scale,
+                                           n_views, zqk, zqk, (int64_t)P * H, s))
+            goto attn_done;
+        for (int v = 0; v < n_views; ++v) {
+            float *qkv = m->d_big + (size_t)v * P * qkv_w;
+            const float one = 1.f, zero = 0.f;
+            /* scores_h[i][j] = K_h[j] . Q_h[i] for each head h */
+            CHECK_BLAS(hipblasSgemmStridedBatched(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, P, P, HDIM,
+                                                  &one, qkv + H, qkv_w, HDIM, qkv, qkv_w, HDIM,
+                                                  &zero, m->d_scores, P, (long long)P * P, heads));
+            vk_softmax_rows(m->d_scores, heads * P, P, scale, s);
+            /* O_h = V_h . P_h, written straight into the f32 head-split layout */
+            float *o = m->d_cols; /* free after patch embed; reused as [rows][H] f32 */
+            CHECK_BLAS(hipblasSgemmStridedBatched(m->blas, HIPBLAS_OP_N, HIPBLAS_OP_N, HDIM, P, P,
+                                                  &one, qkv + 2 * H, qkv_w, HDIM, m->d_scores, P,
+                                                  (long long)P * P, &zero, o + (size_t)v * P * H,
+                                                  H, HDIM, heads));
+        }
+        vk_f32_to_bf16(m->d_cols, m->d_vb, (int64_t)rows * H, s);
+    attn_done:
+        gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
+        vk_bias(m->d_hv, L->bo, rows, H, H, s);
+        vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, rows, H, m->vit_eps, s);
+        gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows, 0.f);
+        vk_bias_gelu_bf16(m->d_big, L->bfc1, m->d_vb, rows, m->vit_inter, m->opts.gelu_fp16_lut, s);
+        gemm_bf16(m, L->wfc2, m->d_vb, m->vit_inter, m->d_hv, H, H, m->vit_inter, rows, 1.f);
+        vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
+    }
+    vk_layernorm(m->d_hv, m->post_lnw, m->post_lnb, m->d_big, NULL, rows, H, m->vit_eps, s);
+    const int c4 = H * m->shuffle * m->shuffle;
+    for (int v = 0; v < n_views; ++v)
+        vk_pixel_shuffle_bf16(m->d_big + (size_t)v * P * H,
+                              m->d_shuf + (size_t)v * m->n_img_tok * c4, m->grid, m->shuffle, H, s);
+    gemm_bf16(m, m->mm_fc, m->d_shuf, c4, m->d_img_emb, m->hidden, m->hidden, c4,
+              n_views * m->n_img_tok, 0.f);
+}
+
+static void run_prefix(vla_hip *m, int n_views) {
+    hipStream_t s = m->stream;
+    const int D = m->hidden, kv = m->n_kv * HDIM, qkv_w = D + 2 * kv;
+    const int n_img = n_views * m->n_img_tok, np = n_prefix_of(m, n_views);
+    const float lscale = sqrtf((float)D);
+    const float ascale = 1.0f / sqrtf((float)HDIM);
+
+    vk_scale(m->d_img_emb, m->d_hpre, (int64_t)n_img * D, lscale, s);
+    vk_scale(m->d_lang, m->d_hpre + (size_t)n_img * D, (int64_t)m->n_lang * D, lscale, s);
+    float *srow = m->d_hpre + (size_t)(np - 1) * D;
+    gemm_f32(m, m->w_state, m->d_state, m->max_state, srow, D, D, m->max_state, 1, 0.f);
+    vk_bias(srow, m->b_state, 1, D, D, s);
+
+    for (int l = 0; l < m->n_layers; ++l) {
+        const lm_layer *L = &m->vlm[l];
+        const lm_layer *E = &m->ex[l];
+        float *kb = E->self_attn ? m->d_kfull[l] : m->d_tmpk;
+        float *vb = E->self_attn ? m->d_vfull[l] : m->d_tmpv;
+
+        vk_rmsnorm(m->d_hpre, L->ln_in, NULL, m->d_xb, np, D, m->rms_eps, s);
+        gemm_bf16(m, L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, np, 0.f);
+        uint16_t *kb16 = E->self_attn ? m->d_k16[l] : m->d_tmpk16;
+        uint16_t *vb16 = E->self_attn ? m->d_v16[l] : m->d_tmpv16;
+        vk_qkv_store(m->d_qkv, qkv_w, m->d_pos_pre, np, m->n_q, m->n_kv, m->rope_base, m->d_q, D,
+                     kb, vb, kv, kb16, vb16, s);
+        if (!E->self_attn) {
+            gemm_f32(m, E->wk_x, kb, kv, m->d_krep[l], kv, kv, kv, np, 0.f);
+            gemm_f32(m, E->wv_x, vb, kv, m->d_vrep[l], kv, kv, kv, np, 0.f);
+            vk_f32_to_f16_2d(m->d_krep[l], kv, m->d_k16[l], kv, np, kv, s);
+            vk_f32_to_f16_2d(m->d_vrep[l], kv, m->d_v16[l], kv, np, kv, s);
+        }
+        if (l == m->n_layers - 1)
+            break; /* the expert only reads this layer's K/V */
+        attention(m, m->d_q, D, kb, vb, kb16, vb16, kv, m->d_mask_pre, m->d_attn, D, np, np,
+                  m->n_q, m->n_kv, ascale);
+        gemm_bf16(m, L->wo, m->d_attn, D, m->d_hpre, D, D, D, np, 1.f);
+        vk_rmsnorm(m->d_hpre, L->ln_post, NULL, m->d_xb, np, D, m->rms_eps, s);
+        gemm_bf16(m, L->wgu, m->d_xb, D, m->d_gu, 2 * m->inter, 2 * m->inter, D, np, 0.f);
+        vk_silu_mul_bf16(m->d_gu, m->d_xb, np, m->inter, s);
+        gemm_bf16(m, L->wdown, m->d_xb, m->inter, m->d_hpre, D, D, m->inter, np, 1.f);
+    }
+}
+
+static void run_denoise(vla_hip *m, int n_views) {
+    hipStream_t s = m->stream;
+    const int D = m->hidden, E = m->ex_h, kv = m->n_kv * HDIM, qkv_w = D + 2 * kv;
+    const int ch = m->chunk, np = n_prefix_of(m, n_views), nf = np + ch;
+    const float ascale = 1.0f / sqrtf((float)HDIM);
+    const float dt = -1.f / (float)m->steps;
+
+    for (int step = 0; step < m->steps; ++step) {
+        vk_copy2d(m->time_tiles + (size_t)step * ch * E, E, m->d_at + E, 2 * E, ch, E, s);
+        gemm_f32(m, m->w_ain, m->d_x, m->max_action, m->d_at, 2 * E, E, m->max_action, ch, 0.f);
+        vk_bias(m->d_at, m->b_ain, ch, E, 2 * E, s);
+        gemm_f32(m, m->w_at1, m->d_at, 2 * E, m->d_mlp1, E, E, 2 * E, ch, 0.f);
+        vk_bias_silu(m->d_mlp1, m->b_at1, ch, E, E, s);
+        gemm_f32(m, m->w_at2, m->d_mlp1, E, m->d_h, E, E, E, ch, 0.f);
+        vk_bias(m->d_h, m->b_at2, ch, E, E, s);
+
+        for (int l = 0; l < m->n_layers; ++l) {
+            const lm_layer *L = &m->ex[l];
+            vk_rmsnorm(m->d_h, L->ln_in, NULL, m->d_exb, ch, E, m->rms_eps, s);
+            if (L->self_attn) {
+                float *kf = m->d_kfull[l], *vf = m->d_vfull[l];
+                gemm_ex(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
+                vk_qkv_store(m->d_ex_qkv, qkv_w, m->d_pos_full, ch, m->n_q, m->n_kv,
+                             m->rope_base, m->d_ex_q, D, kf + (size_t)np * kv,
+                             vf + (size_t)np * kv, kv, m->d_k16[l] + (size_t)np * kv,
+                             m->d_v16[l] + (size_t)np * kv, s);
+                attention(m, m->d_ex_q, D, kf, vf, m->d_k16[l], m->d_v16[l], kv, m->d_mask_full,
+                          m->d_ex_attn, D, ch, nf, m->n_q, m->n_kv, ascale);
+            } else {
+                gemm_ex(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);
+                vk_rope_neox(m->d_ex_qkv, D, m->d_ex_q, D, m->d_pos_reb, ch, m->n_q, m->rope_base, s);
+                attention(m, m->d_ex_q, D, m->d_krep[l], m->d_vrep[l], m->d_k16[l], m->d_v16[l],
+                          kv, m->d_mask_pfx, m->d_ex_attn, D, ch, np, m->n_q, m->n_kv, ascale);
+            }
+            gemm_ex(m, L->wo, m->d_ex_attn, D, m->d_h, E, E, D, ch, 1.f);
+            vk_rmsnorm(m->d_h, L->ln_post, NULL, m->d_exb, ch, E, m->rms_eps, s);
+            gemm_ex(m, L->wgu, m->d_exb, E, m->d_ex_gu, 2 * m->ex_inter, 2 * m->ex_inter, E, ch, 0.f);
+            vk_silu_mul_bf16(m->d_ex_gu, m->d_exb, ch, m->ex_inter, s);
+            gemm_ex(m, L->wdown, m->d_exb, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
+        }
+        vk_rmsnorm(m->d_h, m->ex_norm, m->d_hn, NULL, ch, E, m->rms_eps, s);
+        gemm_f32(m, m->w_aout, m->d_hn, E, m->d_vt, m->max_action, m->max_action, E, ch, 0.f);
+        vk_euler(m->d_x, m->d_vt, m->b_aout, ch, m->max_action, dt, s);
+    }
+}
+
+static void run_forward(vla_hip *m, int n_views, int timed) {
+    if (timed) CHECK_HIP(hipEventRecord(m->ev[0], m->stream));
+    run_vision(m, n_views);
+    if (timed) CHECK_HIP(hipEventRecord(m->ev[1], m->stream));
+    run_prefix(m, n_views);
+    if (timed) CHECK_HIP(hipEventRecord(m->ev[2], m->stream));
+    run_denoise(m, n_views);
+    if (timed) CHECK_HIP(hipEventRecord(m->ev[3], m->stream));
+}
+
+/* Host-side inputs: masks and positions follow vla.cpp's smolvla predict. */
+static int upload_inputs(vla_hip *m, const vla_inputs_host *in) {
+    const int V = in->n_views, n_img = V * m->n_img_tok;
+    const int np = n_prefix_of(m, V), nf = np + m->chunk;
+    if (in->n_tokens < 1 || in->n_tokens > m->n_lang) {
+        fprintf(stderr, "vla-hip: %d tokens, expected 1..%d\n", in->n_tokens, m->n_lang);
+        return -1;
+    }
+    if (in->n_noise != m->chunk * m->max_action) {
+        fprintf(stderr, "vla-hip: noise has %d floats, expected %d\n", in->n_noise,
+                m->chunk * m->max_action);
+        return -1;
+    }
+    const size_t img = (size_t)m->side * m->side * 3;
+    for (int v = 0; v < V; ++v)
+        CHECK_HIP(hipMemcpyAsync(m->d_rgb + v * img, in->images[v], img, hipMemcpyHostToDevice,
+                                 m->stream));
+
+    const int D = m->hidden;
+    float *lang = calloc((size_t)m->n_lang * D, sizeof(float));
+    for (int i = 0; i < m->n_lang; ++i) {
+        const int id = i < in->n_tokens ? in->tokens[i] : 0;
+        if (id < 0 || id >= m->vocab) {
+            fprintf(stderr, "vla-hip: token %d out of range\n", id);
+            free(lang);
+            return -1;
+        }
+        const uint16_t *row = m->tok_emb + (size_t)id * D;
+        for (int c = 0; c < D; ++c) {
+            const uint32_t u = (uint32_t)row[c] << 16;
+            memcpy(&lang[(size_t)i * D + c], &u, 4);
+        }
+    }
+
+    float *state = calloc((size_t)m->max_state, sizeof(float));
+    for (int i = 0; i < in->n_state && i < m->max_state; ++i)
+        state[i] = in->state[i];
+    for (int i = 0; i < m->real_state; ++i)
+        state[i] = (state[i] - m->state_mean[i]) / (m->state_std[i] + m->norm_eps);
+
+    const int pad_start = n_img + in->n_tokens, pad_end = n_img + m->n_lang;
+    const int state_pos = n_img + in->n_tokens;
+    float *mpre = malloc((size_t)np * np * 4);
+    int32_t *ppre = malloc((size_t)np * 4);
+    for (int i = 0; i < np; ++i) {
+        for (int j = 0; j < np; ++j) {
+            int blocked = (i < np - 1 && j == np - 1) || (j >= pad_start && j < pad_end);
+            mpre[(size_t)i * np + j] = blocked ? -INFINITY : 0.f;
+        }
+        ppre[i] = i == np - 1 ? state_pos : i;
+    }
+    const int ch = m->chunk;
+    float *mfull = malloc((size_t)ch * nf * 4);
+    float *mpfx = malloc((size_t)ch * np * 4);
+    int32_t *pfull = malloc((size_t)ch * 4), *preb = malloc((size_t)ch * 4);
+    for (int i = 0; i < ch; ++i) {
+        for (int j = 0; j < nf; ++j) {
+            const int blocked = j < np ? (j >= pad_start && j < pad_end) : (j - np > i);
+            mfull[(size_t)i * nf + j] = blocked ? -INFINITY : 0.f;
+        }
+        for (int j = 0; j < np; ++j)
+            mpfx[(size_t)i * np + j] = (j >= pad_start && j < pad_end) ? -INFINITY : 0.f;
+        pfull[i] = state_pos + 1 + i;
+        preb[i]  = i;
+    }
+
+    hipStream_t s = m->stream;
+    CHECK_HIP(hipMemcpyAsync(m->d_lang, lang, (size_t)m->n_lang * D * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_state, state, (size_t)m->max_state * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_mask_pre, mpre, (size_t)np * np * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_pos_pre, ppre, (size_t)np * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_mask_full, mfull, (size_t)ch * nf * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_mask_pfx, mpfx, (size_t)ch * np * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_pos_full, pfull, (size_t)ch * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_pos_reb, preb, (size_t)ch * 4, hipMemcpyHostToDevice, s));
+    CHECK_HIP(hipMemcpyAsync(m->d_x, in->noise, (size_t)ch * m->max_action * 4,
+                             hipMemcpyHostToDevice, s));
+    /* The copies read pageable host memory; finish them before freeing. */
+    CHECK_HIP(hipStreamSynchronize(s));
+    free(lang); free(state); free(mpre); free(ppre);
+    free(mfull); free(mpfx); free(pfull); free(preb);
+    return 0;
+}
+
+static hipGraphExec_t capture_graph(vla_hip *m, int n_views) {
+    hipGraph_t g;
+    hipGraphExec_t ge = NULL;
+    if (hipStreamBeginCapture(m->stream, hipStreamCaptureModeThreadLocal) != hipSuccess)
+        return NULL;
+    run_forward(m, n_views, 0);
+    if (hipStreamEndCapture(m->stream, &g) != hipSuccess)
+        return NULL;
+    if (hipGraphInstantiate(&ge, g, NULL, NULL, 0) != hipSuccess)
+        ge = NULL;
+    hipGraphDestroy(g);
+    return ge;
+}
+
+int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
+    const double t0 = vla_now_ms();
+    if (in->n_views < 1 || in->n_views > m->max_views || in->side != m->side) {
+        fprintf(stderr, "vla-hip: %d views of %d px; this model takes 1..%d views of %d px\n",
+                in->n_views, in->side, m->max_views, m->side);
+        return -1;
+    }
+    if (upload_inputs(m, in))
+        return -1;
+
+    const int V = in->n_views;
+    memset(st, 0, sizeof(*st));
+    if (m->opts.use_graph && !m->opts.phase_timing) {
+        if (!m->graph[V]) {
+            /* Eager pass first so hipBLAS settles its kernels before capture. The
+             * noise in d_x is consumed by the eager pass, so restore it. */
+            run_forward(m, V, 0);
+            CHECK_HIP(hipMemcpyAsync(m->d_x, in->noise, (size_t)m->chunk * m->max_action * 4,
+                                     hipMemcpyHostToDevice, m->stream));
+            CHECK_HIP(hipStreamSynchronize(m->stream));
+            m->graph[V] = capture_graph(m, V);
+            if (!m->graph[V]) {
+                fprintf(stderr, "vla-hip: graph capture failed; running eagerly\n");
+                (void)hipGetLastError();
+                m->opts.use_graph = 0;
+            }
+        }
+    }
+    if (m->opts.use_graph && !m->opts.phase_timing && m->graph[V]) {
+        CHECK_HIP(hipGraphLaunch(m->graph[V], m->stream));
+    } else {
+        run_forward(m, V, m->opts.phase_timing);
+    }
+
+    const size_t n = (size_t)m->chunk * m->max_action;
+    CHECK_HIP(hipMemcpyAsync(actions, m->d_x, n * 4, hipMemcpyDeviceToHost, m->stream));
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    if (m->opts.phase_timing && !(m->opts.use_graph && m->graph[V])) {
+        float a, b, c;
+        hipEventElapsedTime(&a, m->ev[0], m->ev[1]);
+        hipEventElapsedTime(&b, m->ev[1], m->ev[2]);
+        hipEventElapsedTime(&c, m->ev[2], m->ev[3]);
+        st->ms_vision = a;
+        st->ms_prefix = b;
+        st->ms_denoise = c;
+    }
+    for (int r = 0; r < m->chunk; ++r) {
+        float *row = actions + (size_t)r * m->max_action;
+        for (int j = 0; j < m->max_action; ++j)
+            row[j] = j < m->real_action ? row[j] * (m->action_std[j] + m->norm_eps) + m->action_mean[j]
+                                        : 0.0f;
+    }
+    st->ms_total = vla_now_ms() - t0;
+    return 0;
+}
+
+void vla_hip_free(vla_hip *m) {
+    if (!m)
+        return;
+    for (int v = 0; v <= VLA_MAX_VIEWS; ++v)
+        if (m->graph[v])
+            hipGraphExecDestroy(m->graph[v]);
+    hipblasDestroy(m->blas);
+    hipStreamDestroy(m->stream);
+    gguf_close(&m->g);
+    /* Device memory is released with the process; the CLI loads one model. */
+    free(m->state_mean); free(m->state_std); free(m->action_mean); free(m->action_std);
+    free(m->vit); free(m->vlm); free(m->ex);
+    free(m->d_kfull); free(m->d_vfull); free(m->d_krep); free(m->d_vrep);
+    free(m->d_k16); free(m->d_v16);
+    free(m);
+}

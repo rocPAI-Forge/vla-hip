@@ -1,0 +1,138 @@
+#ifndef VLA_KERNELS_H
+#define VLA_KERNELS_H
+
+#include <hip/hip_runtime_api.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Layouts: activations are row-major [rows][cols] f32 (a row is a token);
+ * GEMM-side activations are the same layout in bf16 (uint16_t). A head-split
+ * tensor [T][H][D] is a row of H*D with heads contiguous, at row stride ld.
+ */
+
+void vk_f32_to_bf16(const float *x, uint16_t *y, int64_t n, hipStream_t s);
+
+/* y = rmsnorm(x) * w, written to yf (f32) and/or yb (bf16); either may be NULL. */
+void vk_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb,
+                int rows, int cols, float eps, hipStream_t s);
+
+/* y = layernorm(x) * w + b, written to yf and/or yb. */
+void vk_layernorm(const float *x, const float *w, const float *b, float *yf, uint16_t *yb,
+                  int rows, int cols, float eps, hipStream_t s);
+
+/* x[r][c] += b[c] over a [rows][cols] block at row stride ld. */
+void vk_bias(float *x, const float *b, int rows, int cols, int ld, hipStream_t s);
+
+/* x[r][c] = silu(x[r][c] + b[c]). */
+void vk_bias_silu(float *x, const float *b, int rows, int cols, int ld, hipStream_t s);
+
+/* y = bf16(gelu_tanh(x + b)); fp16_lut mimics ggml-cpu's fp16 GELU table. */
+void vk_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
+                       int fp16_lut, hipStream_t s);
+
+/* gu row = [gate(inter) | up(inter)]; y = bf16(silu(gate) * up). */
+void vk_silu_mul_bf16(const float *gu, uint16_t *y, int rows, int inter, hipStream_t s);
+
+/* NeoX RoPE on [T][H][64] at src (stride src_ld) into dst (stride dst_ld). */
+void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld, const int32_t *pos,
+                  int T, int H, float base, hipStream_t s);
+
+/*
+ * Fused split of a [T][q | k | v] projection: NeoX RoPE on q -> q and on k -> k,
+ * plain copy of v -> v, with optional fp16 copies of k and v (k16 / v16 may be
+ * NULL). K/V outputs share kv_ld.
+ */
+void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq, int nkv,
+                  float base, float *q, int q_ld, float *k, float *v, int kv_ld, uint16_t *k16,
+                  uint16_t *v16, hipStream_t s);
+
+/* Copy a [rows][cols] f32 block between strided buffers. */
+void vk_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows, int cols,
+               hipStream_t s);
+
+/* dst = src * scale (contiguous). */
+void vk_scale(const float *src, float *dst, int64_t n, float scale, hipStream_t s);
+
+/*
+ * Short-sequence GQA attention, f32 throughout. q [T][Hq][64], k/v [S][Hkv][64],
+ * mask [T][S] additive (NULL for none). Output [T][Hq*64] in bf16 at out_ld.
+ */
+void vk_attention_bf16out(const float *q, int q_ld, const float *k, int k_ld,
+                          const float *v, int v_ld, const float *mask, uint16_t *out, int out_ld,
+                          int T, int S, int Hq, int Hkv, float scale, hipStream_t s);
+
+/* In-place row softmax of x * scale. */
+void vk_softmax_rows(float *x, int rows, int cols, float scale, hipStream_t s);
+
+/* Patch embed im2col: chw [3][side][side] -> [grid*grid][3*p*p] in (c, kh, kw) order. */
+void vk_im2col_patch(const float *chw, float *out, int side, int patch, hipStream_t s);
+
+/* y = (y + b) + pos, y [rows][cols]. */
+void vk_bias_pos(float *y, const float *b, const float *pos, int rows, int cols, hipStream_t s);
+
+/* u8 HWC RGB -> f32 CHW in [-1, 1]. */
+void vk_rgb_to_chw(const uint8_t *rgb, float *chw, int side, hipStream_t s);
+
+/* SmolVLM pixel shuffle: x [grid*grid][H] -> bf16 [(grid/sc)^2][H*sc*sc]. */
+void vk_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H, hipStream_t s);
+
+/* x += dt * (v + b), x and v [rows][cols]. */
+void vk_euler(float *x, const float *v, const float *b, int rows, int cols, float dt,
+              hipStream_t s);
+
+/*
+ * Y[T][N] (+)= X[T][K] . W[N][K]^T with bf16 W/X and f32 accumulate on WMMA.
+ * Needs N % 16 == 0 and K % 16 == 0. The last row tile reads up to 15 rows
+ * past T of X, so X allocations need that much tail slack. Returns -1 when
+ * the target or shape is unsupported (callers fall back to hipBLAS).
+ */
+int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy, int N, int K,
+                 int T, float beta, hipStream_t s);
+
+/* 1 when this build has the RDNA WMMA kernels (wave32 targets). */
+int vk_have_wmma(void);
+
+/*
+ * Repack W [N][K] bf16 into the fragment-major layout vk_gemm_bf16_packed
+ * streams (same size). N and K must be multiples of 16.
+ */
+int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s);
+
+/* vk_gemm_bf16 for T <= 64 from packed weights; needs ldx % 8 == 0. */
+int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy, int N,
+                        int K, int T, float beta, hipStream_t s);
+
+/* Same contract in f32 (no shape limits, no tail reads). */
+int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
+                float beta, hipStream_t s);
+
+/*
+ * Flash attention, head dim 64: fp16 WMMA for QK^T and PV, f32 online softmax.
+ * Shapes as vk_attention_bf16out; mask is [T][S]. batch runs gridDim.z copies
+ * offset by zq / zk / zo elements in q, k and v, and out. Returns -1 if unsupported.
+ */
+/* fp16 copy of a strided f32 block (for the K/V caches the attention reads). */
+void vk_f32_to_f16_2d(const float *src, int src_ld, uint16_t *dst, int dst_ld, int rows,
+                      int cols, hipStream_t s);
+
+/*
+ * Short-query GQA attention over fp16 K/V [S][Hkv*64] at row stride kv_ld,
+ * split across key tiles. Reads up to 15 (finite) rows past S.
+ */
+int vk_attn_kv16(const float *q, int q_ld, const uint16_t *k16, const uint16_t *v16, int kv_ld,
+                 const float *mask, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                 float scale, hipStream_t s);
+
+int vk_flash_attn(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+                  const float *mask, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                  float scale, int batch, int64_t zq, int64_t zk, int64_t zo, hipStream_t s);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
