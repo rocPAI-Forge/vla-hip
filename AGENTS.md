@@ -1,0 +1,56 @@
+# AGENTS.md — vla-hip.c
+
+HIP inference engine for Vision-Language-Action policies on AMD GPUs.
+Sibling of h3-hip.c and FoundationStereo-hip.c: one tree, ROCm-only.
+
+Correctness oracle and GGUF packaging live in
+[VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). Do not vendor
+ggml or chase a multi-backend runtime here.
+
+## Scope
+
+- **v0 target model:** SmolVLA only (SigLIP + small LM + flow-matching).
+- **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
+- **Weights:** consume vla.cpp / `vrfai` GGUF; do not invent a parallel format.
+- **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the
+  same image, text, state, and seed.
+- **WAM:** second graph family later. Do not share kernels with VLA.
+
+## Build
+
+No Makefile yet. When it exists, `HIP_ARCH` is required on every build except
+`make clean` (same rule as h3-hip.c):
+
+```bash
+make HIP_ARCH=gfx1151 -j$(nproc)
+make clean
+```
+
+After changing arch, always `make clean` before rebuilding.
+
+## Layout (planned)
+
+| Path | Role |
+|------|------|
+| `kernels/` | HIP device kernels (GEMM helpers, short SDPA, fused denoise) |
+| `src/` | host load / predict / CLI |
+| `tests/` | numeric gates vs vla.cpp CPU |
+| `docs/` | performance ledgers and design notes |
+| `bench/` | reproduce scripts |
+
+## Key constraints
+
+- Small-batch VLA: prefix once, then many short denoise steps. Keep prefix KV
+  resident; do not round-trip activations to the host between steps.
+- RDNA (`gfx1151`) uses wave32 / rocWMMA; CDNA uses wave64 / MFMA. Select at
+  compile time via `HIP_ARCH`.
+- Action outputs are robot-critical. Prefer matching the vla.cpp CPU reference
+  within the project's fidelity bar over speculative speed-ups.
+- FoldQuant integer sites and BitVLA ternary kernels are out of scope for v0
+  (float / BF16 path first).
+
+## Reference
+
+- Local oracle tree: `/home/amd/Repo/vla.cpp`
+- Published GGUFs: https://huggingface.co/vrfai
+- HIP style reference: `/home/amd/Repo/h3-hip.c`

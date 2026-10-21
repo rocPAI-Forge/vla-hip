@@ -1,0 +1,24 @@
+# Checkpoints, GGUF caches, generated outputs
+models/
+checkpoints/
+*.gguf
+outputs/
+misc/
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.ruff_cache/
+
+# HIP / compiler / local binaries
+*.o
+*.d
+*.so
+*.a
+build/
+vla
+vla_*
+.DS_Store
