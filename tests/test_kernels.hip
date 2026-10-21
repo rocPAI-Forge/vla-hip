@@ -309,11 +309,54 @@ static void bench_read_bw() {
 }
 
 /* Throughput of vk_gemm_bf16 at the vision / prefix shapes. */
+/* pi05 single-KV-head attention: R = T * Hq query rows of D, S keys, og = Hq. */
+static void bench_attn_wide(int R, int S, int D, int og) {
+    std::vector<float> q((size_t)R * D), kv((size_t)S * D);
+    uint32_t st = 777;
+    auto rnd = [&] {
+        st = st * 1664525u + 1013904223u;
+        return ((float)(st >> 8) / 16777216.0f - 0.5f);
+    };
+    for (auto &x : q) x = rnd();
+    for (auto &x : kv) x = rnd();
+    std::vector<uint16_t> o((size_t)R * D);
+    std::vector<float> ws((size_t)64 * R * (D + 2));
+    float *dq = dev(q), *dk = dev(kv), *dv = dev(kv), *dws = dev(ws);
+    uint16_t *dout = dev(o);
+    auto run = [&] {
+        if (vk_flash_attn_wide(dq, D, dk, D, dv, D, dout, D * og, R, S, 1, 1, D,
+                               1.0f / sqrtf((float)D), 1, 0, 0, 0, og, dws, ws.size(), 0))
+            fprintf(stderr, "bench: unsupported\n");
+    };
+    for (int i = 0; i < 5; ++i) run();
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    const int iters = 50;
+    CK(hipEventRecord(a, 0));
+    for (int i = 0; i < iters; ++i) run();
+    CK(hipEventRecord(b, 0));
+    CK(hipEventSynchronize(b));
+    float ms;
+    CK(hipEventElapsedTime(&ms, a, b));
+    const double us = ms * 1e3 / iters;
+    printf("bench attn_wide R=%-5d S=%-5d D=%d %8.1f us  %5.1f TFLOP/s\n", R, S, D, us,
+           4.0 * R * S * D / us * 1e-6);
+    CK(hipFree(dq)); CK(hipFree(dk)); CK(hipFree(dv)); CK(hipFree(dws)); CK(hipFree(dout));
+}
+
 static void bench_big(int T, int N, int K) {
     /* BENCH_PADX / BENCH_PADW: extra elements per X / W row */
     const char *px = getenv("BENCH_PADX"), *pw = getenv("BENCH_PADW");
     const int ldx = K + (px ? atoi(px) : 0), ldw = K + (pw ? atoi(pw) : 0);
-    std::vector<uint16_t> wb((size_t)N * ldw, 0x3c00), xb((size_t)T * ldx, 0x3c00);
+    std::vector<uint16_t> wb((size_t)N * ldw), xb((size_t)T * ldx);
+    /* random operands: constant ones draw less power and clock higher than real weights */
+    uint32_t st = 12345;
+    auto rnd = [&] {
+        st = st * 1664525u + 1013904223u;
+        return to_bf16(((float)(st >> 8) / 16777216.0f - 0.5f) * 0.1f);
+    };
+    for (auto &v : wb) v = rnd();
+    for (auto &v : xb) v = rnd();
     std::vector<float> y((size_t)T * N, 0.f);
     uint16_t *dw = dev(wb), *dx = dev(xb);
     float *dy = dev(y);
@@ -345,6 +388,11 @@ int main(int argc, char **argv) {
     if (argc > 4 && !strcmp(argv[1], "--bench-packed")) {
         g_packed = 1;
         bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--bench-attn-wide")) {
+        bench_attn_wide(400, 612, 256, 8);  /* pi05 denoise: 50 x 8 heads over prefix + chunk */
+        bench_attn_wide(4496, 562, 256, 8); /* pi05 prefix: 562 x 8 heads */
         return 0;
     }
     if (argc > 4 && !strcmp(argv[1], "--bench-shape")) {

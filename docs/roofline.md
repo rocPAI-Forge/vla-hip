@@ -16,7 +16,7 @@ hipcc -O3 --offload-arch=gfx1151 -o /tmp/hw_probe bench/roofline/hw_probe.hip
 # 2. Per-op roofline of a model, from its GGUF metadata
 make HIP_ARCH=gfx1151 tests/test_kernels
 python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
-    --measure tests/test_kernels --e2e-ms 219 --svg docs/img/MODEL_roofline.svg
+    --measure tests/test_kernels --e2e-ms 172 --svg docs/img/MODEL_roofline.svg
 ```
 
 `roofline.py` builds the GEMM and attention list from GGUF keys (one
@@ -33,6 +33,7 @@ N × launch cost.
 | Ceiling | Measured | Theoretical / note |
 |---------|----------|--------------------|
 | WMMA BF16 → f32 | 48–50 TFLOP/s | 40 CU × 512 FLOP/clk × ~2.4–2.5 GHz sustained (2.9 GHz max) |
+| WMMA BF16, random operands, 2 s sustained | 46.6 TFLOP/s | register-only; not power-capped by itself |
 | WMMA F16 → f32 / F16 → f16 | 48–50 TFLOP/s | f16 accumulate is not faster on gfx11 |
 | WMMA IU8 → i32 | 49–51 TOP/s | same rate as BF16: INT8 only saves bytes |
 | FP32 FMA (VALU) | 16.8 TFLOP/s | 25.6 with perfect VOPD dual issue |
@@ -49,33 +50,54 @@ the ridge drops to ~46 FLOP/byte.
 Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
 each). There is no FP8 WMMA on gfx1151.
 
-## pi05 (2 views, 50 tokens, 10 steps): 177 ms measured, 93 ms floor
+## pi05 (2 views, 50 tokens, 10 steps): 172 ms measured, 91 ms floor
 
 ![pi05 roofline](img/pi05_roofline.svg)
 
+GEMM columns from `--bench-shape` / `--bench-packed` with random operands
+(see "Power" below for why constant operands read ~25% faster).
+
 | Phase | Floor ms | Measured GEMMs ms | Bound | GEMM efficiency |
 |-------|---------:|------------------:|-------|-----------------|
-| vision (SigLIP 27L, 512 tokens) | 9.8 | 17.3 | compute | 19–28 TFLOP/s (39–58%) |
-| prefix (Gemma-2B 18L, T=562) | 47.5 | 73.5 | compute | 28–32 TFLOP/s (58–67%) |
-| denoise (expert 18L × 10, T=50) | 30.1 | 34.5 | DRAM | 70–93% of 240 GB/s |
-| attention (all phases) | 3.3 | ~20 (profile) | mixed | latency-bound |
-| launch (3,480 kernels) | 6.0 | | | |
+| vision (SigLIP 27L, 512 tokens) | 9.7 | 17.4 | compute | 21–27 TFLOP/s (42–56%) |
+| prefix (Gemma-2B 18L, T=562) | 46.6 | 86.4 | compute / power | 25–31 TFLOP/s (51–64%) |
+| denoise (expert 18L × 10, T=50) | 30.6 | 34.5 | DRAM | 71–95% of 235 GB/s |
+| attention (all phases) | 3.3 | ~18 (profile) | mixed | latency-bound |
+| launch (~2,330 kernels) | 4.1 | | | |
 
-The graph is at 53% of roofline (floor 87 ms + 6 ms launch). Before the
-roofline pass it was at 40% (219 ms); the GEMM and attention fixes it led to
-are in the pi05 ledger. Where the remaining gap is:
+The graph is at 50% of the floor (87 ms) and 47% with the launch floor added.
+Before the roofline pass it was 219 ms; the fixes it led to are in the pi05
+ledger. Where the remaining gap is:
 
-1. **Prefix and vision GEMMs, ~33 ms over floor.** 58–67% of WMMA peak on
-   the prefix; vision fc2 (K=4304, not a multiple of 32) still runs the
-   untiled WMMA kernel at 45%.
-2. **Attention, ~17 ms over floor.** Denoise flash attention is latency and
-   occupancy bound (50 query rows × 8 heads over 612 keys per call; 2 waves
-   per SIMD at 242 VGPRs and 56 KB LDS).
+1. **Prefix and vision GEMMs, ~48 ms over floor.** 51–64% of WMMA peak with
+   real-valued data; vision fc2 (K=4304, not a multiple of 32) still runs the
+   untiled WMMA kernel at 42%. Part of this gap is power (below), not issue.
+2. **Attention, ~15 ms over floor.** The flash kernels walk 16-key softmax
+   tiles with two barriers each (latency bound, 2 waves per SIMD at 255 VGPRs
+   and 56 KB LDS). The tile size and split count fix the summation order, so
+   larger tiles are a numerics change, not a free speed-up.
 3. **Denoise GEMMs, ~4 ms over floor.** Already near DRAM bandwidth; only
    fewer bytes (INT8 weights, out of scope for v0) would move it.
-4. **Elementwise and launch, ~12 ms.** ~3,500 kernels per inference × 1.7 µs
-   ≈ 6 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
+4. **Elementwise and launch, ~8 ms.** ~2,330 kernels per inference × 1.75 µs
+   ≈ 4 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
    only fusion removes it.
+
+### Power: the dense prefix is power-capped
+
+`hwmon` (`freq1_input`, `power1_input` under the amdgpu device) sampled at
+10 Hz during `--bench`: the GPU holds ~2.44 GHz until package power reaches
+~117 W, then settles at ~2.25 GHz while the prefix GEMMs run. Two
+consequences:
+
+- WMMA on register operands does not hit the limit by itself
+  (`wmma_bf16_rand_sustained` = 46.6 TFLOP/s, ~2 s of random-bit operands).
+  The power goes into moving data: the same tiled GEMM with constant operands
+  runs 2.57 ms on the gate/up shape, with random operands 3.24 ms.
+- Always benchmark GEMMs with random data (`tests/test_kernels` does), and
+  compare kernel variants back to back: a faster kernel that moves the same
+  bytes can end up at the same end-to-end time because the clock drops (the
+  K=16384 config change is 1.83 → 1.41 ms in isolation, within noise end to
+  end).
 
 ### What the roofline pass found (all bitwise identical outputs)
 
@@ -84,20 +106,25 @@ are in the pi05 ledger. Where the remaining gap is:
 | `uint4` (HIP_vector_type) prefetch arrays were placed in scratch: the loop waited on every global load, then round-tripped it through scratch | `ext_vector_type(4)` registers | tiled GEMM 21 → 27 TFLOP/s |
 | rocWMMA `load_matrix_sync` from LDS on gfx11 = 1 `ds_load_b128` + 4 `ds_swizzle_b32` per fragment; LDS issue bound | two `ds_load_b128` per lane (upper lanes swap halves to keep rocWMMA's k order) | 27 → 30–32 TFLOP/s; pi05 219 → 186 ms |
 | flash attention: V as a row-major B operand = 16 strided `ds_load_u16`; softmax `__shfl_xor` = `ds_bpermute` | V transposed in LDS, direct operand loads, DPP `row_xmask` reductions, vectorised split combine | attention 27 → 20 ms |
-| one tile config for all padded / vision shapes | 64×64 BK 64 for N ≤ 2048 and vision, 64×64 for N ≤ 4096 | −3 ms pi05, −2.4 ms SmolVLA 1 view |
+| one tile config for all padded / vision shapes | 64×64 BK 64 for N ≤ 2048 and vision, 64×64 for N ≤ 4096; 64×64 BK 64 with 32×32 waves for K=16384 | −3 ms pi05, −2.4 ms SmolVLA 1 view |
+| flash attention staging loops had `tid`-dependent trip counts (one load in flight); K/V staged d-fastest = 8-way bank conflict on the transposed V store | Q staging in batches of 8 constant-index loads; K/V staged key-fastest | prefix attention 311 → 288 µs, denoise 55 → ~48 µs |
+| 16 launches per denoise layer | residual gated-add fused into adaRMS with bf16 output; RoPE cos/sin table + one q/k/v store | ~1,000 fewer launches, RoPE 3.6 → 1.2 ms |
 
 Tried and reverted: direct 32-byte operand loads from *global* memory in the
 untiled WMMA kernel (2× VMEM instructions; 307 → 338 µs), LDS row pad 16/24,
-an explicit `sched_barrier` around the prefetch (no effect once scratch was gone).
+an explicit `sched_barrier` around the prefetch (no effect once scratch was gone),
+the WMMA lane-half swap via per-lane LDS addresses instead of `v_cndmask`
+(breaks the LDS broadcast between the two lane halves: 1.1–1.7× slower),
+128×256 / 256×128 tiles for gate/up (slower).
 
-## SmolVLA (2 views, 48 tokens, 10 steps): 61.3 ms measured, 31 ms floor
+## SmolVLA (2 views, 48 tokens, 10 steps): 60.4 ms measured, 32 ms floor
 
 ![smolvla roofline](img/smolvla_roofline.svg)
 
 Every SmolVLA phase except vision is memory-bound (AI 40–130 FLOP/byte), and
 the model is small enough that launch count and per-kernel latency dominate:
-4,189 kernels per inference × 1.7 µs ≈ 7 ms of the 61 ms is launch floor alone
-(floor 24 ms + 7 ms launch = 51% of roofline).
+4,189 kernels per inference × 1.75 µs ≈ 7 ms of the 60 ms is launch floor alone
+(floor 24 ms + 7 ms launch = 52% of roofline).
 The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
@@ -112,4 +139,5 @@ treat SmolVLA "measured" columns as indicative.
 - A memory-bound op near 90% of DRAM bandwidth can only get faster by moving
   fewer bytes: fusion, MALL residency (< 32 MB working set), or narrower types.
 - Clock varies by ~5% under sustained load (WMMA measured 47.9–49.7 TFLOP/s
-  across runs); compare optimizations with back-to-back runs.
+  across runs) and drops further at the ~117 W package limit; compare
+  optimizations with back-to-back runs.

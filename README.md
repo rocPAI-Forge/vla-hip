@@ -27,9 +27,9 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 
 | model | cameras | HIP (graph, p50) | vla.cpp CPU | speedup |
 |-------|---------|------------------|-------------|---------|
-| SmolVLA | 1 | 43.3 ms | 315.7 ms | 7.3x |
-| SmolVLA | 2 | 61.3 ms | 552.7 ms | 9.0x |
-| pi0.5 | 2 | 177 ms | 1783 ms | 10.1x |
+| SmolVLA | 1 | 44.2 ms | 315.7 ms | 7.1x |
+| SmolVLA | 2 | 60.4 ms | 552.7 ms | 9.2x |
+| pi0.5 | 2 | 172 ms | 1783 ms | 10.4x |
 
 CPU times vary by up to ~15% between sessions on this machine.
 

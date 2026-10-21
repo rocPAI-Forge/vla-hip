@@ -107,6 +107,37 @@ __global__ void k_wmma_bf16(int iters, float *out) {
         out[0] = s;
 }
 
+/*
+ * Same issue pattern with random bf16 operands cycled over 4 register sets:
+ * high-toggle data draws more power, so this is the sustained real-weight
+ * ceiling once the package reaches its power limit.
+ */
+__global__ void k_wmma_bf16_rand(int iters, float *out) {
+    v16s a[4], b[4];
+    unsigned h = threadIdx.x * 2654435761u + blockIdx.x * 40503u + 1u;
+    for (int r = 0; r < 4; ++r)
+        for (int i = 0; i < 16; ++i) {
+            h ^= h << 13; h ^= h >> 17; h ^= h << 5;
+            a[r][i] = (short)(0x3c00 | (h & 0x80ff));
+            h ^= h << 13; h ^= h >> 17; h ^= h << 5;
+            b[r][i] = (short)(0x3c00 | (h & 0x80ff));
+        }
+    v8f c[CH];
+    for (int j = 0; j < CH; ++j)
+        c[j] = (v8f){};
+    for (int it = 0; it < iters; it += 4)
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+#pragma unroll
+            for (int j = 0; j < CH; ++j)
+                c[j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[r], b[(r + j) & 3], c[j]);
+    float s = 0.f;
+    for (int j = 0; j < CH; ++j)
+        s += c[j][0];
+    if (s == -1.f)
+        out[0] = s;
+}
+
 __global__ void k_wmma_f16(int iters, float *out) {
     v16h a, b;
     for (int i = 0; i < 16; ++i) {
@@ -274,6 +305,11 @@ int main(int argc, char **argv) {
         const double mm = waves * it * CH * 16.0 * 16 * 16 * 2;
         float ms = time_ms([&] { k_wmma_bf16<<<grid, blk>>>(it, fout); }, 7);
         put("wmma_bf16_f32acc", mm / (ms * 1e-3) / 1e12, "TFLOP/s");
+        /* ~2 s of back-to-back launches so the clock settles at the power limit */
+        const int itl = it * 16;
+        for (int w = 0; w < 20; ++w) k_wmma_bf16_rand<<<grid, blk>>>(itl, fout);
+        ms = time_ms([&] { k_wmma_bf16_rand<<<grid, blk>>>(itl, fout); }, 20);
+        put("wmma_bf16_rand_sustained", mm * 16 / (ms * 1e-3) / 1e12, "TFLOP/s");
         ms = time_ms([&] { k_wmma_f16<<<grid, blk>>>(it, fout); }, 7);
         put("wmma_f16_f32acc", mm / (ms * 1e-3) / 1e12, "TFLOP/s");
         ms = time_ms([&] { k_wmma_f16acc<<<grid, blk>>>(it, fout); }, 7);

@@ -17,12 +17,12 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|---------------------------|---------|
-| front  | 1 | **45.7** | 315.7 | **6.9x** |
-| rand2v | 2 | **62.9** | 552.7 | **8.8x** |
+| front  | 1 | **44.2** | 315.7 | **7.1x** |
+| rand2v | 2 | **60.4** | 552.7 | **9.2x** |
 
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 5.8-6.9x for one camera and 8.0-8.9x for two. The
+those ranges the speedup is 6.0-7.1x for one camera and 8.3-9.2x for two. The
 GPU varies by under 1 ms.
 
 ### Phase breakdown
@@ -46,27 +46,27 @@ How each side is split:
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 16.3 (35%) | 161.5 (51%) | 9.9x | 28.6 (45%) | 347.9 (63%) | 12.2x |
-| prefix (LM over image + text + state) | 6.6 (14%) | 43.8 (14%) | 6.6x | 10.4 (16%) | 68.8 (12%) | 6.6x |
-| denoise (10 flow-matching steps) | 23.7 (51%) | 110.3 (35%) | 4.7x | 24.8 (39%) | 136.0 (25%) | 5.5x |
-| **sum of phases** | **46.5** | **315.7** | 6.8x | **63.8** | **552.7** | 8.7x |
-| graph launch saving | -0.8 | | | -0.9 | | |
-| **end-to-end (HIP graph)** | **45.7** | | **6.9x** | **62.9** | | **8.8x** |
+| vision (SigLIP) | 13.6 (30%) | 161.5 (51%) | 11.8x | 23.4 (38%) | 347.9 (63%) | 14.9x |
+| prefix (LM over image + text + state) | 7.5 (16%) | 43.8 (14%) | 5.8x | 11.3 (18%) | 68.8 (12%) | 6.1x |
+| denoise (10 flow-matching steps) | 25.1 (54%) | 110.3 (35%) | 4.4x | 26.5 (43%) | 136.0 (25%) | 5.1x |
+| **sum of phases** | **46.2** | **315.7** | 6.8x | **61.1** | **552.7** | 9.0x |
+| graph launch saving | -2.0 | | | -0.7 | | |
+| **end-to-end (HIP graph)** | **44.2** | | **7.1x** | **60.4** | | **9.2x** |
 
 How to read it:
 
 - **Vision** is compute bound and grows with the number of cameras: about
-  14-16 ms per camera on GPU and 160-175 ms per camera on CPU. It is the
-  largest phase on CPU and gets the largest speedup, 10-12x.
+  10-14 ms per camera on GPU and 160-175 ms per camera on CPU. It is the
+  largest phase on CPU and gets the largest speedup, 12-15x.
 - **Prefix** grows with the token count: each camera adds 64 image tokens, so
   1 camera gives 113 tokens and 2 cameras give 177. Both sides scale the same
-  way, so the speedup stays at 6.6x.
+  way, so the speedup stays at about 6x.
 - **Denoise** is the largest phase on GPU but gets the smallest speedup,
-  4.7-5.5x. It barely depends on the cameras, because they only lengthen the
+  4.4-5.1x. It barely depends on the cameras, because they only lengthen the
   KV cache it attends to. It is bound by weight bandwidth: about 1.87 GB of
   bf16 expert weights per forward. With a ~240 GB/s read ceiling the floor is
   about 8 ms, so this phase has the most headroom left.
-- Adding a camera costs the GPU about 17 ms and the CPU about 237 ms. The
+- Adding a camera costs the GPU about 16 ms and the CPU about 237 ms. The
   speedup therefore rises with the camera count.
 
 Numeric gate (`tests/run_gate.sh`, 7 real action dims, 50 x 7 chunk, vs CPU
@@ -92,6 +92,7 @@ reduction orders), and the gate checks that on every case.
 | tuned packed configs, LDS-staged short-T f32 GEMM | 52 | 74 |
 | packed prefix LM and `mm_fc`, tiled vision GEMM configs | 46.3 | 69.8 |
 | vision: fused GEMM epilogues, fp16-input flash attention | 45.0 | 62.0 |
+| tiled GEMM: no scratch, 64x64 BK64 configs for vision shapes | 44.2 | 60.4 |
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 

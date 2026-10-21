@@ -137,7 +137,9 @@ typedef float v8f __attribute__((ext_vector_type(8)));
  * reads instead of rocWMMA's one read plus 4 ds_swizzle per fragment. Lanes
  * 16-31 hold k 8..15 then 0..7, the order rocWMMA's swizzle produces; the
  * hardware sums the upper-half rows in that order, so keeping it keeps the
- * results bitwise identical to the rocWMMA path.
+ * results bitwise identical to the rocWMMA path. Both lane halves must read
+ * the same addresses (LDS broadcast): doing the swap with per-lane addresses
+ * instead of v_cndmask is 1.1-1.7x slower on gfx1151.
  */
 __device__ __forceinline__ v16s lds_v16(const uint16_t *p, int lane) {
     const v4u a = reinterpret_cast<const v4u *>(p)[0];
@@ -746,13 +748,25 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
     v += blockIdx.z * zk + hk * DR;
     out += blockIdx.z * zo + h * DR;
 
-    for (int idx = lane; idx < 16 * D / 4; idx += 32) {
-        const int r = idx / (D / 4), d = idx % (D / 4) * 4;
-        const int row = min(q0 + r, T - 1);
-        float4 qq = make_float4(0.f, 0.f, 0.f, 0.f);
-        if (d < DR)
-            qq = *reinterpret_cast<const float4 *>(q + (size_t)row * q_ld + d);
-        *reinterpret_cast<uint2 *>(sq[wave] + r * LD + d) = f4_to_h4(qq);
+    /* constant trip counts so every load of a batch is in flight before the first wait */
+    constexpr int QIT = 16 * D / 4 / 32, QB = QIT % 8 == 0 ? 8 : QIT;
+    static_assert((16 * D / 4) % 32 == 0 && QIT % QB == 0, "q staging");
+    for (int it0 = 0; it0 < QIT; it0 += QB) {
+        float4 qq[QB];
+#pragma unroll
+        for (int u = 0; u < QB; ++u) {
+            const int idx = lane + (it0 + u) * 32;
+            const int r = idx / (D / 4), d = idx % (D / 4) * 4;
+            const int row = min(q0 + r, T - 1);
+            qq[u] = d < DR ? *reinterpret_cast<const float4 *>(q + (size_t)row * q_ld + d)
+                           : make_float4(0.f, 0.f, 0.f, 0.f);
+        }
+#pragma unroll
+        for (int u = 0; u < QB; ++u) {
+            const int idx = lane + (it0 + u) * 32;
+            const int r = idx / (D / 4), d = idx % (D / 4) * 4;
+            *reinterpret_cast<uint2 *>(sq[wave] + r * LD + d) = f4_to_h4(qq[u]);
+        }
     }
 
     v8f fo[D / 16];
@@ -768,8 +782,14 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
 
     for (int k0 = s_beg; k0 < s_end; k0 += BK) {
         __syncthreads();
+        /*
+         * lanes walk keys fastest: the transposed V stores of 16 lanes are then
+         * 32 contiguous bytes and the K stores hit distinct banks (d-fastest
+         * was an 8-way conflict on svt)
+         */
+        static_assert(BK % 16 == 0, "k/v staging");
         for (int idx = tid; idx < BK * D / 4; idx += WAVES * 32) {
-            const int r = idx / (D / 4), d = idx % (D / 4) * 4, g = k0 + r;
+            const int r = idx % BK, d = idx / BK * 4, g = k0 + r;
             float4 kk = make_float4(0.f, 0.f, 0.f, 0.f), vv = kk;
             if (g < s_end && d < DR) {
                 kk = *reinterpret_cast<const float4 *>(k + (size_t)g * k_ld + d);
@@ -1285,9 +1305,11 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
                 return -1;
             cfg = 3;
         } else if (cfg == 0 && ldw != K) {
-            /* padded rows (pi05 prefix, T=562): 64x64 BK 64 for N=2048, 64x64 for
-             * N=2560, 128x128 for the wide / long-K shapes */
-            cfg = K > 4096 ? 3 : N <= 2048 && K % 64 == 0 ? 5 : N <= 4096 ? 11 : 3;
+            /* padded rows (pi05 prefix, T=562): 64x64 BK 64 with 32x32 waves for
+             * K=16384 (1.85 -> 1.22 ms), 64x64 BK 64 for N=2048, 64x64 for N=2560,
+             * 128x128 for the wide shapes */
+            cfg = K > 4096 ? (K % 64 == 0 ? 13 : 3)
+                  : N <= 2048 && K % 64 == 0 ? 5 : N <= 4096 ? 11 : 3;
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
              * vision shapes (N <= 4352): 64x64 BK 64 */
