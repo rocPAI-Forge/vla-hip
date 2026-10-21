@@ -342,6 +342,11 @@ int main(int argc, char **argv) {
         bench_read_bw();
         return 0;
     }
+    if (argc > 4 && !strcmp(argv[1], "--bench-packed")) {
+        g_packed = 1;
+        bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        return 0;
+    }
     if (argc > 4 && !strcmp(argv[1], "--bench-shape")) {
         bench_big(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;

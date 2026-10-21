@@ -22,18 +22,20 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 
 ## Status
 
-SmolVLA runs end to end on gfx1151 and passes the CPU numeric gate
+SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
-| cameras | HIP (graph, p50) | vla.cpp CPU (mean) | speedup |
-|---------|------------------|--------------------|---------|
-| 1 | 45.7 ms | 315.7 ms | 6.9x |
-| 2 | 62.9 ms | 552.7 ms | 8.8x |
+| model | cameras | HIP (graph, p50) | vla.cpp CPU | speedup |
+|-------|---------|------------------|-------------|---------|
+| SmolVLA | 1 | 43.3 ms | 315.7 ms | 7.3x |
+| SmolVLA | 2 | 61.3 ms | 552.7 ms | 9.0x |
+| pi0.5 | 2 | 177 ms | 1783 ms | 10.1x |
 
-CPU times vary by up to ~15% between sessions on this machine. Over the
-measured range the speedup is 5.8-6.9x for 1 camera and 8.0-8.9x for 2.
+CPU times vary by up to ~15% between sessions on this machine.
 
-Per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown).
+- SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
+- pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
+- Measured gfx1151 ceilings and per-op roofline of both models: [docs/roofline.md](docs/roofline.md)
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip

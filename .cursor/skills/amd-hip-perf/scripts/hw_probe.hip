@@ -1,0 +1,1 @@
+../../../../bench/roofline/hw_probe.hip

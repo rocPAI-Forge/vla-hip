@@ -1,0 +1,115 @@
+# Roofline model for gfx1151 (Strix Halo)
+
+Measured ceilings, the per-model roofline tool, and what they say about the
+current SmolVLA and pi05 graphs. Use this before optimizing a new model: it
+tells you which ops are compute-bound, which are bandwidth-bound, and how far
+each is from its floor.
+
+## Tools
+
+```bash
+# 1. Measure the ceilings of this GPU (writes the JSON roofline.py reads)
+hipcc -O3 --offload-arch=gfx1151 -o /tmp/hw_probe bench/roofline/hw_probe.hip
+/tmp/hw_probe              # human-readable
+/tmp/hw_probe --json > bench/roofline/gfx1151.json
+
+# 2. Per-op roofline of a model, from its GGUF metadata
+make HIP_ARCH=gfx1151 tests/test_kernels
+python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
+    --measure tests/test_kernels --e2e-ms 219 --svg docs/img/MODEL_roofline.svg
+```
+
+`roofline.py` builds the GEMM and attention list from GGUF keys (one
+`build_<arch>()` per architecture; add one per new model). For each op it
+prints FLOPs, minimum bytes, arithmetic intensity (AI), whether the op is
+compute- or memory-bound, and its floor time. `--measure` times each GEMM
+shape through `tests/test_kernels`: `--bench-shape` (tiled path, prefix rows
+padded by 64) for T > 64, `--bench-packed` (weight streaming, cache-cold) for
+denoise shapes. Elementwise ops are left out of the floor; `--kernels N` adds
+N × launch cost.
+
+## Measured ceilings (`bench/roofline/gfx1151.json`)
+
+| Ceiling | Measured | Theoretical / note |
+|---------|----------|--------------------|
+| WMMA BF16 → f32 | 48–50 TFLOP/s | 40 CU × 512 FLOP/clk × ~2.4–2.5 GHz sustained (2.9 GHz max) |
+| WMMA F16 → f32 / F16 → f16 | 48–50 TFLOP/s | f16 accumulate is not faster on gfx11 |
+| WMMA IU8 → i32 | 49–51 TOP/s | same rate as BF16: INT8 only saves bytes |
+| FP32 FMA (VALU) | 16.8 TFLOP/s | 25.6 with perfect VOPD dual issue |
+| DRAM read | 238–240 GB/s | LPDDR5X-8000 × 256 bit = 256 GB/s |
+| DRAM write / copy | 220 / 211 GB/s | copy counts read + write bytes |
+| MALL (4–32 MB working set) | ~1.04 TB/s | 32 MB Infinity Cache; cliff above 32 MB |
+| L2 (≤ 1–2 MB working set) | ~4.3 TB/s | 2 MB L2 |
+| LDS | 7.4 TB/s | ds_read_b128, conflict-free |
+| Kernel launch (graph or stream) | 1.72 µs | back-to-back empty kernels; graphs remove host cost, not this |
+
+Ridge point (WMMA peak / DRAM): **~200 FLOP/byte**. With weights in MALL
+the ridge drops to ~46 FLOP/byte.
+
+Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
+each). There is no FP8 WMMA on gfx1151.
+
+## pi05 (2 views, 50 tokens, 10 steps): 177 ms measured, 93 ms floor
+
+![pi05 roofline](img/pi05_roofline.svg)
+
+| Phase | Floor ms | Measured GEMMs ms | Bound | GEMM efficiency |
+|-------|---------:|------------------:|-------|-----------------|
+| vision (SigLIP 27L, 512 tokens) | 9.8 | 17.3 | compute | 19–28 TFLOP/s (39–58%) |
+| prefix (Gemma-2B 18L, T=562) | 47.5 | 73.5 | compute | 28–32 TFLOP/s (58–67%) |
+| denoise (expert 18L × 10, T=50) | 30.1 | 34.5 | DRAM | 70–93% of 240 GB/s |
+| attention (all phases) | 3.3 | ~20 (profile) | mixed | latency-bound |
+| launch (3,480 kernels) | 6.0 | | | |
+
+The graph is at 53% of roofline (floor 87 ms + 6 ms launch). Before the
+roofline pass it was at 40% (219 ms); the GEMM and attention fixes it led to
+are in the pi05 ledger. Where the remaining gap is:
+
+1. **Prefix and vision GEMMs, ~33 ms over floor.** 58–67% of WMMA peak on
+   the prefix; vision fc2 (K=4304, not a multiple of 32) still runs the
+   untiled WMMA kernel at 45%.
+2. **Attention, ~17 ms over floor.** Denoise flash attention is latency and
+   occupancy bound (50 query rows × 8 heads over 612 keys per call; 2 waves
+   per SIMD at 242 VGPRs and 56 KB LDS).
+3. **Denoise GEMMs, ~4 ms over floor.** Already near DRAM bandwidth; only
+   fewer bytes (INT8 weights, out of scope for v0) would move it.
+4. **Elementwise and launch, ~12 ms.** ~3,500 kernels per inference × 1.7 µs
+   ≈ 6 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
+   only fusion removes it.
+
+### What the roofline pass found (all bitwise identical outputs)
+
+| Finding | Fix | Effect |
+|---------|-----|--------|
+| `uint4` (HIP_vector_type) prefetch arrays were placed in scratch: the loop waited on every global load, then round-tripped it through scratch | `ext_vector_type(4)` registers | tiled GEMM 21 → 27 TFLOP/s |
+| rocWMMA `load_matrix_sync` from LDS on gfx11 = 1 `ds_load_b128` + 4 `ds_swizzle_b32` per fragment; LDS issue bound | two `ds_load_b128` per lane (upper lanes swap halves to keep rocWMMA's k order) | 27 → 30–32 TFLOP/s; pi05 219 → 186 ms |
+| flash attention: V as a row-major B operand = 16 strided `ds_load_u16`; softmax `__shfl_xor` = `ds_bpermute` | V transposed in LDS, direct operand loads, DPP `row_xmask` reductions, vectorised split combine | attention 27 → 20 ms |
+| one tile config for all padded / vision shapes | 64×64 BK 64 for N ≤ 2048 and vision, 64×64 for N ≤ 4096 | −3 ms pi05, −2.4 ms SmolVLA 1 view |
+
+Tried and reverted: direct 32-byte operand loads from *global* memory in the
+untiled WMMA kernel (2× VMEM instructions; 307 → 338 µs), LDS row pad 16/24,
+an explicit `sched_barrier` around the prefetch (no effect once scratch was gone).
+
+## SmolVLA (2 views, 48 tokens, 10 steps): 61.3 ms measured, 31 ms floor
+
+![smolvla roofline](img/smolvla_roofline.svg)
+
+Every SmolVLA phase except vision is memory-bound (AI 40–130 FLOP/byte), and
+the model is small enough that launch count and per-kernel latency dominate:
+4,189 kernels per inference × 1.7 µs ≈ 7 ms of the 61 ms is launch floor alone
+(floor 24 ms + 7 ms launch = 51% of roofline).
+The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
+through the generic tiled / packed paths, not the exact SmolVLA kernels, so
+treat SmolVLA "measured" columns as indicative.
+
+## Reading the numbers
+
+- `floor` is `max(FLOPs / WMMA peak, bytes / DRAM bandwidth)` per op, with bytes
+  = weights + inputs + outputs read or written once. It ignores re-reads, so
+  it is a lower bound, not a target.
+- A compute-bound op at 40–50% of peak is a kernel problem (tiling, LDS
+  traffic, instruction issue), not a memory problem.
+- A memory-bound op near 90% of DRAM bandwidth can only get faster by moving
+  fewer bytes: fusion, MALL residency (< 32 MB working set), or narrower types.
+- Clock varies by ~5% under sustained load (WMMA measured 47.9–49.7 TFLOP/s
+  across runs); compare optimizations with back-to-back runs.

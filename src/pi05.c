@@ -93,7 +93,8 @@ struct pi05_model {
     float **d_pk, **d_pv;
     float *d_lang;
     int32_t *d_pos_pre, *d_pos_suf;
-    float *d_x, *d_h, *d_hn, *d_vt, *d_gate, *d_mlp; /* d_mlp: [rows][gate|up] or [rows][qkv] */
+    float *d_x, *d_h, *d_hn, *d_vt, *d_mlp; /* d_mlp: [rows][gate|up] or [rows][qkv] */
+    float *d_rope_pre, *d_rope_suf;           /* [rows][head_dim/2] (cos, sin) */
     uint16_t *d_exb;
 };
 
@@ -624,11 +625,12 @@ static void alloc_activations(pi05_model *m) {
     m->d_lang     = dmalloc((size_t)m->n_lang * m->hidden * 4);
     m->d_pos_pre  = dmalloc((size_t)np * 4);
     m->d_pos_suf  = dmalloc((size_t)m->chunk * 4);
+    m->d_rope_pre = dmalloc((size_t)np * m->head_dim * 4);
+    m->d_rope_suf = dmalloc((size_t)m->chunk * m->head_dim * 4);
     m->d_x        = dmalloc((size_t)m->chunk * m->max_action * 4);
     m->d_h        = dmalloc((size_t)m->chunk * m->ex_h * 4);
     m->d_hn       = dmalloc((size_t)m->chunk * m->ex_h * 4);
     m->d_vt       = dmalloc((size_t)m->chunk * m->max_action * 4);
-    m->d_gate     = dmalloc((size_t)m->chunk * m->ex_h * 4);
     m->d_mlp      = dmalloc((size_t)mlp_r * 2 * mlp_w * 4);
     m->d_exb      = dmalloc((size_t)mlp_r * mlp_w * 2);
 }
@@ -679,10 +681,10 @@ static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
             1.f);
 }
 
+/* input: d_exb (bf16, rows x ex_h); output: d_hn */
 static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
     hipStream_t s = m->stream;
     const int gu = 2 * m->ex_inter;
-    vk_f32_to_bf16(m->d_hn, m->d_exb, (int64_t)rows * m->ex_h, s);
     gemm_pk(m, L->wgu, m->d_exb, m->ex_h, m->d_mlp, gu, gu, m->ex_h, rows, 0.f);
     vk_geglu_cat_bf16(m->d_mlp, m->d_exb, m->ex_inter, rows, m->ex_inter, s);
     gemm_pk(m, L->wdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
@@ -740,15 +742,13 @@ static void run_prefix(pi05_model *m, int n_views, int n_lang) {
     vk_scale(m->d_lang, m->d_hpre + (size_t)n_views * m->n_img_tok * m->hidden,
              (int64_t)n_lang * m->hidden, lscale, s);
 
+    vk_rope_table(m->d_pos_pre, np, m->head_dim, m->rope_base, m->d_rope_pre, s);
     for (int l = 0; l < m->n_layers; ++l) {
         gemma_layer *P = &m->pl[l];
         vk_rmsnorm_ld(m->d_hpre, P->ln_in, NULL, m->d_xb, m->ldh, np, m->hidden, m->rms_eps, s);
         gemm_pl(m, P->wqkv, m->ldh, m->d_xb, m->ldh, m->d_mlp, qkv_w, qkv_w, m->hidden, np, 0.f);
-        vk_rope_neox_d(m->d_mlp, qkv_w, m->d_q, qf, m->d_pos_pre, np, m->n_q, m->head_dim,
-                       m->rope_base, s);
-        vk_rope_neox_d(m->d_mlp + qf, qkv_w, m->d_pk[l], kv, m->d_pos_pre, np, m->n_kv,
-                       m->head_dim, m->rope_base, s);
-        vk_copy2d(m->d_mlp + qf + kv, qkv_w, m->d_pv[l], kv, np, kv, s);
+        vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_pre, np, m->n_q, m->n_kv, m->head_dim, m->d_q,
+                        qf, m->d_pk[l], m->d_pv[l], kv, s);
         attn_lm(m, m->d_q, np, m->d_pk[l], m->d_pv[l], np, m->d_xb, m->ldh);
         gemm_pl(m, P->wo, m->ldh, m->d_xb, m->ldh, m->d_hpre, m->hidden, m->hidden, m->hidden, np,
                 1.f);
@@ -764,34 +764,34 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
     const int nj = 2 * m->n_layers + 1;
     const float dt = -1.f / (float)m->steps;
 
+    const int E3 = 3 * m->ex_h;
+    vk_rope_table(m->d_pos_suf, m->chunk, m->head_dim, m->rope_base, m->d_rope_suf, s);
     for (int step = 0; step < m->steps; ++step) {
         gemm_f32(m, m->w_ain, m->d_x, m->max_action, m->d_h, m->ex_h, m->ex_h, m->max_action,
                  m->chunk, 0.f);
         vk_bias(m->d_h, m->b_ain, m->chunk, m->ex_h, m->ex_h, s);
+        /* gate of the residual add still pending from the previous sublayer */
+        const float *gate = NULL;
         for (int l = 0; l < m->n_layers; ++l) {
             gemma_layer *E = &m->ex[l];
-            const float *mod_a =
-                m->d_ada_mod + ((size_t)step * nj + 2 * l) * 3 * m->ex_h;
-            const float *mod_f =
-                m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * 3 * m->ex_h;
-            vk_adarms(m->d_h, mod_a, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
-            vk_f32_to_bf16(m->d_hn, m->d_exb, (int64_t)m->chunk * m->ex_h, s);
+            const float *mod_a = m->d_ada_mod + ((size_t)step * nj + 2 * l) * E3;
+            const float *mod_f = m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * E3;
+            vk_add_adarms(m->d_h, gate ? m->d_hn : NULL, gate, mod_a, NULL, m->d_exb, m->chunk,
+                          m->ex_h, m->rms_eps, s);
             gemm_pk(m, E->wqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h, m->chunk, 0.f);
-            vk_rope_neox_d(m->d_mlp, qkv_w, m->d_q, qf, m->d_pos_suf, m->chunk, m->n_q,
-                           m->head_dim, m->rope_base, s);
-            vk_rope_neox_d(m->d_mlp + qf, qkv_w, m->d_pk[l] + (size_t)np * kv, kv, m->d_pos_suf,
-                           m->chunk, m->n_kv, m->head_dim, m->rope_base, s);
-            vk_copy2d(m->d_mlp + qf + kv, qkv_w, m->d_pv[l] + (size_t)np * kv, kv, m->chunk, kv, s);
+            vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_suf, m->chunk, m->n_q, m->n_kv,
+                            m->head_dim, m->d_q, qf, m->d_pk[l] + (size_t)np * kv,
+                            m->d_pv[l] + (size_t)np * kv, kv, s);
             attn_lm(m, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
             gemm_pk(m, E->wo, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
-            vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
-            vk_adarms(m->d_h, mod_f, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
+            vk_add_adarms(m->d_h, m->d_hn, mod_a + 2 * m->ex_h, mod_f, NULL, m->d_exb, m->chunk,
+                          m->ex_h, m->rms_eps, s);
             ex_mlp(m, E, m->chunk);
-            vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
+            gate = mod_f + 2 * m->ex_h;
         }
-        const float *mod_o =
-            m->d_ada_mod + ((size_t)step * nj + 2 * m->n_layers) * 3 * m->ex_h;
-        vk_adarms(m->d_h, mod_o, m->d_hn, NULL, m->chunk, m->ex_h, m->rms_eps, s);
+        const float *mod_o = m->d_ada_mod + ((size_t)step * nj + 2 * m->n_layers) * E3;
+        vk_add_adarms(m->d_h, m->d_hn, gate, mod_o, m->d_hn, NULL, m->chunk, m->ex_h, m->rms_eps,
+                      s);
         gemm_f32(m, m->w_aout, m->d_hn, m->ex_h, m->d_vt, m->max_action, m->max_action, m->ex_h,
                  m->chunk, 0.f);
         vk_euler(m->d_x, m->d_vt, m->b_aout, m->chunk, m->max_action, dt, s);

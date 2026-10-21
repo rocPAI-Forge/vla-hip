@@ -68,6 +68,15 @@ void vk_adarms(const float *x, const float *mod, float *y, float *gate_out, int 
 void vk_gated_add(float *x, const float *y, const float *gate, int rows, int cols, int ld,
                   hipStream_t s);
 
+/*
+ * If y: x[r] += y[r] * gate (gate[cols] shared by all rows). Then
+ * o = rmsnorm(x) * (1+scale) + shift with mod = [scale|shift]; o goes to yf
+ * (f32) and / or yb (bf16) when non-NULL. Bitwise equal to vk_gated_add +
+ * vk_adarms (+ vk_f32_to_bf16).
+ */
+void vk_add_adarms(float *x, const float *y, const float *gate, const float *mod, float *yf,
+                   uint16_t *yb, int rows, int cols, float eps, hipStream_t s);
+
 /* scores[hq][t][s] = scale * dot(Q_h[t], K_hk[s]); then row softmax over S. */
 void vk_gqa_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
                      float *out, int out_ld, float *scratch, int T, int S, int Hq, int Hkv,
@@ -80,6 +89,18 @@ void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld, const in
 /* NeoX RoPE with explicit head dimension (e.g. 72 or 256). */
 void vk_rope_neox_d(const float *src, int src_ld, float *dst, int dst_ld, const int32_t *pos,
                     int T, int H, int head_dim, float base, hipStream_t s);
+
+/* cs[T][head_dim/2][2]: (cos, sin) of the vk_rope_neox_d angles for pos. */
+void vk_rope_table(const int32_t *pos, int T, int head_dim, float base, float *cs,
+                   hipStream_t s);
+
+/*
+ * src rows [q (nq heads) | k (nkv) | v (nkv)]: q and k get NeoX RoPE from cs
+ * (bitwise equal to vk_rope_neox_d), v is copied; k / v rows have stride kv_ld.
+ */
+void vk_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq, int nkv,
+                     int head_dim, float *q, int q_ld, float *k, float *v, int kv_ld,
+                     hipStream_t s);
 
 /*
  * Fused split of a [T][q | k | v] projection: NeoX RoPE on q -> q and on k -> k,

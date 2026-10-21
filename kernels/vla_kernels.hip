@@ -264,6 +264,66 @@ extern "C" void vk_rope_neox_d(const float *src, int src_ld, float *dst, int dst
                                                theta_scale);
 }
 
+/* cs[t][i] = (cos, sin) of k_rope_neox_d's angle for pair i of token t. */
+__global__ void k_rope_table(const int32_t *pos, int T, int half, float theta_scale, float *cs) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)T * half)
+        return;
+    const int ic = (int)(i % half), t = (int)(i / half);
+    float theta = (float)pos[t];
+    for (int k = 0; k < ic; ++k)
+        theta *= theta_scale;
+    cs[2 * i] = cosf(theta);
+    cs[2 * i + 1] = sinf(theta);
+}
+
+extern "C" void vk_rope_table(const int32_t *pos, int T, int head_dim, float base, float *cs,
+                              hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)head_dim);
+    const int64_t n = (int64_t)T * (head_dim / 2);
+    k_rope_table<<<nblk(n, 256), 256, 0, s>>>(pos, T, head_dim / 2, theta_scale, cs);
+}
+
+/*
+ * One thread per (token, head slot, rotary pair) of a [q | k | v] row: NeoX
+ * RoPE on the nq q heads and nkv k heads from the cos/sin table, v copied.
+ */
+__global__ void k_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq,
+                               int nkv, int hd, float *q, int q_ld, float *k, float *v,
+                               int kv_ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int half = hd / 2, slots = nq + 2 * nkv;
+    if (i >= (int64_t)T * slots * half)
+        return;
+    const int ic = (int)(i % half);
+    const int hs = (int)((i / half) % slots);
+    const int t = (int)(i / ((int64_t)half * slots));
+    const float *xs = src + (int64_t)t * src_ld + hs * hd;
+    const float x0 = xs[ic], x1 = xs[ic + half];
+    float *xd;
+    if (hs < nq) {
+        xd = q + (int64_t)t * q_ld + hs * hd;
+    } else if (hs < nq + nkv) {
+        xd = k + (int64_t)t * kv_ld + (hs - nq) * hd;
+    } else {
+        float *vd = v + (int64_t)t * kv_ld + (hs - nq - nkv) * hd;
+        vd[ic] = x0;
+        vd[ic + half] = x1;
+        return;
+    }
+    const float c = cs[((int64_t)t * half + ic) * 2], sn = cs[((int64_t)t * half + ic) * 2 + 1];
+    xd[ic] = x0 * c - x1 * sn;
+    xd[ic + half] = x0 * sn + x1 * c;
+}
+
+extern "C" void vk_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq,
+                                int nkv, int head_dim, float *q, int q_ld, float *k, float *v,
+                                int kv_ld, hipStream_t s) {
+    const int64_t n = (int64_t)T * (nq + 2 * nkv) * (head_dim / 2);
+    k_qkv_rope_tab<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, cs, T, nq, nkv, head_dim, q, q_ld,
+                                                k, v, kv_ld);
+}
+
 __device__ __forceinline__ uint16_t f2h_bits(float f) {
     const __half h = __float2half_rn(f);
     return *reinterpret_cast<const uint16_t *>(&h);
@@ -462,6 +522,42 @@ __global__ void k_gated_add(float *x, const float *y, const float *gate, int row
 extern "C" void vk_gated_add(float *x, const float *y, const float *gate, int rows, int cols,
                              int ld, hipStream_t s) {
     k_gated_add<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, y, gate, rows, cols, ld);
+}
+
+/*
+ * k_gated_add followed by k_adarms in one row pass: same per-thread column
+ * split and block_sum as k_adarms, so the outputs are bitwise identical.
+ */
+__global__ void k_add_adarms(float *x, const float *y, const float *gate, const float *mod,
+                             float *yf, uint16_t *yb, int cols, float eps) {
+    const int r = blockIdx.x;
+    float *xr = x + (int64_t)r * cols;
+    const float *sc = mod, *sh = mod + cols;
+    float ss = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        float v = xr[c];
+        if (y) {
+            v += y[(int64_t)r * cols + c] * gate[c];
+            xr[c] = v;
+        }
+        ss += v * v;
+    }
+    ss = block_sum(ss);
+    const float inv = 1.0f / sqrtf(ss / (float)cols + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float n = xr[c] * inv;
+        const float o = n * (1.0f + sc[c]) + sh[c];
+        if (yf)
+            yf[(int64_t)r * cols + c] = o;
+        if (yb)
+            yb[(int64_t)r * cols + c] = f2bf(o);
+    }
+}
+
+extern "C" void vk_add_adarms(float *x, const float *y, const float *gate, const float *mod,
+                              float *yf, uint16_t *yb, int rows, int cols, float eps,
+                              hipStream_t s) {
+    k_add_adarms<<<rows, 256, 0, s>>>(x, y, gate, mod, yf, yb, cols, eps);
 }
 
 __global__ void k_gqa_scores(const float *q, int q_ld, const float *k, int k_ld, float *sc, int T,
