@@ -60,7 +60,7 @@ struct vla_hip {
     hipblasHandle_t blas;
     int use_blas; /* VLA_HIP_BLAS=1: hipBLAS GEMMs and the f32 reference attention */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 reference attention only */
-    int ex_packed; /* expert bf16 weights are fragment-major (vk_pack_bf16) */
+    int packed; /* LM, expert and mm_fc bf16 weights are fragment-major (vk_pack_bf16) */
 
     /* config */
     int hidden, inter, n_q, n_kv, n_layers, vocab;
@@ -230,16 +230,24 @@ static void gemm_bf16(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx,
                              HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
 }
 
-/* Expert-weight GEMM: packed weights when m->ex_packed. */
-static void gemm_ex(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
+/*
+ * GEMM on a weight that pack_bf16 may have repacked (LM, expert, mm_fc). Rows
+ * go in chunks of 128: on gfx1151 two 128-row passes (the second re-reading
+ * the weight from the last-level cache) beat one 192-row pass.
+ */
+static void gemm_pk(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
                     int out, int in, int T, float beta) {
-    if (!m->ex_packed) {
+    if (!m->packed) {
         gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
         return;
     }
-    if (vk_gemm_bf16_packed(W, X, ldx, Y, ldy, out, in, T, beta, m->stream)) {
-        fprintf(stderr, "vla-hip: packed GEMM %dx%d (T=%d) unsupported\n", out, in, T);
-        exit(3);
+    for (int r = 0; r < T; r += 128) {
+        const int t = T - r < 128 ? T - r : 128;
+        if (vk_gemm_bf16_packed(W, X + (size_t)r * ldx, ldx, Y + (size_t)r * ldy, ldy, out, in, t,
+                                beta, m->stream)) {
+            fprintf(stderr, "vla-hip: packed GEMM %dx%d (T=%d) unsupported\n", out, in, t);
+            exit(3);
+        }
     }
 }
 
@@ -344,6 +352,8 @@ static void load_weights(vla_hip *m) {
     m->post_lnw = up_f32(m, "vit.post_ln.weight", H);
     m->post_lnb = up_f32(m, "vit.post_ln.bias", H);
     m->mm_fc    = up_bf16(m, "mm.fc.weight", (int64_t)H * m->shuffle * m->shuffle);
+    if (m->packed)
+        m->mm_fc = pack_bf16(m, m->mm_fc, m->hidden, H * m->shuffle * m->shuffle);
 
     m->vlm = calloc((size_t)m->n_layers, sizeof(lm_layer));
     m->ex  = calloc((size_t)m->n_layers, sizeof(lm_layer));
@@ -362,6 +372,12 @@ static void load_weights(vla_hip *m) {
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_down.weight", i); L->wdown = up_bf16(m, a, m->inter);
         snprintf(a, sizeof a, "vlm.blk.%d.attn_norm.weight", i); L->ln_in = up_f32(m, a, m->hidden);
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_norm.weight", i);  L->ln_post = up_f32(m, a, m->hidden);
+        if (m->packed) {
+            L->wqkv  = pack_bf16(m, L->wqkv, m->hidden + 2 * kv, m->hidden);
+            L->wo    = pack_bf16(m, L->wo, m->hidden, m->hidden);
+            L->wgu   = pack_bf16(m, L->wgu, 2 * m->inter, m->hidden);
+            L->wdown = pack_bf16(m, L->wdown, m->hidden, m->inter);
+        }
 
         lm_layer *E = &m->ex[i];
         E->self_attn = m->self_every > 0 && i % m->self_every == 0;
@@ -384,7 +400,7 @@ static void load_weights(vla_hip *m) {
         snprintf(a, sizeof a, "aex.blk.%d.ffn_down.weight", i); E->wdown = up_bf16(m, a, m->ex_inter);
         snprintf(a, sizeof a, "aex.blk.%d.attn_norm.weight", i); E->ln_in = up_f32(m, a, m->ex_h);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_norm.weight", i);  E->ln_post = up_f32(m, a, m->ex_h);
-        if (m->ex_packed) {
+        if (m->packed) {
             const int qrows = E->self_attn ? m->hidden + 2 * kv : m->hidden;
             E->wqkv  = pack_bf16(m, E->wqkv, qrows, m->ex_h);
             E->wo    = pack_bf16(m, E->wo, m->ex_h, m->hidden);
@@ -532,7 +548,7 @@ vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts)
     m->use_blas = eb && *eb && strcmp(eb, "0");
     const char *ea = getenv("VLA_HIP_ATTN_F32");
     m->attn_f32 = m->use_blas || (ea && *ea && strcmp(ea, "0"));
-    m->ex_packed = !m->use_blas && vk_have_wmma();
+    m->packed = !m->use_blas && vk_have_wmma();
     for (int i = 0; i < 4; ++i)
         CHECK_HIP(hipEventCreate(&m->ev[i]));
     load_config(m);
@@ -610,7 +626,7 @@ static void run_vision(vla_hip *m, int n_views) {
     for (int v = 0; v < n_views; ++v)
         vk_pixel_shuffle_bf16(m->d_big + (size_t)v * P * H,
                               m->d_shuf + (size_t)v * m->n_img_tok * c4, m->grid, m->shuffle, H, s);
-    gemm_bf16(m, m->mm_fc, m->d_shuf, c4, m->d_img_emb, m->hidden, m->hidden, c4,
+    gemm_pk(m, m->mm_fc, m->d_shuf, c4, m->d_img_emb, m->hidden, m->hidden, c4,
               n_views * m->n_img_tok, 0.f);
 }
 
@@ -634,7 +650,7 @@ static void run_prefix(vla_hip *m, int n_views) {
         float *vb = E->self_attn ? m->d_vfull[l] : m->d_tmpv;
 
         vk_rmsnorm(m->d_hpre, L->ln_in, NULL, m->d_xb, np, D, m->rms_eps, s);
-        gemm_bf16(m, L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, np, 0.f);
+        gemm_pk(m, L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, np, 0.f);
         uint16_t *kb16 = E->self_attn ? m->d_k16[l] : m->d_tmpk16;
         uint16_t *vb16 = E->self_attn ? m->d_v16[l] : m->d_tmpv16;
         vk_qkv_store(m->d_qkv, qkv_w, m->d_pos_pre, np, m->n_q, m->n_kv, m->rope_base, m->d_q, D,
@@ -649,11 +665,11 @@ static void run_prefix(vla_hip *m, int n_views) {
             break; /* the expert only reads this layer's K/V */
         attention(m, m->d_q, D, kb, vb, kb16, vb16, kv, m->d_mask_pre, m->d_attn, D, np, np,
                   m->n_q, m->n_kv, ascale);
-        gemm_bf16(m, L->wo, m->d_attn, D, m->d_hpre, D, D, D, np, 1.f);
+        gemm_pk(m, L->wo, m->d_attn, D, m->d_hpre, D, D, D, np, 1.f);
         vk_rmsnorm(m->d_hpre, L->ln_post, NULL, m->d_xb, np, D, m->rms_eps, s);
-        gemm_bf16(m, L->wgu, m->d_xb, D, m->d_gu, 2 * m->inter, 2 * m->inter, D, np, 0.f);
+        gemm_pk(m, L->wgu, m->d_xb, D, m->d_gu, 2 * m->inter, 2 * m->inter, D, np, 0.f);
         vk_silu_mul_bf16(m->d_gu, m->d_xb, np, m->inter, s);
-        gemm_bf16(m, L->wdown, m->d_xb, m->inter, m->d_hpre, D, D, m->inter, np, 1.f);
+        gemm_pk(m, L->wdown, m->d_xb, m->inter, m->d_hpre, D, D, m->inter, np, 1.f);
     }
 }
 
@@ -678,7 +694,7 @@ static void run_denoise(vla_hip *m, int n_views) {
             vk_rmsnorm(m->d_h, L->ln_in, NULL, m->d_exb, ch, E, m->rms_eps, s);
             if (L->self_attn) {
                 float *kf = m->d_kfull[l], *vf = m->d_vfull[l];
-                gemm_ex(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
+                gemm_pk(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
                 vk_qkv_store(m->d_ex_qkv, qkv_w, m->d_pos_full, ch, m->n_q, m->n_kv,
                              m->rope_base, m->d_ex_q, D, kf + (size_t)np * kv,
                              vf + (size_t)np * kv, kv, m->d_k16[l] + (size_t)np * kv,
@@ -686,16 +702,16 @@ static void run_denoise(vla_hip *m, int n_views) {
                 attention(m, m->d_ex_q, D, kf, vf, m->d_k16[l], m->d_v16[l], kv, m->d_mask_full,
                           m->d_ex_attn, D, ch, nf, m->n_q, m->n_kv, ascale);
             } else {
-                gemm_ex(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);
+                gemm_pk(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);
                 vk_rope_neox(m->d_ex_qkv, D, m->d_ex_q, D, m->d_pos_reb, ch, m->n_q, m->rope_base, s);
                 attention(m, m->d_ex_q, D, m->d_krep[l], m->d_vrep[l], m->d_k16[l], m->d_v16[l],
                           kv, m->d_mask_pfx, m->d_ex_attn, D, ch, np, m->n_q, m->n_kv, ascale);
             }
-            gemm_ex(m, L->wo, m->d_ex_attn, D, m->d_h, E, E, D, ch, 1.f);
+            gemm_pk(m, L->wo, m->d_ex_attn, D, m->d_h, E, E, D, ch, 1.f);
             vk_rmsnorm(m->d_h, L->ln_post, NULL, m->d_exb, ch, E, m->rms_eps, s);
-            gemm_ex(m, L->wgu, m->d_exb, E, m->d_ex_gu, 2 * m->ex_inter, 2 * m->ex_inter, E, ch, 0.f);
+            gemm_pk(m, L->wgu, m->d_exb, E, m->d_ex_gu, 2 * m->ex_inter, 2 * m->ex_inter, E, ch, 0.f);
             vk_silu_mul_bf16(m->d_ex_gu, m->d_exb, ch, m->ex_inter, s);
-            gemm_ex(m, L->wdown, m->d_exb, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
+            gemm_pk(m, L->wdown, m->d_exb, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
         }
         vk_rmsnorm(m->d_h, m->ex_norm, m->d_hn, NULL, ch, E, m->rms_eps, s);
         gemm_f32(m, m->w_aout, m->d_hn, E, m->d_vt, m->max_action, m->max_action, E, ch, 0.f);

@@ -102,7 +102,7 @@ int vk_have_wmma(void);
  */
 int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s);
 
-/* vk_gemm_bf16 for T <= 64 from packed weights; needs ldx % 8 == 0. */
+/* vk_gemm_bf16 for T <= 192 from packed weights; needs ldx % 8 == 0. */
 int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy, int N,
                         int K, int T, float beta, hipStream_t s);
 

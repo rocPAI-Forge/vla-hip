@@ -107,83 +107,100 @@ k_gemm_bf16_wmma(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X,
 }
 
 /*
- * LDS-tiled variant for T > 64: a 64 x 128 block tile on 8 waves (2 x 4, each
- * 32 x 32), BK = 32, double-buffered through registers. Row tiles run fastest
- * in the grid so concurrently resident blocks share the same weight tile in L2.
- * Needs K % 32 == 0 and 16-byte aligned rows (ldx % 8 == 0).
+ * LDS-tiled variant for long sequences: BM x BN block tile on 8 waves, each
+ * owning a WM x WN sub-tile, BK = 32, global loads for step k+1 issued before
+ * the MMAs of step k. Row tiles run fastest in the grid so concurrently
+ * resident blocks share the same weight tile in L2. Needs K % 32 == 0 and
+ * 16-byte aligned rows (ldx % 8 == 0).
  */
+template <int BM, int BN, int WM, int WN>
 __global__ void __launch_bounds__(256)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
                   float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
-    constexpr int BM = 64, BN = 128, BK = 32, LDK = BK + 8;
+    constexpr int BK = 32, LDK = BK + 8;
+    constexpr int WCOLS = BN / WN;
+    constexpr int FM = WM / 16, FN = WN / 16;
+    constexpr int AV = BM * BK / 8 / 256, BV = BN * BK / 8 / 256; /* uint4 per thread */
+    static_assert((BM / WM) * (BN / WN) == 8, "8 waves");
     __shared__ __align__(16) uint16_t as[2][BM * LDK];
     __shared__ __align__(16) uint16_t bs[2][BN * LDK];
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
-    const int wr = wave >> 2, wc = wave & 3;
+    const int wr = wave / WCOLS, wc = wave % WCOLS;
     const int r0 = blockIdx.x * BM, n0 = blockIdx.y * BN;
 
-    /* per-thread global slices: one 16B chunk of A, two of B */
-    const int ar = tid >> 2, ak = (tid & 3) * 8;
-    const uint4 *ag = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + ar, T - 1) * ldx + ak);
-    const int br0 = tid >> 2, br1 = br0 + 64;
-    const uint4 *bg0 = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + br0, N - 1) * K + ak);
-    const uint4 *bg1 = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + br1, N - 1) * K + ak);
+    const int lr = tid >> 2, lk = (tid & 3) * 8;
+    const uint4 *ag[AV];
+    const uint4 *bg[BV];
+#pragma unroll
+    for (int v = 0; v < AV; ++v)
+        ag[v] = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + lr + 64 * v, T - 1) * ldx + lk);
+#pragma unroll
+    for (int v = 0; v < BV; ++v)
+        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + 64 * v, N - 1) * K + lk);
 
-    wm::fragment<wm::accumulator, 16, 16, 16, float> acc[2][2];
+    wm::fragment<wm::accumulator, 16, 16, 16, float> acc[FM][FN];
 #pragma unroll
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < FM; ++i)
 #pragma unroll
-        for (int j = 0; j < 2; ++j)
+        for (int j = 0; j < FN; ++j)
             wm::fill_fragment(acc[i][j], 0.0f);
 
-    uint4 ra = ag[0], rb0 = bg0[0], rb1 = bg1[0];
+    uint4 ra[AV], rb[BV];
+#pragma unroll
+    for (int v = 0; v < AV; ++v) ra[v] = ag[v][0];
+#pragma unroll
+    for (int v = 0; v < BV; ++v) rb[v] = bg[v][0];
     const int nk = K / BK;
     for (int kt = 0; kt < nk; ++kt) {
         const int buf = kt & 1;
-        *reinterpret_cast<uint4 *>(&as[buf][ar * LDK + ak]) = ra;
-        *reinterpret_cast<uint4 *>(&bs[buf][br0 * LDK + ak]) = rb0;
-        *reinterpret_cast<uint4 *>(&bs[buf][br1 * LDK + ak]) = rb1;
+#pragma unroll
+        for (int v = 0; v < AV; ++v)
+            *reinterpret_cast<uint4 *>(&as[buf][(lr + 64 * v) * LDK + lk]) = ra[v];
+#pragma unroll
+        for (int v = 0; v < BV; ++v)
+            *reinterpret_cast<uint4 *>(&bs[buf][(lr + 64 * v) * LDK + lk]) = rb[v];
         __syncthreads();
         if (kt + 1 < nk) {
-            ra = ag[(kt + 1) * BK / 8];
-            rb0 = bg0[(kt + 1) * BK / 8];
-            rb1 = bg1[(kt + 1) * BK / 8];
+#pragma unroll
+            for (int v = 0; v < AV; ++v) ra[v] = ag[v][(kt + 1) * BK / 8];
+#pragma unroll
+            for (int v = 0; v < BV; ++v) rb[v] = bg[v][(kt + 1) * BK / 8];
         }
 #pragma unroll
         for (int kk = 0; kk < BK; kk += 16) {
-            wm::fragment<wm::matrix_a, 16, 16, 16, wbf16, wm::row_major> fa[2];
-            wm::fragment<wm::matrix_b, 16, 16, 16, wbf16, wm::col_major> fb[2];
+            wm::fragment<wm::matrix_a, 16, 16, 16, wbf16, wm::row_major> fa[FM];
+            wm::fragment<wm::matrix_b, 16, 16, 16, wbf16, wm::col_major> fb[FN];
 #pragma unroll
-            for (int i = 0; i < 2; ++i)
+            for (int i = 0; i < FM; ++i)
                 wm::load_matrix_sync(fa[i],
                                      reinterpret_cast<const wbf16 *>(
-                                         &as[buf][(wr * 32 + i * 16) * LDK + kk]),
+                                         &as[buf][(wr * WM + i * 16) * LDK + kk]),
                                      LDK);
 #pragma unroll
-            for (int j = 0; j < 2; ++j)
+            for (int j = 0; j < FN; ++j)
                 wm::load_matrix_sync(fb[j],
                                      reinterpret_cast<const wbf16 *>(
-                                         &bs[buf][(wc * 32 + j * 16) * LDK + kk]),
+                                         &bs[buf][(wc * WN + j * 16) * LDK + kk]),
                                      LDK);
 #pragma unroll
-            for (int i = 0; i < 2; ++i)
+            for (int i = 0; i < FM; ++i)
 #pragma unroll
-                for (int j = 0; j < 2; ++j)
+                for (int j = 0; j < FN; ++j)
                     wm::mma_sync(acc[i][j], fa[i], fb[j], acc[i][j]);
         }
     }
 
     const int col = lane & 15, rowg = lane >> 4;
 #pragma unroll
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < FM; ++i)
 #pragma unroll
-        for (int j = 0; j < 2; ++j) {
-            const int n = n0 + wc * 32 + j * 16 + col;
+        for (int j = 0; j < FN; ++j) {
+            const int n = n0 + wc * WN + j * 16 + col;
             if (n >= N)
                 continue;
 #pragma unroll
             for (int e = 0; e < 8; ++e) {
-                const int row = r0 + wr * 32 + i * 16 + 2 * e + rowg;
+                const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
                 if (row >= T)
                     continue;
                 float *y = Y + (size_t)row * ldy + n;
@@ -350,82 +367,84 @@ __device__ __forceinline__ v16s ld_v16(const uint16_t *p) {
 }
 
 /*
- * Y[T][N] (+)= X[T][K] . W^T for T <= 64 from packed W. Block = one 16-column
- * tile on KS waves that take interleaved k16 tiles; the next U weight tiles
- * are in flight while the current ones are multiplied.
+ * Y[T][N] (+)= X[T][K] . W^T from packed W, T <= RF * 16. A block owns NF
+ * adjacent 16-column tiles on KS waves taking interleaved k16 tiles; each
+ * activation fragment feeds NF MMAs, and the next weight tiles are in flight
+ * while the current ones are multiplied. Wave partials are summed in a fixed
+ * order through LDS, one column tile at a time.
  */
-template <int KS, int U>
+template <int KS, int RF, int NF>
 __global__ void __launch_bounds__(KS * 32)
 k_gemm_bf16_packed(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                    float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
-    constexpr int RF = 4;
     __shared__ float red[KS][RF * 16][17];
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int c = lane & 15, rowg = lane >> 4;
-    const int nt = blockIdx.x, KT = K / 16;
-    const uint16_t *pb = P + (size_t)nt * KT * 256 + c * 16;
+    const int nt0 = blockIdx.x * NF, KT = K / 16;
+    const uint16_t *pb = P + (size_t)nt0 * KT * 256 + c * 16;
+    const size_t tile_stride = (size_t)KT * 256;
     const int nrf = (T + 15) / 16;
     const uint16_t *xr[RF];
 #pragma unroll
     for (int f = 0; f < RF; ++f)
         xr[f] = X + (size_t)min(f * 16 + c, T - 1) * ldx;
 
-    v8f acc[RF];
+    v8f acc[RF][NF];
 #pragma unroll
     for (int f = 0; f < RF; ++f)
-        acc[f] = (v8f){};
+#pragma unroll
+        for (int j = 0; j < NF; ++j)
+            acc[f][j] = (v8f){};
 
-    v16s cur[U];
+    v16s cur[NF];
+    if (wave < KT) {
 #pragma unroll
-    for (int u = 0; u < U; ++u) {
-        const int kt = wave + u * KS;
-        if (kt < KT)
-            cur[u] = ld_v16(pb + (size_t)kt * 256);
+        for (int j = 0; j < NF; ++j)
+            cur[j] = ld_v16(pb + j * tile_stride + (size_t)wave * 256);
     }
-    for (int kt0 = wave; kt0 < KT; kt0 += KS * U) {
-        v16s a[U][RF];
+    for (int kt = wave; kt < KT; kt += KS) {
+        v16s a[RF];
 #pragma unroll
-        for (int u = 0; u < U; ++u) {
-            const int kt = kt0 + u * KS;
+        for (int f = 0; f < RF; ++f)
+            if (f < nrf)
+                a[f] = ld_v16(xr[f] + kt * 16);
+        v16s nxt[NF];
+        if (kt + KS < KT) {
 #pragma unroll
-            for (int f = 0; f < RF; ++f)
-                if (kt < KT && f < nrf)
-                    a[u][f] = ld_v16(xr[f] + kt * 16);
-        }
-        v16s nxt[U];
-#pragma unroll
-        for (int u = 0; u < U; ++u) {
-            const int kt = kt0 + KS * U + u * KS;
-            if (kt < KT)
-                nxt[u] = ld_v16(pb + (size_t)kt * 256);
+            for (int j = 0; j < NF; ++j)
+                nxt[j] = ld_v16(pb + j * tile_stride + (size_t)(kt + KS) * 256);
         }
 #pragma unroll
-        for (int u = 0; u < U; ++u) {
-            if (kt0 + u * KS >= KT)
-                break;
+        for (int f = 0; f < RF; ++f)
+            if (f < nrf) {
 #pragma unroll
-            for (int f = 0; f < RF; ++f)
-                if (f < nrf)
-                    acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[u][f], cur[u], acc[f]);
-        }
+                for (int j = 0; j < NF; ++j)
+                    acc[f][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[f], cur[j],
+                                                                           acc[f][j]);
+            }
 #pragma unroll
-        for (int u = 0; u < U; ++u)
-            cur[u] = nxt[u];
+        for (int j = 0; j < NF; ++j)
+            cur[j] = nxt[j];
     }
 #pragma unroll
-    for (int f = 0; f < RF; ++f)
+    for (int j = 0; j < NF; ++j) {
+        if (j)
+            __syncthreads();
 #pragma unroll
-        for (int i = 0; i < 8; ++i)
-            red[wave][f * 16 + 2 * i + rowg][c] = acc[f][i];
-    __syncthreads();
-    for (int idx = threadIdx.x; idx < T * 16; idx += KS * 32) {
-        const int r = idx / 16, cc = idx % 16;
-        float sum = red[0][r][cc];
+        for (int f = 0; f < RF; ++f)
 #pragma unroll
-        for (int w = 1; w < KS; ++w)
-            sum += red[w][r][cc];
-        float *y = Y + (size_t)r * ldy + nt * 16 + cc;
-        *y = beta != 0.0f ? *y + sum : sum;
+            for (int i = 0; i < 8; ++i)
+                red[wave][f * 16 + 2 * i + rowg][c] = acc[f][j][i];
+        __syncthreads();
+        for (int idx = threadIdx.x; idx < T * 16; idx += KS * 32) {
+            const int r = idx / 16, cc = idx % 16;
+            float sum = red[0][r][cc];
+#pragma unroll
+            for (int w = 1; w < KS; ++w)
+                sum += red[w][r][cc];
+            float *y = Y + (size_t)r * ldy + (nt0 + j) * 16 + cc;
+            *y = beta != 0.0f ? *y + sum : sum;
+        }
     }
 }
 
@@ -610,11 +629,12 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
  * tiles straight from global memory and merge (max, sum, O) through LDS.
  * Reads up to 15 rows past S, which must be finite (they are masked to 0).
  */
-__global__ void __launch_bounds__(128)
+template <int NW>
+__global__ void __launch_bounds__(NW * 32)
 k_attn_kv16(const float *__restrict__ q, int q_ld, const uint16_t *__restrict__ k16,
             const uint16_t *__restrict__ v16, int kv_ld, const float *__restrict__ mask,
             uint16_t *__restrict__ out, int out_ld, int T, int S, int Hq, int Hkv, float scale) {
-    constexpr int D = 64, LD = D + 8, NW = 4;
+    constexpr int D = 64, LD = D + 8;
     __shared__ __align__(16) wf16 sq[16 * LD];
     __shared__ __align__(16) wf16 sp[NW][16 * 16];
     __shared__ float so[NW][16][D + 1];
@@ -763,8 +783,23 @@ extern "C" int vk_attn_kv16(const float *q, int q_ld, const uint16_t *k16, const
                             int Hq, int Hkv, float scale, hipStream_t s) {
 #if VLA_HAVE_WMMA
     dim3 grid((T + 15) / 16, Hq);
-    k_attn_kv16<<<grid, 128, 0, s>>>(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S, Hq, Hkv,
-                                     scale);
+    /* the loop is latency-bound; 8 waves measured best on gfx1151 for S ~ 100-250 */
+    static int nw_env = -1;
+    if (nw_env < 0) {
+        const char *e = getenv("VLA_HIP_ATTN_WAVES");
+        nw_env = e ? atoi(e) : 0;
+    }
+    const int tiles = (S + 15) / 16;
+    const int nw = nw_env ? nw_env : (tiles > 4 ? 8 : 4);
+    if (nw >= 12)
+        k_attn_kv16<12><<<grid, 384, 0, s>>>(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S,
+                                            Hq, Hkv, scale);
+    else if (nw >= 8)
+        k_attn_kv16<8><<<grid, 256, 0, s>>>(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S, Hq,
+                                           Hkv, scale);
+    else
+        k_attn_kv16<4><<<grid, 128, 0, s>>>(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S, Hq,
+                                           Hkv, scale);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
     (void)q; (void)q_ld; (void)k16; (void)v16; (void)kv_ld; (void)mask; (void)out; (void)out_ld;
@@ -804,8 +839,29 @@ extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float
                                                                g_ws, g_cnt);
     }
     else if (tiled_ok && !force_skinny) {
-        dim3 grid((T + 63) / 64, (N + 127) / 128);
-        k_gemm_bf16_tiled<<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+        static int tcfg = -1;
+        if (tcfg < 0) {
+            const char *e = getenv("VLA_HIP_TILED_CFG");
+            tcfg = e ? atoi(e) : 0;
+        }
+        /* gfx1151 measurements (tests/test_kernels --bench-big): 128x128 wins for
+         * the vision qkv / o / fc1 shapes, 64x64 for the long-K fc2 */
+        int cfg = tcfg;
+        if (cfg == 0 && T >= 512)
+            cfg = K >= 2048 ? 4 : 3;
+        if (cfg == 1 || cfg == 0) {
+            dim3 grid((T + 63) / 64, (N + 127) / 128);
+            k_gemm_bf16_tiled<64, 128, 32, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+        } else if (cfg == 4) {
+            dim3 grid((T + 63) / 64, (N + 63) / 64);
+            k_gemm_bf16_tiled<64, 64, 32, 16><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+        } else if (cfg == 2) {
+            dim3 grid((T + 127) / 128, (N + 63) / 64);
+            k_gemm_bf16_tiled<128, 64, 32, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+        } else {
+            dim3 grid((T + 127) / 128, (N + 127) / 128);
+            k_gemm_bf16_tiled<128, 128, 64, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+        }
     } else if (T <= 128)
         launch_gemm<8, 1, 4>(W, X, ldx, Y, ldy, N, K, T, beta, s);
     else if (T <= 192)
@@ -840,19 +896,31 @@ extern "C" int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStr
 extern "C" int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
                                    int ldy, int N, int K, int T, float beta, hipStream_t s) {
 #if VLA_HAVE_WMMA
-    if (N % 16 || K % 16 || T <= 0 || T > 64 || ldx % 8 || ((uintptr_t)X & 15))
+    if (N % 16 || K % 16 || T <= 0 || T > 192 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     static int cfg = -1;
     if (cfg < 0) {
         const char *e = getenv("VLA_HIP_PACKED_CFG");
         cfg = e ? atoi(e) : 0;
     }
-    /* measured on gfx1151 (tests/test_kernels --bench): 8 waves, no extra prefetch wins */
-    switch (cfg) {
-    case 1: k_gemm_bf16_packed<4, 2><<<N / 16, 128, 0, s>>>(P, X, ldx, Y, ldy, N, K, T, beta); break;
-    case 2: k_gemm_bf16_packed<8, 2><<<N / 16, 256, 0, s>>>(P, X, ldx, Y, ldy, N, K, T, beta); break;
-    default: k_gemm_bf16_packed<8, 1><<<N / 16, 256, 0, s>>>(P, X, ldx, Y, ldy, N, K, T, beta); break;
+    /* VLA_HIP_PACKED_CFG picks a variant for tuning; 0 is the measured default */
+    const int nt = N / 16;
+#define PK(KS, RF, NF) \
+    k_gemm_bf16_packed<KS, RF, NF><<<(unsigned)(nt / NF), KS * 32, 0, s>>>(P, X, ldx, Y, ldy, N, \
+                                                                           K, T, beta)
+    if (T > 128) {
+        PK(4, 12, 1);
+    } else if (T > 64) {
+        /* two column tiles per block halve activation traffic; worth it once >= 50 blocks remain */
+        if (nt >= 100 && nt % 2 == 0 && cfg != 1) PK(4, 8, 2);
+        else PK(4, 8, 1);
+    } else {
+        if (cfg == 1 && nt % 2 == 0) PK(8, 4, 2);
+        else if (cfg == 2 && nt % 2 == 0) PK(4, 4, 2);
+        else if (cfg == 3) PK(4, 4, 1);
+        else PK(8, 4, 1);
     }
+#undef PK
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
@@ -936,8 +1004,71 @@ k_gemm_f32(const float *__restrict__ W, const float *__restrict__ X, int ldx,
     }
 }
 
+/*
+ * Short-T f32 GEMM. A block stages RB rows of X in LDS; each of its 8 waves
+ * owns CPW output columns, lanes stride K so W reads coalesce, and a fixed
+ * shuffle tree reduces. blockIdx.y splits the columns so there are enough
+ * blocks; K-looping tiled kernels are latency-bound at T ~ 50-180.
+ */
+template <int RB, int CPW>
+__global__ void __launch_bounds__(256)
+k_gemm_f32_rows(const float *__restrict__ W, const float *__restrict__ X, int ldx,
+                float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
+    extern __shared__ float xs[]; /* [RB][K] */
+    constexpr int WAVES = 256 / VLA_WAVE;
+    const int lane = threadIdx.x % VLA_WAVE, wave = threadIdx.x / VLA_WAVE;
+    const int t0 = blockIdx.x * RB;
+    for (int i = threadIdx.x; i < RB * K; i += 256) {
+        const int r = i / K, k = i % K;
+        xs[i] = t0 + r < T ? X[(size_t)(t0 + r) * ldx + k] : 0.0f;
+    }
+    __syncthreads();
+    const int nb = (blockIdx.y * WAVES + wave) * CPW;
+    float acc[CPW][RB] = {};
+    for (int k = lane; k < K; k += VLA_WAVE) {
+        float xv[RB];
+#pragma unroll
+        for (int r = 0; r < RB; ++r)
+            xv[r] = xs[r * K + k];
+#pragma unroll
+        for (int c = 0; c < CPW; ++c) {
+            const float wk = nb + c < N ? W[(size_t)(nb + c) * K + k] : 0.0f;
+#pragma unroll
+            for (int r = 0; r < RB; ++r)
+                acc[c][r] = fmaf(xv[r], wk, acc[c][r]);
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < CPW; ++c)
+#pragma unroll
+        for (int r = 0; r < RB; ++r)
+            for (int o = VLA_WAVE / 2; o > 0; o >>= 1)
+                acc[c][r] += __shfl_xor(acc[c][r], o);
+    static_assert(CPW * RB <= VLA_WAVE, "one output per lane");
+    const int c = lane / RB, r = lane % RB;
+    if (lane < CPW * RB && nb + c < N && t0 + r < T) {
+        float v = 0.0f;
+#pragma unroll
+        for (int cc = 0; cc < CPW; ++cc)
+#pragma unroll
+            for (int rr = 0; rr < RB; ++rr)
+                if (cc == c && rr == r)
+                    v = acc[cc][rr];
+        float *y = Y + (size_t)(t0 + r) * ldy + nb + c;
+        *y = beta != 0.0f ? *y + v : v;
+    }
+}
+
 extern "C" int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N,
                            int K, int T, float beta, hipStream_t s) {
+    constexpr int RB = 8, CPW = 4;
+    if (T <= 256 && K <= 1024 && RB * CPW <= VLA_WAVE) {
+        const int cols_per_block = (256 / VLA_WAVE) * CPW;
+        dim3 grid((T + RB - 1) / RB, (N + cols_per_block - 1) / cols_per_block);
+        k_gemm_f32_rows<RB, CPW><<<grid, 256, RB * K * sizeof(float), s>>>(W, X, ldx, Y, ldy, N, K,
+                                                                          T, beta);
+        return hipGetLastError() == hipSuccess ? 0 : -1;
+    }
     dim3 grid((N + 63) / 64, (T + 63) / 64);
     k_gemm_f32<<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
     return hipGetLastError() == hipSuccess ? 0 : -1;

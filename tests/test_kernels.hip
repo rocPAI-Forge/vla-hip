@@ -208,7 +208,84 @@ static void bench_gemm(int T, int N, int K) {
     CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
 }
 
+__global__ void k_read_bw(const uint4 *p, size_t n, unsigned *out) {
+    unsigned acc = 0;
+    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n;
+         i += (size_t)gridDim.x * blockDim.x) {
+        const uint4 v = p[i];
+        acc ^= v.x ^ v.y ^ v.z ^ v.w;
+    }
+    if (acc == 0x12345678u)
+        out[0] = acc;
+}
+
+/* Streaming-read ceiling over a buffer far larger than the last-level cache. */
+static void bench_read_bw() {
+    const size_t bytes = (size_t)1 << 30;
+    uint4 *p;
+    unsigned *o;
+    CK(hipMalloc(&p, bytes));
+    CK(hipMalloc(&o, 4));
+    CK(hipMemset(p, 1, bytes));
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    for (int blocks : { 160, 640, 2560 }) {
+        k_read_bw<<<blocks, 256>>>(p, bytes / 16, o);
+        CK(hipEventRecord(a, 0));
+        for (int i = 0; i < 5; ++i) k_read_bw<<<blocks, 256>>>(p, bytes / 16, o);
+        CK(hipEventRecord(b, 0));
+        CK(hipEventSynchronize(b));
+        float ms;
+        CK(hipEventElapsedTime(&ms, a, b));
+        printf("read bw: %5d blocks  %6.1f GB/s\n", blocks, 5.0 * bytes / (ms * 1e-3) * 1e-9);
+    }
+    CK(hipFree(p)); CK(hipFree(o));
+}
+
+/* Throughput of vk_gemm_bf16 at the vision / prefix shapes. */
+static void bench_big(int T, int N, int K) {
+    std::vector<uint16_t> wb((size_t)N * K, 0x3c00), xb((size_t)T * K, 0x3c00);
+    std::vector<float> y((size_t)T * N, 0.f);
+    uint16_t *dw = dev(wb), *dx = dev(xb);
+    float *dy = dev(y);
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    for (int i = 0; i < 3; ++i) vk_gemm_bf16(dw, dx, K, dy, N, N, K, T, 0.f, 0);
+    const int iters = 20;
+    CK(hipEventRecord(a, 0));
+    for (int i = 0; i < iters; ++i) vk_gemm_bf16(dw, dx, K, dy, N, N, K, T, 0.f, 0);
+    CK(hipEventRecord(b, 0));
+    CK(hipEventSynchronize(b));
+    float ms;
+    CK(hipEventElapsedTime(&ms, a, b));
+    const double us = ms * 1e3 / iters;
+    printf("bench gemm_bf16 T=%-5d N=%-5d K=%-5d %8.1f us  %5.1f TFLOP/s  %6.1f GB/s(W)\n", T, N,
+           K, us, 2.0 * T * N * K / us * 1e-6, wb.size() * 2.0 / us * 1e-3);
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--bench-bw")) {
+        bench_read_bw();
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--bench-big")) {
+        bench_big(1024, 2304, 768);
+        bench_big(1024, 768, 768);
+        bench_big(1024, 3072, 768);
+        bench_big(1024, 768, 3072);
+        bench_big(2048, 2304, 768);
+        bench_big(2048, 768, 768);
+        bench_big(2048, 3072, 768);
+        bench_big(2048, 768, 3072);
+        bench_big(113, 1600, 960);
+        bench_big(113, 960, 960);
+        bench_big(113, 5120, 960);
+        bench_big(113, 960, 2560);
+        bench_big(64, 960, 12288);
+        bench_big(128, 960, 12288);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
         g_packed = !(argc > 2 && !strcmp(argv[2], "--unpacked"));
         bench_gemm(50, 1600, 480);
@@ -216,6 +293,12 @@ int main(int argc, char **argv) {
         bench_gemm(50, 480, 960);
         bench_gemm(50, 2560, 480);
         bench_gemm(50, 480, 1280);
+        bench_gemm(113, 1600, 960);
+        bench_gemm(113, 960, 960);
+        bench_gemm(113, 5120, 960);
+        bench_gemm(113, 960, 2560);
+        bench_gemm(177, 5120, 960);
+        bench_gemm(64, 960, 12288);
         return 0;
     }
     /* denoise, prefix (1 and 2 views), vision, odd shapes */
@@ -234,10 +317,18 @@ int main(int argc, char **argv) {
     test_gemm(50, 32, 480, 960, 0.f, 2);
     test_gemm(7, 48, 64, 96, 1.f, 2);
     test_gemm(64, 2560, 480, 480, 0.f, 2);
+    test_gemm(113, 5120, 960, 960, 0.f, 2);
+    test_gemm(113, 960, 2560, 2560, 1.f, 2);
+    test_gemm(177, 1600, 960, 960, 0.f, 2);
+    test_gemm(128, 960, 12288, 12288, 0.f, 2);
+    test_gemm(65, 48, 64, 64, 1.f, 2);
     test_gemm(50, 480, 960, 960, 0.f, 1);
     test_gemm(1024, 768, 768, 768, 0.f, 1);
     test_gemm(113, 320, 320, 320, 0.f, 1);
     test_gemm(1, 960, 32, 32, 0.f, 1);
+    test_gemm(50, 32, 480, 480, 1.f, 1);
+    test_gemm(177, 320, 320, 320, 0.f, 1);
+    test_gemm(50, 480, 32, 32, 0.f, 1);
 
     test_attn(1024, 1024, 12, 12, 0, 0);
     test_attn(50, 163, 15, 5, 1, 0);
