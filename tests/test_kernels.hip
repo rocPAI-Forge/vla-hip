@@ -107,6 +107,60 @@ static void test_gemm(int T, int N, int K, int ldx, float beta, int f32) {
     report(what, rc ? 1.0 : mr, 5e-7 * sqrt((double)K));
 }
 
+/* vk_gemm_bf16_ex epilogues: a = X.W^T + bias, then residual / GELU / fp16 out. */
+static void test_gemm_epi(int T, int N, int K, int epi, float beta) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * K), y0((size_t)T * N), bias(N);
+    for (auto &v : w) v = frand() * 0.05f;
+    for (auto &v : x) v = frand();
+    for (auto &v : y0) v = frand();
+    for (auto &v : bias) v = frand();
+    std::vector<uint16_t> wb(w.size()), xb(x.size());
+    for (size_t i = 0; i < w.size(); ++i) { wb[i] = to_bf16(w[i]); w[i] = from_bf16(wb[i]); }
+    for (size_t i = 0; i < x.size(); ++i) { xb[i] = to_bf16(x[i]); x[i] = from_bf16(xb[i]); }
+    uint16_t *dw = dev(wb), *dx = dev(xb);
+    float *dy = dev(y0), *db = dev(bias);
+    const int rc = vk_gemm_bf16_ex(dw, dx, K, dy, N, N, K, T, beta, db, epi, 0);
+    CK(hipDeviceSynchronize());
+    std::vector<float> y(y0.size());
+    std::vector<uint16_t> yh(y0.size());
+    if (epi == VK_EPI_F32)
+        CK(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+    else
+        CK(hipMemcpy(yh.data(), dy, yh.size() * 2, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < y.size() && epi != VK_EPI_F32; ++i) {
+        if (epi == VK_EPI_F16) {
+            __half_raw r;
+            r.x = yh[i];
+            y[i] = __half2float(__half(r));
+        } else {
+            y[i] = from_bf16(yh[i]);
+        }
+    }
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy)); CK(hipFree(db));
+    double mr = 0, scale = 0;
+    std::vector<double> ref(y.size());
+    for (int t = 0; t < T; ++t)
+        for (int n = 0; n < N; ++n) {
+            double a = bias[n];
+            for (int k = 0; k < K; ++k) a += (double)x[(size_t)t * K + k] * w[(size_t)n * K + k];
+            if (epi == VK_EPI_F32 && beta != 0.f)
+                a += y0[(size_t)t * N + n];
+            else if (epi == VK_EPI_GELU_BF16)
+                a = 0.5 * a * (1.0 + tanh(0.7978845608028654 * a * (1.0 + 0.044715 * a * a)));
+            ref[(size_t)t * N + n] = a;
+            scale = fmax(scale, fabs(a));
+        }
+    for (size_t i = 0; i < y.size(); ++i) mr = fmax(mr, fabs(y[i] - ref[i]) / scale);
+    static const char *names[] = { "f32", "gelu_bf16", "gelu_lut", "f16" };
+    char what[96];
+    snprintf(what, sizeof what, "gemm_ex_%s T=%d N=%d K=%d beta=%g%s", names[epi], T, N, K, beta,
+             rc ? " (unsupported)" : "");
+    /* output rounding: bf16 2^-9, fp16 2^-11 */
+    const double tol = epi == VK_EPI_F32 ? 5e-7 * sqrt((double)K)
+                       : epi == VK_EPI_F16 ? 1e-3 : 5e-3;
+    report(what, rc ? 1.0 : mr, tol);
+}
+
 /* Exact attention on the fp16-rounded q/k/v the kernels see. */
 static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
     const int D = 64, qld = Hq * D, kld = Hkv * D;
@@ -125,7 +179,18 @@ static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
     float *dq = dev(q), *dk = dev(k), *dv = dev(v), *dm = masked ? dev(mask) : nullptr;
     uint16_t *dout = dev(out);
     int rc;
-    if (kv16) {
+    if (kv16 == 2) {
+        std::vector<uint16_t> qh(q.size()), kh(k.size()), vh(v.size());
+        uint16_t *dq16 = dev(qh), *dk16 = dev(kh), *dv16 = dev(vh);
+        vk_f32_to_f16_2d(dq, qld, dq16, qld, T, qld, 0);
+        vk_f32_to_f16_2d(dk, kld, dk16, kld, S, kld, 0);
+        vk_f32_to_f16_2d(dv, kld, dv16, kld, S, kld, 0);
+        rc = Hq != Hkv || masked ? -1
+                                 : vk_flash_attn16(dq16, qld, dk16, kld, dv16, kld, dout, qld, T, S,
+                                                   Hq, scale, 1, 0, 0, 0, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(dq16)); CK(hipFree(dk16)); CK(hipFree(dv16));
+    } else if (kv16) {
         std::vector<uint16_t> kh(k.size()), vh(v.size());
         uint16_t *dk16 = dev(kh), *dv16 = dev(vh);
         vk_f32_to_f16_2d(dk, kld, dk16, kld, S, kld, 0);
@@ -168,7 +233,8 @@ static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
     if (dm) CK(hipFree(dm));
     char what[96];
     snprintf(what, sizeof what, "%s T=%d S=%d Hq=%d Hkv=%d mask=%d%s",
-             kv16 ? "attn_kv16" : "flash_attn", T, S, Hq, Hkv, masked, rc ? " (unsupported)" : "");
+             kv16 == 2 ? "flash_attn16" : kv16 ? "attn_kv16" : "flash_attn", T, S, Hq, Hkv, masked,
+             rc ? " (unsupported)" : "");
     /* |v| <= 1; bf16 output rounding is 2^-9 and P is fp16 */
     report(what, rc ? 1.0 : mr, 6e-3);
 }
@@ -329,8 +395,15 @@ int main(int argc, char **argv) {
     test_gemm(50, 32, 480, 480, 1.f, 1);
     test_gemm(177, 320, 320, 320, 0.f, 1);
     test_gemm(50, 480, 32, 32, 0.f, 1);
+    test_gemm_epi(1024, 2304, 768, VK_EPI_F16, 0.f);
+    test_gemm_epi(1024, 768, 768, VK_EPI_F32, 1.f);
+    test_gemm_epi(1024, 3072, 768, VK_EPI_GELU_BF16, 0.f);
+    test_gemm_epi(2048, 768, 3072, VK_EPI_F32, 1.f);
+    test_gemm_epi(200, 96, 64, VK_EPI_F32, 0.f);
 
     test_attn(1024, 1024, 12, 12, 0, 0);
+    test_attn(1024, 1024, 12, 12, 0, 2);
+    test_attn(48, 100, 3, 3, 0, 2);
     test_attn(50, 163, 15, 5, 1, 0);
     test_attn(50, 163, 15, 5, 1, 1);
     test_attn(113, 113, 15, 5, 1, 1);

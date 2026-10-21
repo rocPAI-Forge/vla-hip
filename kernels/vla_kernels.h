@@ -93,6 +93,18 @@ void vk_euler(float *x, const float *v, const float *b, int rows, int cols, floa
 int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy, int N, int K,
                  int T, float beta, hipStream_t s);
 
+/*
+ * vk_gemm_bf16 with a fused epilogue on a = acc + bias[n] (bias may be NULL):
+ *   VK_EPI_F32        Y (f32)  = beta ? Y + a : a
+ *   VK_EPI_GELU_BF16  Y (bf16) = gelu_tanh(a)   (VK_EPI_GELU_BF16_LUT: fp16 table)
+ *   VK_EPI_F16        Y (fp16) = a
+ * ldy counts elements of the output type. Only the long-T tiled path takes a
+ * bias or non-f32 epilogue; other shapes return -1.
+ */
+enum { VK_EPI_F32 = 0, VK_EPI_GELU_BF16 = 1, VK_EPI_GELU_BF16_LUT = 2, VK_EPI_F16 = 3 };
+int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
+                    int T, float beta, const float *bias, int epi, hipStream_t s);
+
 /* 1 when this build has the RDNA WMMA kernels (wave32 targets). */
 int vk_have_wmma(void);
 
@@ -110,11 +122,6 @@ int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
 int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                 float beta, hipStream_t s);
 
-/*
- * Flash attention, head dim 64: fp16 WMMA for QK^T and PV, f32 online softmax.
- * Shapes as vk_attention_bf16out; mask is [T][S]. batch runs gridDim.z copies
- * offset by zq / zk / zo elements in q, k and v, and out. Returns -1 if unsupported.
- */
 /* fp16 copy of a strided f32 block (for the K/V caches the attention reads). */
 void vk_f32_to_f16_2d(const float *src, int src_ld, uint16_t *dst, int dst_ld, int rows,
                       int cols, hipStream_t s);
@@ -127,9 +134,23 @@ int vk_attn_kv16(const float *q, int q_ld, const uint16_t *k16, const uint16_t *
                  const float *mask, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
                  float scale, hipStream_t s);
 
+/*
+ * Flash attention, head dim 64: fp16 WMMA for QK^T and PV, f32 online softmax.
+ * Shapes as vk_attention_bf16out; mask is [T][S]. batch runs gridDim.z copies
+ * offset by zq / zk / zo elements in q, k and v, and out. Returns -1 if unsupported.
+ */
 int vk_flash_attn(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
                   const float *mask, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
                   float scale, int batch, int64_t zq, int64_t zk, int64_t zo, hipStream_t s);
+
+/*
+ * Unmasked multi-head flash attention on fp16 q / k / v (Hq == Hkv == heads),
+ * same output and batch strides as vk_flash_attn. Needs T % 16 == 0, 16-byte
+ * aligned rows (lds % 8 == 0). Returns -1 if unsupported.
+ */
+int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, int k_ld, const uint16_t *v,
+                    int v_ld, uint16_t *out, int out_ld, int T, int S, int heads, float scale,
+                    int batch, int64_t zq, int64_t zk, int64_t zo, hipStream_t s);
 
 #ifdef __cplusplus
 }

@@ -26,6 +26,20 @@ __device__ __forceinline__ uint16_t f2bf_w(float f) {
     return (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
 }
 
+/* Same math as k_bias_gelu_bf16 in vla_kernels.hip. */
+__device__ __forceinline__ float gelu_w(float x, int fp16_lut) {
+    const float k = 0.79788456080286535587989211986876f;
+    if (fp16_lut) {
+        if (x <= -10.0f)
+            return 0.0f;
+        if (x >= 10.0f)
+            return x;
+        const float h = __half2float(__float2half_rn(x));
+        return __half2float(__float2half_rn(0.5f * h * (1.0f + tanhf(k * h * (1.0f + 0.044715f * h * h)))));
+    }
+    return 0.5f * x * (1.0f + tanhf(k * x * (1.0f + 0.044715f * x * x)));
+}
+
 #if VLA_HAVE_WMMA
 namespace wm = rocwmma;
 typedef wm::bfloat16_t wbf16;
@@ -116,7 +130,8 @@ k_gemm_bf16_wmma(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X,
 template <int BM, int BN, int WM, int WN>
 __global__ void __launch_bounds__(256)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
-                  float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
+                  void *__restrict__ Yv, int ldy, int N, int K, int T, float beta,
+                  const float *__restrict__ bias, int epi) {
     constexpr int BK = 32, LDK = BK + 8;
     constexpr int WCOLS = BN / WN;
     constexpr int FM = WM / 16, FN = WN / 16;
@@ -198,13 +213,23 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
             const int n = n0 + wc * WN + j * 16 + col;
             if (n >= N)
                 continue;
+            const float b = bias ? bias[n] : 0.0f;
 #pragma unroll
             for (int e = 0; e < 8; ++e) {
                 const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
                 if (row >= T)
                     continue;
-                float *y = Y + (size_t)row * ldy + n;
-                *y = beta != 0.0f ? *y + acc[i][j].x[e] : acc[i][j].x[e];
+                const float a = bias ? acc[i][j].x[e] + b : acc[i][j].x[e];
+                const size_t o = (size_t)row * ldy + n;
+                if (epi == VK_EPI_F32) {
+                    float *y = static_cast<float *>(Yv) + o;
+                    *y = beta != 0.0f ? *y + a : a;
+                } else if (epi == VK_EPI_F16) {
+                    const __half hv = __float2half_rn(a);
+                    static_cast<uint16_t *>(Yv)[o] = *reinterpret_cast<const uint16_t *>(&hv);
+                } else {
+                    static_cast<uint16_t *>(Yv)[o] = f2bf_w(gelu_w(a, epi == VK_EPI_GELU_BF16_LUT));
+                }
             }
         }
 }
@@ -624,6 +649,148 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
     }
 }
 /*
+ * Unmasked flash attention on fp16 inputs: each wave owns 16 queries of one
+ * head, the block stages 64-key K/V tiles in LDS with 16-byte loads, double
+ * buffered so the next tile's global reads overlap this tile's MMAs.
+ */
+template <int WAVES>
+__global__ void __launch_bounds__(WAVES * 32)
+k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restrict__ k, int k_ld,
+               const uint16_t *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
+               int T, int S, float scale, int64_t zq, int64_t zk, int64_t zo) {
+    constexpr int D = 64, BK = 64, LD = D + 8, NT = WAVES * 32;
+    constexpr int PER = BK * D / 8 / NT; /* uint4 per thread per matrix */
+    __shared__ __align__(16) uint16_t sk[2][BK * LD];
+    __shared__ __align__(16) uint16_t sv[2][BK * LD];
+    __shared__ __align__(16) wf16 sp[WAVES][16 * BK];
+
+    const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
+    const int col = lane & 15, rowg = lane >> 4;
+    const int h = blockIdx.y;
+    const int q0 = (blockIdx.x * WAVES + wave) * 16;
+    q += blockIdx.z * zq + h * D;
+    k += blockIdx.z * zk + h * D;
+    v += blockIdx.z * zk + h * D;
+    out += blockIdx.z * zo + h * D;
+
+    const int qb = min(q0, T - 16);
+    wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fq[D / 16];
+#pragma unroll
+    for (int i = 0; i < D / 16; ++i)
+        wm::load_matrix_sync(fq[i], reinterpret_cast<const wf16 *>(q) + (size_t)qb * q_ld + i * 16,
+                             q_ld);
+
+    wm::fragment<wm::accumulator, 16, 16, 16, float> fo[D / 16];
+#pragma unroll
+    for (int j = 0; j < D / 16; ++j)
+        wm::fill_fragment(fo[j], 0.0f);
+    float row_max[8], row_sum[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        row_max[i] = -INFINITY;
+        row_sum[i] = 0.0f;
+    }
+
+    uint4 rk[PER], rv[PER];
+    auto fetch = [&](int k0) {
+#pragma unroll
+        for (int p = 0; p < PER; ++p) {
+            const int idx = tid + p * NT, r = idx >> 3, c = (idx & 7) * 8;
+            const int g = min(k0 + r, S - 1);
+            rk[p] = *reinterpret_cast<const uint4 *>(k + (size_t)g * k_ld + c);
+            rv[p] = *reinterpret_cast<const uint4 *>(v + (size_t)g * v_ld + c);
+        }
+    };
+    fetch(0);
+    const int nt = (S + BK - 1) / BK;
+    for (int t = 0; t < nt; ++t) {
+        const int buf = t & 1, k0 = t * BK;
+#pragma unroll
+        for (int p = 0; p < PER; ++p) {
+            const int idx = tid + p * NT, r = idx >> 3, c = (idx & 7) * 8;
+            *reinterpret_cast<uint4 *>(&sk[buf][r * LD + c]) = rk[p];
+            *reinterpret_cast<uint4 *>(&sv[buf][r * LD + c]) = rv[p];
+        }
+        __syncthreads();
+        if (t + 1 < nt)
+            fetch(k0 + BK);
+        const wf16 *ks = reinterpret_cast<const wf16 *>(sk[buf]);
+        const wf16 *vs = reinterpret_cast<const wf16 *>(sv[buf]);
+
+        wm::fragment<wm::accumulator, 16, 16, 16, float> fs[BK / 16];
+#pragma unroll
+        for (int c = 0; c < BK / 16; ++c) {
+            wm::fill_fragment(fs[c], 0.0f);
+#pragma unroll
+            for (int i = 0; i < D / 16; ++i) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::col_major> fk;
+                wm::load_matrix_sync(fk, ks + c * 16 * LD + i * 16, LD);
+                wm::mma_sync(fs[c], fq[i], fk, fs[c]);
+            }
+        }
+
+        float alpha[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int prow = 2 * i + rowg;
+            float sc[BK / 16];
+            float mx = -INFINITY;
+#pragma unroll
+            for (int c = 0; c < BK / 16; ++c) {
+                const int g = k0 + c * 16 + col;
+                sc[c] = g < S ? fs[c].x[i] * scale : -INFINITY;
+                mx = fmaxf(mx, sc[c]);
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                mx = fmaxf(mx, __shfl_xor(mx, o));
+            const float nm = fmaxf(row_max[i], mx);
+            alpha[i] = expf(row_max[i] - nm);
+            float ps = 0.0f;
+#pragma unroll
+            for (int c = 0; c < BK / 16; ++c) {
+                const float p = expf(sc[c] - nm);
+                ps += p;
+                sp[wave][prow * BK + c * 16 + col] = (wf16)p;
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                ps += __shfl_xor(ps, o);
+            row_sum[i] = row_sum[i] * alpha[i] + ps;
+            row_max[i] = nm;
+        }
+#pragma unroll
+        for (int j = 0; j < D / 16; ++j)
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                fo[j].x[i] *= alpha[i];
+
+#pragma unroll
+        for (int c = 0; c < BK / 16; ++c) {
+            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fp;
+            wm::load_matrix_sync(fp, sp[wave] + c * 16, BK);
+#pragma unroll
+            for (int j = 0; j < D / 16; ++j) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::row_major> fv;
+                wm::load_matrix_sync(fv, vs + c * 16 * LD + j * 16, LD);
+                wm::mma_sync(fo[j], fp, fv, fo[j]);
+            }
+        }
+    }
+
+    if (q0 >= T)
+        return;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int qrow = q0 + 2 * i + rowg;
+        const float inv = 1.0f / row_sum[i];
+#pragma unroll
+        for (int j = 0; j < D / 16; ++j)
+            out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
+    }
+}
+
+/*
  * Short-query attention over an fp16 K/V cache [S][Hkv*64] (row stride kv_ld).
  * A block owns 16 queries of one head; its 4 waves take interleaved 16-key
  * tiles straight from global memory and merge (max, sum, O) through LDS.
@@ -808,8 +975,9 @@ extern "C" int vk_attn_kv16(const float *q, int q_ld, const uint16_t *k16, const
 #endif
 }
 
-extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
-                            int N, int K, int T, float beta, hipStream_t s) {
+extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Yv, int ldy,
+                               int N, int K, int T, float beta, const float *bias, int epi,
+                               hipStream_t s) {
 #if VLA_HAVE_WMMA
     if (N % 16 || K % 16 || T <= 0)
         return -1;
@@ -820,6 +988,10 @@ extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float
         const char *e = getenv("VLA_HIP_GEMM_SKINNY");
         force_skinny = e && *e && e[0] != '0';
     }
+    const int tiled = T > 64 && tiled_ok && !force_skinny;
+    if ((bias || epi != VK_EPI_F32) && !tiled)
+        return -1;
+    float *Y = static_cast<float *>(Yv);
     if (T <= 64 && force_skinny)
         launch_gemm<4, 1, 8>(W, X, ldx, Y, ldy, N, K, T, beta, s);
     else if (T <= 64) {
@@ -838,7 +1010,7 @@ extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float
         k_gemm_bf16_stream<<<dim3(tiles, ksplit), 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta,
                                                                g_ws, g_cnt);
     }
-    else if (tiled_ok && !force_skinny) {
+    else if (tiled) {
         static int tcfg = -1;
         if (tcfg < 0) {
             const char *e = getenv("VLA_HIP_TILED_CFG");
@@ -849,19 +1021,18 @@ extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float
         int cfg = tcfg;
         if (cfg == 0 && T >= 512)
             cfg = K >= 2048 ? 4 : 3;
-        if (cfg == 1 || cfg == 0) {
-            dim3 grid((T + 63) / 64, (N + 127) / 128);
-            k_gemm_bf16_tiled<64, 128, 32, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
-        } else if (cfg == 4) {
-            dim3 grid((T + 63) / 64, (N + 63) / 64);
-            k_gemm_bf16_tiled<64, 64, 32, 16><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
-        } else if (cfg == 2) {
-            dim3 grid((T + 127) / 128, (N + 63) / 64);
-            k_gemm_bf16_tiled<128, 64, 32, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
-        } else {
-            dim3 grid((T + 127) / 128, (N + 127) / 128);
-            k_gemm_bf16_tiled<128, 128, 64, 32><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
-        }
+#define TILED(BM, BN, WM, WN)                                                                   \
+    k_gemm_bf16_tiled<BM, BN, WM, WN><<<dim3((T + BM - 1) / BM, (N + BN - 1) / BN), 256, 0, s>>>( \
+        W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi)
+        if (cfg == 1 || cfg == 0)
+            TILED(64, 128, 32, 32);
+        else if (cfg == 4)
+            TILED(64, 64, 32, 16);
+        else if (cfg == 2)
+            TILED(128, 64, 32, 32);
+        else
+            TILED(128, 128, 64, 32);
+#undef TILED
     } else if (T <= 128)
         launch_gemm<8, 1, 4>(W, X, ldx, Y, ldy, N, K, T, beta, s);
     else if (T <= 192)
@@ -872,10 +1043,15 @@ extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float
         launch_gemm<8, 1, 4>(W, X, ldx, Y, ldy, N, K, T, beta, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
-    (void)W; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
-    (void)s;
+    (void)W; (void)X; (void)ldx; (void)Yv; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
+    (void)bias; (void)epi; (void)s;
     return -1;
 #endif
+}
+
+extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
+                            int N, int K, int T, float beta, hipStream_t s) {
+    return vk_gemm_bf16_ex(W, X, ldx, Y, ldy, N, K, T, beta, NULL, VK_EPI_F32, s);
 }
 
 extern "C" int vk_have_wmma(void) { return VLA_HAVE_WMMA; }
@@ -948,6 +1124,37 @@ extern "C" int vk_flash_attn(const float *q, int q_ld, const float *k, int k_ld,
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)mask; (void)out;
     (void)out_ld; (void)T; (void)S; (void)Hq; (void)Hkv; (void)scale; (void)batch; (void)zq;
     (void)zk; (void)zo; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, int k_ld,
+                               const uint16_t *v, int v_ld, uint16_t *out, int out_ld, int T,
+                               int S, int heads, float scale, int batch, int64_t zq, int64_t zk,
+                               int64_t zo, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (T % 16 || T <= 0 || S <= 0 || q_ld % 8 || k_ld % 8 || v_ld % 8 || zq % 8 || zk % 8 ||
+        (((uintptr_t)q | (uintptr_t)k | (uintptr_t)v) & 15))
+        return -1;
+    static int nw_env = -1;
+    if (nw_env < 0) {
+        const char *e = getenv("VLA_HIP_FA_WAVES");
+        nw_env = e ? atoi(e) : 0;
+    }
+    if (nw_env == 4) {
+        dim3 grid((T + 63) / 64, heads, batch);
+        k_flash_attn16<4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S,
+                                               scale, zq, zk, zo);
+    } else {
+        dim3 grid((T + 127) / 128, heads, batch);
+        k_flash_attn16<8><<<grid, 256, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S,
+                                               scale, zq, zk, zo);
+    }
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
+    (void)T; (void)S; (void)heads; (void)scale; (void)batch; (void)zq; (void)zk; (void)zo;
+    (void)s;
     return -1;
 #endif
 }

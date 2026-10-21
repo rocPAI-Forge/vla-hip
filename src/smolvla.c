@@ -589,9 +589,16 @@ static void run_vision(vla_hip *m, int n_views) {
     for (int l = 0; l < m->vit_layers; ++l) {
         const vit_layer *L = &m->vit[l];
         vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, rows, H, m->vit_eps, s);
+        const int64_t zqk = (int64_t)P * qkv_w;
+        uint16_t *qkv16 = (uint16_t *)m->d_big;
+        if (!m->use_blas && !m->attn_f32 &&
+            !vk_gemm_bf16_ex(L->wqkv, m->d_vb, H, qkv16, qkv_w, qkv_w, H, rows, 0.f, L->bqkv,
+                             VK_EPI_F16, s) &&
+            !vk_flash_attn16(qkv16, qkv_w, qkv16 + H, qkv_w, qkv16 + 2 * H, qkv_w, m->d_vb, H, P,
+                             P, heads, scale, n_views, zqk, zqk, (int64_t)P * H, s))
+            goto attn_done;
         gemm_bf16(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f);
         vk_bias(m->d_big, L->bqkv, rows, qkv_w, qkv_w, s);
-        const int64_t zqk = (int64_t)P * qkv_w;
         if (!m->attn_f32 && !vk_flash_attn(m->d_big, qkv_w, m->d_big + H, qkv_w, m->d_big + 2 * H,
                                            qkv_w, NULL, m->d_vb, H, P, P, heads, heads, scale,
                                            n_views, zqk, zqk, (int64_t)P * H, s))
@@ -613,13 +620,28 @@ static void run_vision(vla_hip *m, int n_views) {
         }
         vk_f32_to_bf16(m->d_cols, m->d_vb, (int64_t)rows * H, s);
     attn_done:
-        gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
-        vk_bias(m->d_hv, L->bo, rows, H, H, s);
+        /* fused epilogues add the bias before the residual, as the CPU graph does */
+        if (m->use_blas ||
+            vk_gemm_bf16_ex(L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f, L->bo, VK_EPI_F32, s)) {
+            gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
+            vk_bias(m->d_hv, L->bo, rows, H, H, s);
+        }
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, rows, H, m->vit_eps, s);
-        gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows, 0.f);
-        vk_bias_gelu_bf16(m->d_big, L->bfc1, m->d_vb, rows, m->vit_inter, m->opts.gelu_fp16_lut, s);
-        gemm_bf16(m, L->wfc2, m->d_vb, m->vit_inter, m->d_hv, H, H, m->vit_inter, rows, 1.f);
-        vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
+        const int inter = m->vit_inter;
+        const uint16_t *act = (const uint16_t *)m->d_big;
+        if (m->use_blas ||
+            vk_gemm_bf16_ex(L->wfc1, m->d_vb, H, m->d_big, inter, inter, H, rows, 0.f, L->bfc1,
+                            m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16, s)) {
+            gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, inter, inter, H, rows, 0.f);
+            vk_bias_gelu_bf16(m->d_big, L->bfc1, m->d_vb, rows, inter, m->opts.gelu_fp16_lut, s);
+            act = m->d_vb;
+        }
+        if (m->use_blas ||
+            vk_gemm_bf16_ex(L->wfc2, act, inter, m->d_hv, H, H, inter, rows, 1.f, L->bfc2,
+                            VK_EPI_F32, s)) {
+            gemm_bf16(m, L->wfc2, act, inter, m->d_hv, H, H, inter, rows, 1.f);
+            vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
+        }
     }
     vk_layernorm(m->d_hv, m->post_lnw, m->post_lnb, m->d_big, NULL, rows, H, m->vit_eps, s);
     const int c4 = H * m->shuffle * m->shuffle;
