@@ -37,7 +37,7 @@
 #define DM_SLACK ((size_t)512 << 10)
 
 typedef struct {
-    float *wq, *wk, *wv, *wo, *wgate, *wup, *wdown;
+    uint16_t *wq, *wk, *wv, *wo, *wgate, *wup, *wdown; /* bf16, converted from GGUF F32 */
     float *ln_in, *ln_post;
 } gemma_layer;
 
@@ -139,14 +139,23 @@ static float *up_gemma_norm(pi05_model *m, const char *name, int64_t n) {
     return d;
 }
 
-static float *up_gemm_f32(pi05_model *m, const char *name) {
+/* GGUF stores Gemma GEMM weights as F32; vla.cpp converts to BF16 at load. */
+static uint16_t *up_gemm_bf16(pi05_model *m, const char *name) {
     const gguf_tensor *t = need_t(m, name);
-    if (t->type != GGUF_T_F32) {
-        fprintf(stderr, "vla-hip(pi05): %s must be F32\n", name);
+    const int64_t n = gguf_nelem(t);
+    float *h = malloc((size_t)n * 4);
+    if (gguf_read_f32(t, h))
         exit(2);
+    uint16_t *hb = malloc((size_t)n * 2);
+    for (int64_t i = 0; i < n; ++i) {
+        uint32_t u;
+        memcpy(&u, &h[i], 4);
+        hb[i] = (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
     }
-    float *d = dmalloc(t->nbytes);
-    CHECK_HIP(hipMemcpy(d, t->data, t->nbytes, hipMemcpyHostToDevice));
+    uint16_t *d = dmalloc((size_t)n * 2);
+    CHECK_HIP(hipMemcpy(d, hb, (size_t)n * 2, hipMemcpyHostToDevice));
+    free(h);
+    free(hb);
     return d;
 }
 
@@ -399,19 +408,19 @@ static void load_weights(pi05_model *m) {
     for (int i = 0; i < m->n_layers; ++i) {
         gemma_layer *P = &m->pl[i];
         snprintf(a, sizeof a, "vlm.blk.%d.attn_q.weight", i);
-        P->wq = up_gemm_f32(m, a);
+        P->wq = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.attn_k.weight", i);
-        P->wk = up_gemm_f32(m, a);
+        P->wk = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.attn_v.weight", i);
-        P->wv = up_gemm_f32(m, a);
+        P->wv = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.attn_o.weight", i);
-        P->wo = up_gemm_f32(m, a);
+        P->wo = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_gate.weight", i);
-        P->wgate = up_gemm_f32(m, a);
+        P->wgate = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_up.weight", i);
-        P->wup = up_gemm_f32(m, a);
+        P->wup = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_down.weight", i);
-        P->wdown = up_gemm_f32(m, a);
+        P->wdown = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "vlm.blk.%d.attn_norm.weight", i);
         P->ln_in = up_gemma_norm(m, a, m->hidden);
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_norm.weight", i);
@@ -419,19 +428,19 @@ static void load_weights(pi05_model *m) {
 
         gemma_layer *E = &m->ex[i];
         snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i);
-        E->wq = up_gemm_f32(m, a);
+        E->wq = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.attn_k.weight", i);
-        E->wk = up_gemm_f32(m, a);
+        E->wk = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.attn_v.weight", i);
-        E->wv = up_gemm_f32(m, a);
+        E->wv = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.attn_o.weight", i);
-        E->wo = up_gemm_f32(m, a);
+        E->wo = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_gate.weight", i);
-        E->wgate = up_gemm_f32(m, a);
+        E->wgate = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_up.weight", i);
-        E->wup = up_gemm_f32(m, a);
+        E->wup = up_gemm_bf16(m, a);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_down.weight", i);
-        E->wdown = up_gemm_f32(m, a);
+        E->wdown = up_gemm_bf16(m, a);
     }
 
     m->w_ain  = up_f32(m, "action_in_proj.weight", (int64_t)m->max_action * m->ex_h);
@@ -484,7 +493,7 @@ static void alloc_activations(pi05_model *m) {
     m->d_k       = dmalloc((size_t)np * kv * 4);
     m->d_v       = dmalloc((size_t)np * kv * 4);
     m->d_attn    = dmalloc((size_t)np * m->hidden * 2);
-    m->d_xb      = dmalloc((size_t)mlp_r * m->hidden * 2);
+    m->d_xb      = dmalloc((size_t)mlp_r * mlp_w * 2); /* also stages GeGLU act for down */
     m->d_pk      = calloc((size_t)m->n_layers, sizeof(float *));
     m->d_pv      = calloc((size_t)m->n_layers, sizeof(float *));
     for (int i = 0; i < m->n_layers; ++i) {
@@ -536,24 +545,26 @@ void pi05_model_get_dims(const pi05_model *m, vla_hip_dims *d) {
 
 static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
     hipStream_t s = m->stream;
-    gemm_f32(m, L->wgate, m->d_norm, m->hidden, m->d_mlp_g, m->inter, m->inter, m->hidden, rows,
-             0.f);
-    gemm_f32(m, L->wup, m->d_norm, m->hidden, m->d_mlp_u, m->inter, m->inter, m->hidden, rows,
-             0.f);
+    vk_f32_to_bf16(m->d_norm, m->d_xb, (int64_t)rows * m->hidden, s);
+    gemm_bf16(m, L->wgate, m->d_xb, m->hidden, m->d_mlp_g, m->inter, m->inter, m->hidden, rows,
+              0.f);
+    gemm_bf16(m, L->wup, m->d_xb, m->hidden, m->d_mlp_u, m->inter, m->inter, m->hidden, rows, 0.f);
     vk_geglu_f32(m->d_mlp_g, m->d_mlp_u, m->d_norm, rows, m->inter, s);
-    gemm_f32(m, L->wdown, m->d_norm, m->inter, m->d_hpre, m->hidden, m->hidden, m->inter, rows,
-             1.f);
+    vk_f32_to_bf16(m->d_norm, m->d_xb, (int64_t)rows * m->inter, s);
+    gemm_bf16(m, L->wdown, m->d_xb, m->inter, m->d_hpre, m->hidden, m->hidden, m->inter, rows, 1.f);
 }
 
 static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
     hipStream_t s = m->stream;
-    gemm_f32(m, L->wgate, m->d_hn, m->ex_h, m->d_mlp_g, m->ex_inter, m->ex_inter, m->ex_h, rows,
-             0.f);
-    gemm_f32(m, L->wup, m->d_hn, m->ex_h, m->d_mlp_u, m->ex_inter, m->ex_inter, m->ex_h, rows,
-             0.f);
+    vk_f32_to_bf16(m->d_hn, m->d_exb, (int64_t)rows * m->ex_h, s);
+    gemm_bf16(m, L->wgate, m->d_exb, m->ex_h, m->d_mlp_g, m->ex_inter, m->ex_inter, m->ex_h, rows,
+              0.f);
+    gemm_bf16(m, L->wup, m->d_exb, m->ex_h, m->d_mlp_u, m->ex_inter, m->ex_inter, m->ex_h, rows,
+              0.f);
     vk_geglu_f32(m->d_mlp_g, m->d_mlp_u, m->d_norm, rows, m->ex_inter, s);
-    gemm_f32(m, L->wdown, m->d_norm, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
-             0.f);
+    vk_f32_to_bf16(m->d_norm, m->d_exb, (int64_t)rows * m->ex_inter, s);
+    gemm_bf16(m, L->wdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
+              0.f);
 }
 
 static void run_vision(pi05_model *m, int n_views) {
@@ -613,10 +624,10 @@ static void run_prefix(pi05_model *m, int n_views, int n_lang) {
 
     for (int l = 0; l < m->n_layers; ++l) {
         gemma_layer *P = &m->pl[l];
-        vk_rmsnorm(m->d_hpre, P->ln_in, m->d_norm, NULL, np, m->hidden, m->rms_eps, s);
-        gemm_f32(m, P->wq, m->d_norm, m->hidden, m->d_q, qf, qf, m->hidden, np, 0.f);
-        gemm_f32(m, P->wk, m->d_norm, m->hidden, m->d_k, kv, kv, m->hidden, np, 0.f);
-        gemm_f32(m, P->wv, m->d_norm, m->hidden, m->d_v, kv, kv, m->hidden, np, 0.f);
+        vk_rmsnorm(m->d_hpre, P->ln_in, m->d_norm, m->d_xb, np, m->hidden, m->rms_eps, s);
+        gemm_bf16(m, P->wq, m->d_xb, m->hidden, m->d_q, qf, qf, m->hidden, np, 0.f);
+        gemm_bf16(m, P->wk, m->d_xb, m->hidden, m->d_k, kv, kv, m->hidden, np, 0.f);
+        gemm_bf16(m, P->wv, m->d_xb, m->hidden, m->d_v, kv, kv, m->hidden, np, 0.f);
         vk_rope_neox_d(m->d_q, qf, m->d_q, qf, m->d_pos_pre, np, m->n_q, m->head_dim, m->rope_base,
                        s);
         vk_rope_neox_d(m->d_k, kv, m->d_k, kv, m->d_pos_pre, np, m->n_kv, m->head_dim, m->rope_base,
@@ -624,8 +635,8 @@ static void run_prefix(pi05_model *m, int n_views, int n_lang) {
         vk_copy2d(m->d_k, kv, m->d_pk[l], kv, np, kv, s);
         vk_copy2d(m->d_v, kv, m->d_pv[l], kv, np, kv, s);
         attn_gqa_blas(m, m->d_q, qf, np, m->d_k, kv, m->d_v, kv, np, m->d_cols, m->hidden);
-        gemm_f32(m, P->wo, m->d_cols, m->hidden, m->d_hpre, m->hidden, m->hidden, m->hidden, np,
-                 1.f);
+        vk_f32_to_bf16(m->d_cols, m->d_xb, (int64_t)np * m->hidden, s);
+        gemm_bf16(m, P->wo, m->d_xb, m->hidden, m->d_hpre, m->hidden, m->hidden, m->hidden, np, 1.f);
         vk_rmsnorm(m->d_hpre, P->ln_post, m->d_norm, NULL, np, m->hidden, m->rms_eps, s);
         pl_mlp(m, P, np);
     }
@@ -649,9 +660,10 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             const float *mod_f =
                 m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * 3 * m->ex_h;
             vk_adarms(m->d_h, mod_a, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
-            gemm_f32(m, E->wq, m->d_hn, m->ex_h, m->d_q, qf, qf, m->ex_h, m->chunk, 0.f);
-            gemm_f32(m, E->wk, m->d_hn, m->ex_h, m->d_k, kv, kv, m->ex_h, m->chunk, 0.f);
-            gemm_f32(m, E->wv, m->d_hn, m->ex_h, m->d_v, kv, kv, m->ex_h, m->chunk, 0.f);
+            vk_f32_to_bf16(m->d_hn, m->d_exb, (int64_t)m->chunk * m->ex_h, s);
+            gemm_bf16(m, E->wq, m->d_exb, m->ex_h, m->d_q, qf, qf, m->ex_h, m->chunk, 0.f);
+            gemm_bf16(m, E->wk, m->d_exb, m->ex_h, m->d_k, kv, kv, m->ex_h, m->chunk, 0.f);
+            gemm_bf16(m, E->wv, m->d_exb, m->ex_h, m->d_v, kv, kv, m->ex_h, m->chunk, 0.f);
             vk_rope_neox_d(m->d_q, qf, m->d_q, qf, m->d_pos_suf, m->chunk, m->n_q, m->head_dim,
                            m->rope_base, s);
             vk_rope_neox_d(m->d_k, kv, m->d_k, kv, m->d_pos_suf, m->chunk, m->n_kv, m->head_dim,
@@ -660,7 +672,8 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             vk_copy2d(m->d_v, kv, m->d_pv[l] + (size_t)np * kv, kv, m->chunk, kv, s);
             attn_gqa_blas(m, m->d_q, qf, m->chunk, m->d_pk[l], kv, m->d_pv[l], kv, nf, m->d_cols,
                           qf);
-            gemm_f32(m, E->wo, m->d_cols, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
+            vk_f32_to_bf16(m->d_cols, m->d_exb, (int64_t)m->chunk * qf, s);
+            gemm_bf16(m, E->wo, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
             vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
             vk_adarms(m->d_h, mod_f, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
             ex_mlp(m, E, m->chunk);
