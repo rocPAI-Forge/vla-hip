@@ -676,6 +676,13 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
             out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
     }
 }
+/* Four f32 to fp16 (round to nearest), packed for one 8-byte LDS store. */
+__device__ __forceinline__ uint2 f4_to_h4(float4 f) {
+    const __half2 a = __floats2half2_rn(f.x, f.y), b = __floats2half2_rn(f.z, f.w);
+    return make_uint2(*reinterpret_cast<const uint32_t *>(&a),
+                      *reinterpret_cast<const uint32_t *>(&b));
+}
+
 /*
  * Unmasked flash attention for wide heads (D = DR rounded up to 16): Q tiles
  * live in LDS rather than registers so D = 256 fits, K/V tiles are staged as
@@ -715,8 +722,7 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
         float4 qq = make_float4(0.f, 0.f, 0.f, 0.f);
         if (d < DR)
             qq = *reinterpret_cast<const float4 *>(q + (size_t)row * q_ld + d);
-        wf16 *pq = sq[wave] + r * LD + d;
-        pq[0] = (wf16)qq.x; pq[1] = (wf16)qq.y; pq[2] = (wf16)qq.z; pq[3] = (wf16)qq.w;
+        *reinterpret_cast<uint2 *>(sq[wave] + r * LD + d) = f4_to_h4(qq);
     }
 
     wm::fragment<wm::accumulator, 16, 16, 16, float> fo[D / 16];
@@ -739,9 +745,8 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
                 kk = *reinterpret_cast<const float4 *>(k + (size_t)g * k_ld + d);
                 vv = *reinterpret_cast<const float4 *>(v + (size_t)g * v_ld + d);
             }
-            wf16 *pk = sk + r * LD + d, *pv = sv + r * LD + d;
-            pk[0] = (wf16)kk.x; pk[1] = (wf16)kk.y; pk[2] = (wf16)kk.z; pk[3] = (wf16)kk.w;
-            pv[0] = (wf16)vv.x; pv[1] = (wf16)vv.y; pv[2] = (wf16)vv.z; pv[3] = (wf16)vv.w;
+            *reinterpret_cast<uint2 *>(sk + r * LD + d) = f4_to_h4(kk);
+            *reinterpret_cast<uint2 *>(sv + r * LD + d) = f4_to_h4(vv);
         }
         __syncthreads();
 
