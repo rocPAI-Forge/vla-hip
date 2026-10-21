@@ -6,12 +6,55 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 
 ## Results
 
-`bench/bench.sh` (p50 over 30 runs, HIP graph; phases from an eager run):
+All numbers below come from one `bench/bench.sh` run. Times are in ms, batch 1,
+and exclude model load. A "view" is one camera image: `front` uses one real
+front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
-| case | views | HIP graph | vision | prefix | denoise | CPU | speedup |
-|------|-------|-----------|--------|--------|---------|-----|---------|
-| front  | 1 | 45.2 ms | 16.1 | 6.6  | 23.7 | 265.5 ms | 5.9x |
-| rand2v | 2 | 62.0 ms | 28.9 | 10.6 | 24.9 | 548.5 ms | 8.8x |
+### End-to-end latency
+
+This is what a caller of `vla_hip_predict` waits for: one HIP graph replay of
+vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
+
+| case | cameras | GPU (HIP graph) | CPU (vla.cpp, 16 threads) | speedup |
+|------|---------|-----------------|---------------------------|---------|
+| front  | 1 | **45.6** | 270.4 | **5.9x** |
+| rand2v | 2 | **62.4** | 554.5 | **8.9x** |
+
+The CPU figure is the mean of 5 runs. It moves by up to ~10% between sessions
+(rand2v has measured 507-555 ms), so treat the speedups as ±10%. The GPU varies
+by under 1 ms.
+
+### Phase breakdown
+
+A graph replay is a single submission and cannot be timed per phase. The GPU
+columns therefore come from an eager run with events at the phase boundaries.
+Their sum is the eager total. The graph total is lower by the per-kernel
+launch overhead that graph replay removes. vla.cpp reports prefix and denoise
+together, so the CPU column has one combined row for them.
+
+| phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
+|-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
+| vision (SigLIP) | 16.1 (35%) | 137.9 | 8.6x | 28.7 (45%) | 346.3 | 12.0x |
+| prefix (LM over image + text + state) | 6.6 (14%) | | | 10.4 (16%) | | |
+| denoise (10 flow-matching steps) | 23.6 (51%) | | | 24.8 (39%) | | |
+| prefix + denoise | 30.2 | 132.4 | 4.4x | 35.2 | 208.1 | 5.9x |
+| **sum of phases (eager)** | **46.3** | **270.4** | 5.8x | **63.9** | **554.5** | 8.7x |
+| graph launch saving | -0.7 | | | -1.6 | | |
+| **end-to-end (HIP graph)** | **45.6** | | **5.9x** | **62.4** | | **8.9x** |
+
+How to read it:
+
+- **Vision** is compute bound and grows with the number of cameras: about
+  14-16 ms per camera on GPU, about 140-170 ms per camera on CPU. This phase
+  gets the largest speedup.
+- **Prefix** grows with the token count: each camera adds 64 image tokens, so
+  1 camera gives 113 tokens and 2 cameras give 177.
+- **Denoise** barely depends on the cameras, because they only lengthen the
+  KV cache it attends to. It is bound by weight bandwidth: about 1.87 GB of
+  bf16 expert weights per forward. With a ~240 GB/s read ceiling the floor is
+  about 8 ms, so this phase has the most headroom left.
+- Adding a camera costs the GPU about 17 ms and the CPU about 285 ms. The
+  speedup therefore rises with the camera count.
 
 Numeric gate (`tests/run_gate.sh`, 7 real action dims, 50 x 7 chunk, vs CPU
 `ref.f32`): bar is cos >= 0.9999 and max|d| <= 3e-2.

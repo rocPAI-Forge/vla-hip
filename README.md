@@ -25,10 +25,12 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 SmolVLA runs end to end on gfx1151 and passes the CPU numeric gate
 (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
-| views | HIP (graph) | vla.cpp CPU | speedup |
-|-------|-------------|-------------|---------|
-| 1 | 45.2 ms | 265.5 ms | 5.9x |
-| 2 | 62.0 ms | 548.5 ms | 8.8x |
+| cameras | HIP (graph, p50) | vla.cpp CPU (mean) | speedup |
+|---------|------------------|--------------------|---------|
+| 1 | 45.6 ms | 270.4 ms | 5.9x |
+| 2 | 62.4 ms | 554.5 ms | 8.9x |
+
+Per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown).
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
