@@ -335,6 +335,22 @@ int main(int argc, char **argv) {
         bench_read_bw();
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--bench-pi05")) {
+        /* prefix (2 views, 50 tokens), vision (2 views), expert chunk */
+        bench_big(562, 2048, 2048);
+        bench_big(562, 256, 2048);
+        bench_big(562, 16384, 2048);
+        bench_big(562, 2048, 16384);
+        bench_big(512, 3456, 1152);
+        bench_big(512, 1152, 1152);
+        bench_big(512, 4304, 1152);
+        bench_big(512, 1152, 4304);
+        bench_big(50, 2048, 1024);
+        bench_big(50, 1024, 2048);
+        bench_big(50, 4096, 1024);
+        bench_big(50, 1024, 4096);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench-big")) {
         bench_big(1024, 2304, 768);
         bench_big(1024, 768, 768);

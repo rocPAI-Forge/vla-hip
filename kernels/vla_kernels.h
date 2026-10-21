@@ -44,6 +44,9 @@ void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, in
 void vk_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter,
                   hipStream_t s);
 
+/* gu row = [gate(inter) | up(inter)]; y = bf16(gelu_tanh(gate) * up). */
+void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int rows, int inter, hipStream_t s);
+
 /*
  * adaRMS: mod[3*cols] = scale|shift|gate (per row, broadcast mod).
  * y = rmsnorm(x) * (1+scale) + shift; optional gate_out[cols] per row.

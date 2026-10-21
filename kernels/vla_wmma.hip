@@ -121,37 +121,39 @@ k_gemm_bf16_wmma(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X,
 }
 
 /*
- * LDS-tiled variant for long sequences: BM x BN block tile on 8 waves, each
- * owning a WM x WN sub-tile, BK = 32, global loads for step k+1 issued before
- * the MMAs of step k. Row tiles run fastest in the grid so concurrently
- * resident blocks share the same weight tile in L2. Needs K % 32 == 0 and
- * 16-byte aligned rows (ldx % 8 == 0).
+ * LDS-tiled variant for long sequences: BM x BN block tile, one wave per
+ * WM x WN sub-tile, global loads for step k+1 issued before the MMAs of step
+ * k. Row tiles run fastest in the grid so concurrently resident blocks share
+ * the same weight tile in L2. Needs K % BK == 0 and 16-byte aligned rows
+ * (ldx % 8 == 0).
  */
-template <int BM, int BN, int WM, int WN>
-__global__ void __launch_bounds__(256)
+template <int BM, int BN, int WM, int WN, int BK = 32>
+__global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
                   void *__restrict__ Yv, int ldy, int N, int K, int T, float beta,
-                  const float *__restrict__ bias, int epi) {
-    constexpr int BK = 32, LDK = BK + 8;
+                  const float *__restrict__ bias, int epi, int rot) {
+    constexpr int NT = (BM / WM) * (BN / WN) * 32;
+    constexpr int LDK = BK + 8;
     constexpr int WCOLS = BN / WN;
     constexpr int FM = WM / 16, FN = WN / 16;
-    constexpr int AV = BM * BK / 8 / 256, BV = BN * BK / 8 / 256; /* uint4 per thread */
-    static_assert((BM / WM) * (BN / WN) == 8, "8 waves");
+    constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per row, rows per pass */
+    constexpr int AV = BM / RPP, BV = BN / RPP; /* uint4 per thread */
+    static_assert(BM % RPP == 0 && BN % RPP == 0, "tile rows");
     __shared__ __align__(16) uint16_t as[2][BM * LDK];
     __shared__ __align__(16) uint16_t bs[2][BN * LDK];
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
     const int wr = wave / WCOLS, wc = wave % WCOLS;
     const int r0 = blockIdx.x * BM, n0 = blockIdx.y * BN;
 
-    const int lr = tid >> 2, lk = (tid & 3) * 8;
+    const int lr = tid / TPR, lk = (tid % TPR) * 8;
     const uint4 *ag[AV];
     const uint4 *bg[BV];
 #pragma unroll
     for (int v = 0; v < AV; ++v)
-        ag[v] = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + lr + 64 * v, T - 1) * ldx + lk);
+        ag[v] = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + lr + RPP * v, T - 1) * ldx + lk);
 #pragma unroll
     for (int v = 0; v < BV; ++v)
-        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + 64 * v, N - 1) * K + lk);
+        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + RPP * v, N - 1) * K + lk);
 
     wm::fragment<wm::accumulator, 16, 16, 16, float> acc[FM][FN];
 #pragma unroll
@@ -160,26 +162,30 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
         for (int j = 0; j < FN; ++j)
             wm::fill_fragment(acc[i][j], 0.0f);
 
+    const int nk = K / BK;
+    /* rot staggers the K start per block so concurrent blocks spread over channels */
+    const int k0 = rot ? (int)((blockIdx.x * 7u + blockIdx.y * 13u) % (unsigned)nk) : 0;
     uint4 ra[AV], rb[BV];
 #pragma unroll
-    for (int v = 0; v < AV; ++v) ra[v] = ag[v][0];
+    for (int v = 0; v < AV; ++v) ra[v] = ag[v][k0 * BK / 8];
 #pragma unroll
-    for (int v = 0; v < BV; ++v) rb[v] = bg[v][0];
-    const int nk = K / BK;
+    for (int v = 0; v < BV; ++v) rb[v] = bg[v][k0 * BK / 8];
     for (int kt = 0; kt < nk; ++kt) {
         const int buf = kt & 1;
 #pragma unroll
         for (int v = 0; v < AV; ++v)
-            *reinterpret_cast<uint4 *>(&as[buf][(lr + 64 * v) * LDK + lk]) = ra[v];
+            *reinterpret_cast<uint4 *>(&as[buf][(lr + RPP * v) * LDK + lk]) = ra[v];
 #pragma unroll
         for (int v = 0; v < BV; ++v)
-            *reinterpret_cast<uint4 *>(&bs[buf][(lr + 64 * v) * LDK + lk]) = rb[v];
+            *reinterpret_cast<uint4 *>(&bs[buf][(lr + RPP * v) * LDK + lk]) = rb[v];
         __syncthreads();
         if (kt + 1 < nk) {
+            int kn = k0 + kt + 1;
+            kn = kn >= nk ? kn - nk : kn;
 #pragma unroll
-            for (int v = 0; v < AV; ++v) ra[v] = ag[v][(kt + 1) * BK / 8];
+            for (int v = 0; v < AV; ++v) ra[v] = ag[v][kn * BK / 8];
 #pragma unroll
-            for (int v = 0; v < BV; ++v) rb[v] = bg[v][(kt + 1) * BK / 8];
+            for (int v = 0; v < BV; ++v) rb[v] = bg[v][kn * BK / 8];
         }
 #pragma unroll
         for (int kk = 0; kk < BK; kk += 16) {
@@ -1019,19 +1025,53 @@ extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, vo
         /* gfx1151 measurements (tests/test_kernels --bench-big): 128x128 wins for
          * the vision qkv / o / fc1 shapes, 64x64 for the long-K fc2 */
         int cfg = tcfg;
-        if (cfg == 0 && T >= 512)
-            cfg = K >= 2048 ? 4 : 3;
-#define TILED(BM, BN, WM, WN)                                                                   \
-    k_gemm_bf16_tiled<BM, BN, WM, WN><<<dim3((T + BM - 1) / BM, (N + BN - 1) / BN), 256, 0, s>>>( \
-        W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi)
+        if (cfg == 0 && T >= 512) {
+            /* pi05 prefix: 128x64 / BK 64 for the K=16384 down, 64x64 for N>=8192 */
+            if (K >= 8192 && K % 64 == 0)
+                cfg = 6;
+            else
+                cfg = K >= 2048 || N >= 8192 ? 4 : 3;
+        }
+#define TILED(BM, BN, WM, WN, BK)                                                         \
+    k_gemm_bf16_tiled<BM, BN, WM, WN, BK>                                                 \
+        <<<dim3((T + BM - 1) / BM, (N + BN - 1) / BN), (BM / WM) * (BN / WN) * 32, 0, s>>>( \
+            W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi, rot)
+        static int krot = -2;
+        if (krot == -2) {
+            const char *e = getenv("VLA_HIP_KROT");
+            krot = e ? atoi(e) : -1;
+        }
+        /* power-of-two row strides put concurrent blocks on the same channels */
+        const int rot = krot >= 0 ? krot : K >= 2048 && (K & (K - 1)) == 0;
+        const int bk64 = K % 64 == 0;
         if (cfg == 1 || cfg == 0)
-            TILED(64, 128, 32, 32);
+            TILED(64, 128, 32, 32, 32);
         else if (cfg == 4)
-            TILED(64, 64, 32, 16);
+            TILED(64, 64, 32, 16, 32);
         else if (cfg == 2)
-            TILED(128, 64, 32, 32);
+            TILED(128, 64, 32, 32, 32);
+        else if (cfg == 5 && bk64)
+            TILED(64, 64, 32, 16, 64);
+        else if (cfg == 6 && bk64)
+            TILED(128, 64, 32, 32, 64);
+        else if (cfg == 7 && bk64)
+            TILED(64, 128, 32, 32, 64);
+        else if (cfg == 8)
+            TILED(96, 96, 48, 48, 32);
+        else if (cfg == 9 && bk64)
+            TILED(96, 96, 48, 48, 64);
+        else if (cfg == 10)
+            TILED(128, 128, 64, 64, 32);
+        else if (cfg == 11)
+            TILED(64, 64, 32, 32, 32);
+        else if (cfg == 12)
+            TILED(128, 64, 64, 32, 32);
+        else if (cfg == 13 && bk64)
+            TILED(64, 64, 32, 32, 64);
+        else if (cfg == 14)
+            TILED(64, 128, 32, 64, 32);
         else
-            TILED(128, 128, 64, 32);
+            TILED(128, 128, 64, 32, 32);
 #undef TILED
     } else if (T <= 128)
         launch_gemm<8, 1, 4>(W, X, ldx, Y, ldy, N, K, T, beta, s);
