@@ -1,0 +1,773 @@
+/*
+ * pi0.5 (PaliGemma SigLIP + Gemma prefix + adaRMS action expert) on HIP.
+ * Numeric contract matches vla.cpp CPU: BF16 GEMMs, f32 norms / RoPE / softmax.
+ */
+#include "pi05_internal.h"
+
+#include "gguf.h"
+#include "vla_kernels.h"
+
+#include <hip/hip_runtime_api.h>
+#include <hipblas/hipblas.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK_HIP(x)                                                                   \
+    do {                                                                               \
+        hipError_t e_ = (x);                                                           \
+        if (e_ != hipSuccess) {                                                        \
+            fprintf(stderr, "vla-hip(pi05): %s:%d %s: %s\n", __FILE__, __LINE__, #x, \
+                    hipGetErrorString(e_));                                            \
+            exit(3);                                                                   \
+        }                                                                              \
+    } while (0)
+
+#define CHECK_BLAS(x)                                                                  \
+    do {                                                                               \
+        hipblasStatus_t e_ = (x);                                                      \
+        if (e_ != HIPBLAS_STATUS_SUCCESS) {                                            \
+            fprintf(stderr, "vla-hip(pi05): %s:%d %s: hipblas status %d\n", __FILE__, \
+                    __LINE__, #x, (int)e_);                                            \
+            exit(3);                                                                   \
+        }                                                                              \
+    } while (0)
+
+#define DM_SLACK ((size_t)512 << 10)
+
+typedef struct {
+    float *wq, *wk, *wv, *wo, *wgate, *wup, *wdown;
+    float *ln_in, *ln_post;
+} gemma_layer;
+
+typedef struct {
+    uint16_t *wqkv, *wo, *wfc1, *wfc2;
+    float *bqkv, *bo, *bfc1, *bfc2;
+    float *ln1w, *ln1b, *ln2w, *ln2b;
+} vit_layer;
+
+struct pi05_model {
+    vla_hip_opts opts;
+    gguf_file g;
+    hipStream_t stream;
+    hipblasHandle_t blas;
+    int use_blas;
+
+    int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
+    int ex_h, ex_inter, chunk, steps, max_state, max_action, real_state, real_action;
+    int n_lang;
+    float norm_eps, rms_eps, rope_base;
+    double min_period, max_period;
+    int vit_h, vit_layers, vit_heads, vit_hd, vit_inter, side, patch, n_img_tok;
+    float vit_eps;
+    int grid, n_patch;
+    int max_views;
+    int quantile_norm;
+
+    vit_layer *vit;
+    float *patch_w, *patch_b, *pos, *post_lnw, *post_lnb;
+    uint16_t *mm_proj;
+    float *mm_proj_b;
+    gemma_layer *pl, *ex;
+    float *w_ain, *b_ain, *w_aout, *b_aout;
+    float *ada_mod;    /* host [steps][nj][3*ex_h] */
+    float *d_ada_mod;  /* device copy of ada_mod */
+    float *action_mean, *action_std, *action_q01, *action_q99;
+    const float *tok_emb;
+
+    uint8_t *d_rgb;
+    float *d_chw, *d_cols, *d_hv, *d_big, *d_scores, *d_img_emb;
+    uint16_t *d_vb, *d_attn;
+    float *d_hpre, *d_q, *d_k, *d_v, *d_norm;
+    uint16_t *d_xb;
+    float **d_pk, **d_pv;
+    float *d_lang;
+    int32_t *d_pos_pre, *d_pos_suf;
+    float *d_x, *d_h, *d_hn, *d_vt, *d_gate, *d_mlp_g, *d_mlp_u;
+    uint16_t *d_exb;
+};
+
+static void *dmalloc(size_t n) {
+    void *p = NULL;
+    CHECK_HIP(hipMalloc(&p, n + DM_SLACK));
+    CHECK_HIP(hipMemset(p, 0, n + DM_SLACK));
+    CHECK_HIP(hipDeviceSynchronize());
+    return p;
+}
+
+static const gguf_tensor *need_t(pi05_model *m, const char *name) {
+    const gguf_tensor *t = gguf_find(&m->g, name);
+    if (!t) {
+        fprintf(stderr, "vla-hip(pi05): missing tensor %s\n", name);
+        exit(2);
+    }
+    return t;
+}
+
+static float *host_f32(pi05_model *m, const char *name, int64_t expect) {
+    const gguf_tensor *t = need_t(m, name);
+    if (expect && gguf_nelem(t) != expect) {
+        fprintf(stderr, "vla-hip(pi05): %s size mismatch\n", name);
+        exit(2);
+    }
+    float *h = malloc((size_t)gguf_nelem(t) * 4);
+    if (gguf_read_f32(t, h))
+        exit(2);
+    return h;
+}
+
+static float *up_f32(pi05_model *m, const char *name, int64_t expect) {
+    const gguf_tensor *t = need_t(m, name);
+    const int64_t n = expect ? expect : gguf_nelem(t);
+    float *h = malloc((size_t)n * 4);
+    if (gguf_read_f32(t, h))
+        exit(2);
+    float *d = dmalloc((size_t)n * 4);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)n * 4, hipMemcpyHostToDevice));
+    free(h);
+    return d;
+}
+
+static float *up_gemma_norm(pi05_model *m, const char *name, int64_t n) {
+    float *h = host_f32(m, name, n);
+    for (int64_t i = 0; i < n; ++i)
+        h[i] += 1.0f;
+    float *d = dmalloc((size_t)n * 4);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)n * 4, hipMemcpyHostToDevice));
+    free(h);
+    return d;
+}
+
+static float *up_gemm_f32(pi05_model *m, const char *name) {
+    const gguf_tensor *t = need_t(m, name);
+    if (t->type != GGUF_T_F32) {
+        fprintf(stderr, "vla-hip(pi05): %s must be F32\n", name);
+        exit(2);
+    }
+    float *d = dmalloc(t->nbytes);
+    CHECK_HIP(hipMemcpy(d, t->data, t->nbytes, hipMemcpyHostToDevice));
+    return d;
+}
+
+static uint16_t *up_bf16(pi05_model *m, const char *name, int64_t in) {
+    const gguf_tensor *t = need_t(m, name);
+    if (t->type != GGUF_T_BF16 || t->ne[0] != in) {
+        fprintf(stderr, "vla-hip(pi05): %s: expected bf16 in=%lld\n", name, (long long)in);
+        exit(2);
+    }
+    uint16_t *d = dmalloc(t->nbytes);
+    CHECK_HIP(hipMemcpy(d, t->data, t->nbytes, hipMemcpyHostToDevice));
+    return d;
+}
+
+static void gemm_bf16(pi05_model *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y,
+                      int ldy, int out, int in, int T, float beta) {
+    if (!m->use_blas && !vk_gemm_bf16(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
+        return;
+    const float alpha = 1.0f;
+    CHECK_BLAS(hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W,
+                             HIP_R_16BF, in, X, HIP_R_16BF, ldx, &beta, Y, HIP_R_32F, ldy,
+                             HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+}
+
+static void gemm_f32(pi05_model *m, const float *W, const float *X, int ldx, float *Y, int ldy,
+                     int out, int in, int T, float beta) {
+    if (!m->use_blas && !vk_gemm_f32(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
+        return;
+    const float alpha = 1.0f;
+    CHECK_BLAS(hipblasSgemm(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W, in, X,
+                            ldx, &beta, Y, ldy));
+}
+
+static int n_prefix_max(const pi05_model *m, int n_views) {
+    return n_views * m->n_img_tok + m->n_lang;
+}
+
+static int qf_dim(const pi05_model *m) {
+    return m->n_q * m->head_dim;
+}
+
+static int kv_dim(const pi05_model *m) {
+    return m->n_kv * m->head_dim;
+}
+
+static float silu_f(float x) {
+    return x / (1.0f + expf(-x));
+}
+
+static void attn_gqa_blas(pi05_model *m, const float *q, int q_ld, int T, const float *k, int k_ld,
+                          const float *v, int v_ld, int S, float *out, int out_ld) {
+    const float scale = 1.0f / sqrtf((float)m->head_dim);
+    vk_gqa_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, out_ld, m->d_scores, T, S, m->n_q, m->n_kv,
+                    m->head_dim, scale, m->stream);
+}
+
+static void attn_gqa_vit(pi05_model *m, float *qkv, int qkv_w, int H, int P, int heads, int hd,
+                         uint16_t *out, int out_ld) {
+    const float scale = 1.0f / sqrtf((float)hd);
+    const float *q = qkv, *k = qkv + H, *v = qkv + 2 * H;
+    vk_gqa_attn_f32(q, qkv_w, k, qkv_w, v, qkv_w, m->d_cols, out_ld, m->d_scores, P, P, heads,
+                    heads, hd, scale, m->stream);
+    vk_f32_to_bf16(m->d_cols, out, (int64_t)P * out_ld, m->stream);
+}
+
+static void load_config(pi05_model *m) {
+    gguf_file *g = &m->g;
+    m->hidden      = (int)gguf_u(g, "pi05.hidden", 0);
+    m->inter       = (int)gguf_u(g, "pi05.intermediate", 0);
+    m->n_q         = (int)gguf_u(g, "pi05.n_q_heads", 0);
+    m->n_kv        = (int)gguf_u(g, "pi05.n_kv_heads", 0);
+    m->head_dim    = (int)gguf_u(g, "pi05.head_dim", 0);
+    m->n_layers    = (int)gguf_u(g, "pi05.n_layers", 0);
+    m->vocab       = (int)gguf_u(g, "pi05.vocab_size", 0);
+    m->ex_h        = (int)gguf_u(g, "pi05.expert_h", 0);
+    m->ex_inter    = (int)gguf_u(g, "pi05.expert_inter", 0);
+    m->chunk       = (int)gguf_u(g, "pi05.chunk_size", 0);
+    m->steps       = (int)gguf_u(g, "pi05.num_steps", 0);
+    m->max_state   = (int)gguf_u(g, "pi05.max_state_dim", 0);
+    m->max_action  = (int)gguf_u(g, "pi05.max_action_dim", 0);
+    m->real_state  = (int)gguf_u(g, "pi05.real_state_dim", 0);
+    m->real_action = (int)gguf_u(g, "pi05.real_action_dim", 0);
+    m->n_lang      = (int)gguf_u(g, "pi05.tokenizer_max_length", 0);
+    m->min_period  = gguf_f(g, "pi05.min_period", 4e-3);
+    m->max_period  = gguf_f(g, "pi05.max_period", 4.0);
+    m->norm_eps    = (float)gguf_f(g, "pi05.norm_eps", 1e-8);
+    m->rms_eps     = (float)gguf_f(g, "pi05.rms_norm_eps", 1e-6);
+    m->rope_base   = (float)gguf_f(g, "pi05.rope_theta", 10000.0);
+    m->vit_h       = (int)gguf_u(g, "pi05.vit_hidden", 1152);
+    m->vit_layers  = (int)gguf_u(g, "pi05.vit_layers", 27);
+    m->vit_heads   = (int)gguf_u(g, "pi05.vit_heads", 16);
+    m->side        = (int)gguf_u(g, "pi05.image_size", 224);
+    m->patch       = (int)gguf_u(g, "pi05.patch_size", 14);
+    m->n_img_tok   = (int)gguf_u(g, "pi05.n_img_tokens", 256);
+    m->vit_eps     = (float)gguf_f(g, "pi05.vit_ln_eps", 1e-6);
+    m->vit_hd      = m->vit_h / m->vit_heads;
+    m->grid        = m->side / m->patch;
+    m->n_patch     = m->grid * m->grid;
+    const gguf_kv *nm = gguf_find_kv(g, "pi05.norm_mode");
+    m->quantile_norm = nm && nm->s && !strcmp(nm->s, "quantiles");
+    if (!m->hidden || m->n_q * m->head_dim != m->hidden || m->grid * m->grid != m->n_img_tok) {
+        fprintf(stderr, "vla-hip(pi05): bad geometry\n");
+        exit(2);
+    }
+}
+
+static int bake_adarms(pi05_model *m) {
+    const int h = m->ex_h, nj = 2 * m->n_layers + 1, ns = m->steps, mod_w = 3 * h;
+    const float dt = -1.0f / (float)ns;
+    float *W_tin = host_f32(m, "time_mlp_in.weight", (int64_t)h * h);
+    float *b_tin = host_f32(m, "time_mlp_in.bias", h);
+    float *W_tout = host_f32(m, "time_mlp_out.weight", (int64_t)h * h);
+    float *b_tout = host_f32(m, "time_mlp_out.bias", h);
+    float **W = calloc((size_t)nj, sizeof(float *));
+    float **B = calloc((size_t)nj, sizeof(float *));
+    char name[128];
+    for (int i = 0; i < m->n_layers; ++i) {
+        snprintf(name, sizeof name, "aex.blk.%d.attn_norm.weight", i);
+        W[2 * i] = host_f32(m, name, (int64_t)h * mod_w);
+        snprintf(name, sizeof name, "aex.blk.%d.attn_norm.bias", i);
+        B[2 * i] = host_f32(m, name, mod_w);
+        snprintf(name, sizeof name, "aex.blk.%d.ffn_norm.weight", i);
+        W[2 * i + 1] = host_f32(m, name, (int64_t)h * mod_w);
+        snprintf(name, sizeof name, "aex.blk.%d.ffn_norm.bias", i);
+        B[2 * i + 1] = host_f32(m, name, mod_w);
+    }
+    W[nj - 1] = host_f32(m, "aex.output_norm.weight", (int64_t)h * mod_w);
+    B[nj - 1] = host_f32(m, "aex.output_norm.bias", mod_w);
+
+    m->ada_mod = malloc((size_t)ns * nj * mod_w * sizeof(float));
+    const int half = h / 2;
+    for (int s = 0; s < ns; ++s) {
+        const double time = 1.0 + (double)s * (double)dt;
+        float tv[1024];
+        for (int i = 0; i < half; ++i) {
+            const double frac = half == 1 ? 0.0 : (double)i / (double)(half - 1);
+            const double period = m->min_period * pow(m->max_period / m->min_period, frac);
+            const double ang = (2.0 * M_PI / period) * time;
+            tv[i] = (float)sin(ang);
+            tv[half + i] = (float)cos(ang);
+        }
+        float c1[1024], cond[1024];
+        for (int j = 0; j < h; ++j) {
+            float acc = b_tin[j];
+            for (int k = 0; k < h; ++k)
+                acc += W_tin[(int64_t)k + (int64_t)j * h] * tv[k];
+            c1[j] = silu_f(acc);
+        }
+        for (int j = 0; j < h; ++j) {
+            float acc = b_tout[j];
+            for (int k = 0; k < h; ++k)
+                acc += W_tout[(int64_t)k + (int64_t)j * h] * c1[k];
+            cond[j] = silu_f(acc);
+        }
+        for (int j = 0; j < nj; ++j) {
+            float *mod = m->ada_mod + ((size_t)s * nj + j) * mod_w;
+            for (int r = 0; r < mod_w; ++r) {
+                float acc = B[j][r];
+                for (int k = 0; k < h; ++k)
+                    acc += W[j][(int64_t)k + (int64_t)r * h] * cond[k];
+                mod[r] = acc;
+            }
+        }
+    }
+    for (int j = 0; j < nj; ++j)
+        free(W[j]);
+    free(W);
+    for (int j = 0; j < nj; ++j)
+        free(B[j]);
+    free(B);
+    free(W_tin);
+    free(b_tin);
+    free(W_tout);
+    free(b_tout);
+    return 0;
+}
+
+static void load_weights(pi05_model *m) {
+    char a[160];
+    const int H = m->vit_h;
+    const gguf_tensor *fc1 = need_t(m, "vit.blk.0.fc1.weight");
+    m->vit_inter = (int)fc1->ne[1];
+
+    m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
+    for (int i = 0; i < m->vit_layers; ++i) {
+        vit_layer *L = &m->vit[i];
+        char qn[160], kn[160], vn[160];
+        snprintf(qn, sizeof qn, "vit.blk.%d.attn_q.weight", i);
+        snprintf(kn, sizeof kn, "vit.blk.%d.attn_k.weight", i);
+        snprintf(vn, sizeof vn, "vit.blk.%d.attn_v.weight", i);
+        const char *qkv[3] = { qn, kn, vn };
+        int64_t off = 0;
+        uint16_t *d = dmalloc((size_t)3 * H * H * 2);
+        for (int q = 0; q < 3; ++q) {
+            const gguf_tensor *t = need_t(m, qkv[q]);
+            CHECK_HIP(hipMemcpy(d + off, t->data, t->nbytes, hipMemcpyHostToDevice));
+            off += H * H;
+        }
+        L->wqkv = d;
+        snprintf(a, sizeof a, "vit.blk.%d.attn_q.bias", i);
+        float *hb = host_f32(m, a, 0);
+        float *bq = hb;
+        snprintf(a, sizeof a, "vit.blk.%d.attn_k.bias", i);
+        float *bk = host_f32(m, a, 0);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_v.bias", i);
+        float *bv = host_f32(m, a, 0);
+        const int64_t qbw = 3 * H;
+        float *bh = malloc((size_t)qbw * 4);
+        memcpy(bh, bq, (size_t)H * 4);
+        memcpy(bh + H, bk, (size_t)H * 4);
+        memcpy(bh + 2 * H, bv, (size_t)H * 4);
+        L->bqkv = dmalloc((size_t)qbw * 4);
+        CHECK_HIP(hipMemcpy(L->bqkv, bh, (size_t)qbw * 4, hipMemcpyHostToDevice));
+        free(bh);
+        free(bq);
+        free(bk);
+        free(bv);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_o.weight", i);
+        L->wo = up_bf16(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.attn_o.bias", i);
+        L->bo = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.fc1.weight", i);
+        L->wfc1 = up_bf16(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.fc1.bias", i);
+        L->bfc1 = up_f32(m, a, m->vit_inter);
+        snprintf(a, sizeof a, "vit.blk.%d.fc2.weight", i);
+        L->wfc2 = up_bf16(m, a, m->vit_inter);
+        snprintf(a, sizeof a, "vit.blk.%d.fc2.bias", i);
+        L->bfc2 = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln1.weight", i);
+        L->ln1w = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln1.bias", i);
+        L->ln1b = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln2.weight", i);
+        L->ln2w = up_f32(m, a, H);
+        snprintf(a, sizeof a, "vit.blk.%d.ln2.bias", i);
+        L->ln2b = up_f32(m, a, H);
+    }
+    m->patch_w  = up_f32(m, "vit.patch_embd.weight", (int64_t)H * 3 * m->patch * m->patch);
+    m->patch_b  = up_f32(m, "vit.patch_embd.bias", H);
+    m->pos      = up_f32(m, "vit.pos_embd", (int64_t)H * m->n_patch);
+    m->post_lnw = up_f32(m, "vit.post_ln.weight", H);
+    m->post_lnb = up_f32(m, "vit.post_ln.bias", H);
+    m->mm_proj  = up_bf16(m, "mm.proj.weight", H);
+    const gguf_tensor *pb = gguf_find(&m->g, "mm.proj.bias");
+    m->mm_proj_b = pb ? up_f32(m, "mm.proj.bias", m->hidden) : NULL;
+
+    m->pl = calloc((size_t)m->n_layers, sizeof(gemma_layer));
+    m->ex = calloc((size_t)m->n_layers, sizeof(gemma_layer));
+    for (int i = 0; i < m->n_layers; ++i) {
+        gemma_layer *P = &m->pl[i];
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_q.weight", i);
+        P->wq = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_k.weight", i);
+        P->wk = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_v.weight", i);
+        P->wv = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_o.weight", i);
+        P->wo = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_gate.weight", i);
+        P->wgate = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_up.weight", i);
+        P->wup = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_down.weight", i);
+        P->wdown = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "vlm.blk.%d.attn_norm.weight", i);
+        P->ln_in = up_gemma_norm(m, a, m->hidden);
+        snprintf(a, sizeof a, "vlm.blk.%d.ffn_norm.weight", i);
+        P->ln_post = up_gemma_norm(m, a, m->hidden);
+
+        gemma_layer *E = &m->ex[i];
+        snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i);
+        E->wq = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.attn_k.weight", i);
+        E->wk = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.attn_v.weight", i);
+        E->wv = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.attn_o.weight", i);
+        E->wo = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_gate.weight", i);
+        E->wgate = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_up.weight", i);
+        E->wup = up_gemm_f32(m, a);
+        snprintf(a, sizeof a, "aex.blk.%d.ffn_down.weight", i);
+        E->wdown = up_gemm_f32(m, a);
+    }
+
+    m->w_ain  = up_f32(m, "action_in_proj.weight", (int64_t)m->max_action * m->ex_h);
+    m->b_ain  = up_f32(m, "action_in_proj.bias", m->ex_h);
+    m->w_aout = up_f32(m, "action_out_proj.weight", (int64_t)m->ex_h * m->max_action);
+    m->b_aout = up_f32(m, "action_out_proj.bias", m->max_action);
+
+    m->action_mean = host_f32(m, "action_mean", m->real_action);
+    m->action_std  = host_f32(m, "action_std", m->real_action);
+    if (m->quantile_norm) {
+        m->action_q01 = host_f32(m, "action_q01", m->real_action);
+        m->action_q99 = host_f32(m, "action_q99", m->real_action);
+    }
+
+    const gguf_tensor *te = need_t(m, "token_embd.weight");
+    if (te->type != GGUF_T_F32 || te->ne[0] != m->hidden) {
+        fprintf(stderr, "vla-hip(pi05): token_embd.weight must be f32 [hidden,vocab]\n");
+        exit(2);
+    }
+    m->vocab   = (int)te->ne[1];
+    m->tok_emb = (const float *)te->data;
+    if (bake_adarms(m))
+        exit(2);
+    const size_t ada_bytes =
+        (size_t)m->steps * (2 * m->n_layers + 1) * 3 * m->ex_h * sizeof(float);
+    m->d_ada_mod = dmalloc(ada_bytes);
+    CHECK_HIP(hipMemcpy(m->d_ada_mod, m->ada_mod, ada_bytes, hipMemcpyHostToDevice));
+}
+
+static void alloc_activations(pi05_model *m) {
+    const int V = m->max_views, H = m->vit_h, np = n_prefix_max(m, V), nf = np + m->chunk;
+    const int qf = qf_dim(m), kv = kv_dim(m);
+    const size_t rows = (size_t)V * m->n_patch;
+    const int mlp_w = m->inter > m->ex_inter ? m->inter : m->ex_inter;
+    const int mlp_r = np > m->chunk ? np : m->chunk;
+
+    m->d_rgb     = dmalloc((size_t)V * m->side * m->side * 3);
+    m->d_chw     = dmalloc((size_t)V * 3 * m->side * m->side * 4);
+    m->d_cols    = dmalloc((size_t)np * m->hidden * 4);
+    m->d_hv      = dmalloc(rows * H * 4);
+    m->d_big     = dmalloc(rows * (size_t)m->vit_inter * 4);
+    const int sc_side = np > m->n_patch ? np : m->n_patch;
+    const int sc_heads = m->n_q > m->vit_heads ? m->n_q : m->vit_heads;
+    m->d_scores  = dmalloc((size_t)sc_heads * sc_side * sc_side * 4);
+    m->d_vb      = dmalloc(rows * (size_t)m->vit_inter * 2);
+    m->d_img_emb = dmalloc((size_t)V * m->n_img_tok * m->hidden * 4);
+    m->d_hpre    = dmalloc((size_t)np * m->hidden * 4);
+    m->d_norm    = dmalloc((size_t)mlp_r * mlp_w * 4);
+    m->d_q       = dmalloc((size_t)np * qf * 4);
+    m->d_k       = dmalloc((size_t)np * kv * 4);
+    m->d_v       = dmalloc((size_t)np * kv * 4);
+    m->d_attn    = dmalloc((size_t)np * m->hidden * 2);
+    m->d_xb      = dmalloc((size_t)mlp_r * m->hidden * 2);
+    m->d_pk      = calloc((size_t)m->n_layers, sizeof(float *));
+    m->d_pv      = calloc((size_t)m->n_layers, sizeof(float *));
+    for (int i = 0; i < m->n_layers; ++i) {
+        m->d_pk[i] = dmalloc((size_t)nf * kv * 4);
+        m->d_pv[i] = dmalloc((size_t)nf * kv * 4);
+    }
+    m->d_lang     = dmalloc((size_t)m->n_lang * m->hidden * 4);
+    m->d_pos_pre  = dmalloc((size_t)np * 4);
+    m->d_pos_suf  = dmalloc((size_t)m->chunk * 4);
+    m->d_x        = dmalloc((size_t)m->chunk * m->max_action * 4);
+    m->d_h        = dmalloc((size_t)m->chunk * m->ex_h * 4);
+    m->d_hn       = dmalloc((size_t)m->chunk * m->ex_h * 4);
+    m->d_vt       = dmalloc((size_t)m->chunk * m->max_action * 4);
+    m->d_gate     = dmalloc((size_t)m->chunk * m->ex_h * 4);
+    m->d_mlp_g    = dmalloc((size_t)mlp_r * mlp_w * 4);
+    m->d_mlp_u    = dmalloc((size_t)mlp_r * mlp_w * 4);
+    m->d_exb      = dmalloc((size_t)mlp_r * mlp_w * 2);
+}
+
+pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts *opts) {
+    pi05_model *m = calloc(1, sizeof(*m));
+    if (opts)
+        m->opts = *opts;
+    m->max_views = max_views < 1 ? 1 : (max_views > VLA_MAX_VIEWS ? VLA_MAX_VIEWS : max_views);
+    if (gguf_open(&m->g, path)) {
+        free(m);
+        return NULL;
+    }
+    CHECK_HIP(hipStreamCreateWithFlags(&m->stream, hipStreamNonBlocking));
+    CHECK_BLAS(hipblasCreate(&m->blas));
+    CHECK_BLAS(hipblasSetStream(m->blas, m->stream));
+    const char *eb = getenv("VLA_HIP_BLAS");
+    m->use_blas = eb && *eb && strcmp(eb, "0");
+    load_config(m);
+    load_weights(m);
+    alloc_activations(m);
+    CHECK_HIP(hipDeviceSynchronize());
+    return m;
+}
+
+void pi05_model_get_dims(const pi05_model *m, vla_hip_dims *d) {
+    d->chunk           = m->chunk;
+    d->max_action_dim  = m->max_action;
+    d->real_action_dim = m->real_action;
+    d->max_state_dim   = m->max_state;
+    d->image_side      = m->side;
+    d->num_steps       = m->steps;
+}
+
+static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
+    hipStream_t s = m->stream;
+    gemm_f32(m, L->wgate, m->d_norm, m->hidden, m->d_mlp_g, m->inter, m->inter, m->hidden, rows,
+             0.f);
+    gemm_f32(m, L->wup, m->d_norm, m->hidden, m->d_mlp_u, m->inter, m->inter, m->hidden, rows,
+             0.f);
+    vk_geglu_f32(m->d_mlp_g, m->d_mlp_u, m->d_norm, rows, m->inter, s);
+    gemm_f32(m, L->wdown, m->d_norm, m->inter, m->d_hpre, m->hidden, m->hidden, m->inter, rows,
+             1.f);
+}
+
+static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
+    hipStream_t s = m->stream;
+    gemm_f32(m, L->wgate, m->d_hn, m->ex_h, m->d_mlp_g, m->ex_inter, m->ex_inter, m->ex_h, rows,
+             0.f);
+    gemm_f32(m, L->wup, m->d_hn, m->ex_h, m->d_mlp_u, m->ex_inter, m->ex_inter, m->ex_h, rows,
+             0.f);
+    vk_geglu_f32(m->d_mlp_g, m->d_mlp_u, m->d_norm, rows, m->ex_inter, s);
+    gemm_f32(m, L->wdown, m->d_norm, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
+             0.f);
+}
+
+static void run_vision(pi05_model *m, int n_views) {
+    hipStream_t s = m->stream;
+    const int H = m->vit_h, P = m->n_patch, rows = n_views * P;
+    const int qkv_w = 3 * H, heads = m->vit_heads, hd = m->vit_hd;
+    const size_t img = (size_t)m->side * m->side;
+
+    for (int v = 0; v < n_views; ++v) {
+        vk_rgb_to_chw(m->d_rgb + (size_t)v * img * 3, m->d_chw + (size_t)v * img * 3, m->side, s);
+        vk_im2col_patch(m->d_chw + (size_t)v * img * 3,
+                        m->d_cols + (size_t)v * P * 3 * m->patch * m->patch, m->side, m->patch,
+                        s);
+    }
+    const int pd = 3 * m->patch * m->patch;
+    gemm_f32(m, m->patch_w, m->d_cols, pd, m->d_hv, H, H, pd, rows, 0.f);
+    for (int v = 0; v < n_views; ++v)
+        vk_bias_pos(m->d_hv + (size_t)v * P * H, m->patch_b, m->pos, P, H, s);
+
+    for (int l = 0; l < m->vit_layers; ++l) {
+        vit_layer *L = &m->vit[l];
+        vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, rows, H, m->vit_eps, s);
+        gemm_bf16(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f);
+        vk_bias(m->d_big, L->bqkv, rows, qkv_w, qkv_w, s);
+        for (int v = 0; v < n_views; ++v) {
+            float *qkv = m->d_big + (size_t)v * P * qkv_w;
+            uint16_t *vb = m->d_vb + (size_t)v * P * H;
+            attn_gqa_vit(m, qkv, qkv_w, H, P, heads, hd, vb, H);
+        }
+        gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
+        vk_bias(m->d_hv, L->bo, rows, H, H, s);
+        vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, rows, H, m->vit_eps, s);
+        gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows, 0.f);
+        vk_bias_gelu_bf16(m->d_big, L->bfc1, m->d_vb, rows, m->vit_inter, m->opts.gelu_fp16_lut,
+                          s);
+        gemm_bf16(m, L->wfc2, m->d_vb, m->vit_inter, m->d_hv, H, H, m->vit_inter, rows, 1.f);
+        vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
+    }
+    vk_layernorm(m->d_hv, m->post_lnw, m->post_lnb, NULL, m->d_vb, rows, H, m->vit_eps, s);
+    gemm_bf16(m, m->mm_proj, m->d_vb, H, m->d_img_emb, m->hidden, m->hidden, H,
+              n_views * m->n_img_tok, 0.f);
+    if (m->mm_proj_b)
+        vk_bias(m->d_img_emb, m->mm_proj_b, n_views * m->n_img_tok, m->hidden, m->hidden, s);
+}
+
+static void run_prefix(pi05_model *m, int n_views, int n_lang) {
+    hipStream_t s = m->stream;
+    const int np = n_views * m->n_img_tok + n_lang;
+    const int qf = qf_dim(m), kv = kv_dim(m);
+    const float lscale = sqrtf((float)m->hidden);
+
+    CHECK_HIP(hipMemcpyAsync(m->d_hpre, m->d_img_emb,
+                             (size_t)n_views * m->n_img_tok * m->hidden * 4, hipMemcpyDeviceToDevice,
+                             s));
+    vk_scale(m->d_lang, m->d_hpre + (size_t)n_views * m->n_img_tok * m->hidden,
+             (int64_t)n_lang * m->hidden, lscale, s);
+
+    for (int l = 0; l < m->n_layers; ++l) {
+        gemma_layer *P = &m->pl[l];
+        vk_rmsnorm(m->d_hpre, P->ln_in, m->d_norm, NULL, np, m->hidden, m->rms_eps, s);
+        gemm_f32(m, P->wq, m->d_norm, m->hidden, m->d_q, qf, qf, m->hidden, np, 0.f);
+        gemm_f32(m, P->wk, m->d_norm, m->hidden, m->d_k, kv, kv, m->hidden, np, 0.f);
+        gemm_f32(m, P->wv, m->d_norm, m->hidden, m->d_v, kv, kv, m->hidden, np, 0.f);
+        vk_rope_neox_d(m->d_q, qf, m->d_q, qf, m->d_pos_pre, np, m->n_q, m->head_dim, m->rope_base,
+                       s);
+        vk_rope_neox_d(m->d_k, kv, m->d_k, kv, m->d_pos_pre, np, m->n_kv, m->head_dim, m->rope_base,
+                       s);
+        vk_copy2d(m->d_k, kv, m->d_pk[l], kv, np, kv, s);
+        vk_copy2d(m->d_v, kv, m->d_pv[l], kv, np, kv, s);
+        attn_gqa_blas(m, m->d_q, qf, np, m->d_k, kv, m->d_v, kv, np, m->d_cols, m->hidden);
+        gemm_f32(m, P->wo, m->d_cols, m->hidden, m->d_hpre, m->hidden, m->hidden, m->hidden, np,
+                 1.f);
+        vk_rmsnorm(m->d_hpre, P->ln_post, m->d_norm, NULL, np, m->hidden, m->rms_eps, s);
+        pl_mlp(m, P, np);
+    }
+}
+
+static void run_denoise(pi05_model *m, int n_views, int n_lang) {
+    hipStream_t s = m->stream;
+    const int np = n_views * m->n_img_tok + n_lang, nf = np + m->chunk;
+    const int qf = qf_dim(m), kv = kv_dim(m);
+    const int nj = 2 * m->n_layers + 1;
+    const float dt = -1.f / (float)m->steps;
+
+    for (int step = 0; step < m->steps; ++step) {
+        gemm_f32(m, m->w_ain, m->d_x, m->max_action, m->d_h, m->ex_h, m->ex_h, m->max_action,
+                 m->chunk, 0.f);
+        vk_bias(m->d_h, m->b_ain, m->chunk, m->ex_h, m->ex_h, s);
+        for (int l = 0; l < m->n_layers; ++l) {
+            gemma_layer *E = &m->ex[l];
+            const float *mod_a =
+                m->d_ada_mod + ((size_t)step * nj + 2 * l) * 3 * m->ex_h;
+            const float *mod_f =
+                m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * 3 * m->ex_h;
+            vk_adarms(m->d_h, mod_a, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
+            gemm_f32(m, E->wq, m->d_hn, m->ex_h, m->d_q, qf, qf, m->ex_h, m->chunk, 0.f);
+            gemm_f32(m, E->wk, m->d_hn, m->ex_h, m->d_k, kv, kv, m->ex_h, m->chunk, 0.f);
+            gemm_f32(m, E->wv, m->d_hn, m->ex_h, m->d_v, kv, kv, m->ex_h, m->chunk, 0.f);
+            vk_rope_neox_d(m->d_q, qf, m->d_q, qf, m->d_pos_suf, m->chunk, m->n_q, m->head_dim,
+                           m->rope_base, s);
+            vk_rope_neox_d(m->d_k, kv, m->d_k, kv, m->d_pos_suf, m->chunk, m->n_kv, m->head_dim,
+                           m->rope_base, s);
+            vk_copy2d(m->d_k, kv, m->d_pk[l] + (size_t)np * kv, kv, m->chunk, kv, s);
+            vk_copy2d(m->d_v, kv, m->d_pv[l] + (size_t)np * kv, kv, m->chunk, kv, s);
+            attn_gqa_blas(m, m->d_q, qf, m->chunk, m->d_pk[l], kv, m->d_pv[l], kv, nf, m->d_cols,
+                          qf);
+            gemm_f32(m, E->wo, m->d_cols, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
+            vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
+            vk_adarms(m->d_h, mod_f, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);
+            ex_mlp(m, E, m->chunk);
+            vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
+        }
+        const float *mod_o =
+            m->d_ada_mod + ((size_t)step * nj + 2 * m->n_layers) * 3 * m->ex_h;
+        vk_adarms(m->d_h, mod_o, m->d_hn, NULL, m->chunk, m->ex_h, m->rms_eps, s);
+        gemm_f32(m, m->w_aout, m->d_hn, m->ex_h, m->d_vt, m->max_action, m->max_action, m->ex_h,
+                 m->chunk, 0.f);
+        vk_euler(m->d_x, m->d_vt, m->b_aout, m->chunk, m->max_action, dt, s);
+    }
+}
+
+static int upload_inputs(pi05_model *m, const vla_inputs_host *in) {
+    const int V = in->n_views, n_lang = in->n_tokens;
+    const int np = V * m->n_img_tok + n_lang;
+    if (n_lang < 1 || n_lang > m->n_lang) {
+        fprintf(stderr, "vla-hip(pi05): %d tokens, expected 1..%d\n", n_lang, m->n_lang);
+        return -1;
+    }
+    if (in->n_noise != m->chunk * m->max_action) {
+        fprintf(stderr, "vla-hip(pi05): noise size mismatch\n");
+        return -1;
+    }
+    const size_t img = (size_t)m->side * m->side * 3;
+    for (int v = 0; v < V; ++v)
+        CHECK_HIP(hipMemcpyAsync(m->d_rgb + v * img, in->images[v], img, hipMemcpyHostToDevice,
+                                 m->stream));
+
+    float *lang = calloc((size_t)n_lang * m->hidden, sizeof(float));
+    for (int i = 0; i < n_lang; ++i) {
+        const int id = in->tokens[i];
+        if (id < 0 || id >= m->vocab) {
+            free(lang);
+            return -1;
+        }
+        memcpy(lang + (size_t)i * m->hidden, m->tok_emb + (size_t)id * m->hidden,
+               (size_t)m->hidden * 4);
+    }
+    int32_t *pp = malloc((size_t)np * 4);
+    int32_t *sp = malloc((size_t)m->chunk * 4);
+    for (int i = 0; i < np; ++i)
+        pp[i] = i;
+    for (int i = 0; i < m->chunk; ++i)
+        sp[i] = np + i;
+
+    CHECK_HIP(hipMemcpyAsync(m->d_lang, lang, (size_t)n_lang * m->hidden * 4,
+                             hipMemcpyHostToDevice, m->stream));
+    CHECK_HIP(hipMemcpyAsync(m->d_pos_pre, pp, (size_t)np * 4, hipMemcpyHostToDevice, m->stream));
+    CHECK_HIP(hipMemcpyAsync(m->d_pos_suf, sp, (size_t)m->chunk * 4, hipMemcpyHostToDevice,
+                             m->stream));
+    CHECK_HIP(hipMemcpyAsync(m->d_x, in->noise, (size_t)m->chunk * m->max_action * 4,
+                             hipMemcpyHostToDevice, m->stream));
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    free(lang);
+    free(pp);
+    free(sp);
+    return 0;
+}
+
+int pi05_model_predict(pi05_model *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
+    const double t0 = vla_now_ms();
+    if (in->n_views < 1 || in->n_views > m->max_views || in->side != m->side) {
+        fprintf(stderr, "vla-hip(pi05): bad view count or image side\n");
+        return -1;
+    }
+    if (upload_inputs(m, in))
+        return -1;
+    memset(st, 0, sizeof(*st));
+    run_vision(m, in->n_views);
+    run_prefix(m, in->n_views, in->n_tokens);
+    run_denoise(m, in->n_views, in->n_tokens);
+    CHECK_HIP(hipMemcpyAsync(actions, m->d_x, (size_t)m->chunk * m->max_action * 4,
+                             hipMemcpyDeviceToHost, m->stream));
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    for (int r = 0; r < m->chunk; ++r) {
+        float *row = actions + (size_t)r * m->max_action;
+        for (int j = 0; j < m->max_action; ++j) {
+            if (j >= m->real_action)
+                row[j] = 0.f;
+            else if (m->quantile_norm)
+                row[j] = (row[j] + 1.f) * (m->action_q99[j] - m->action_q01[j]) * 0.5f +
+                         m->action_q01[j];
+            else
+                row[j] = row[j] * (m->action_std[j] + m->norm_eps) + m->action_mean[j];
+        }
+    }
+    st->ms_total = vla_now_ms() - t0;
+    return 0;
+}
+
+void pi05_model_free(pi05_model *m) {
+    if (!m)
+        return;
+    hipblasDestroy(m->blas);
+    hipStreamDestroy(m->stream);
+    gguf_close(&m->g);
+    free(m->ada_mod);
+    free(m->action_mean);
+    free(m->action_std);
+    free(m->action_q01);
+    free(m->action_q99);
+    free(m->vit);
+    free(m->pl);
+    free(m->ex);
+    free(m->d_pk);
+    free(m->d_pv);
+    free(m);
+}

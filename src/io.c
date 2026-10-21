@@ -1,5 +1,6 @@
 #include "io.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,8 +35,32 @@ int vla_write_f32(const char *path, const float *data, size_t n) {
     return w == n ? 0 : -1;
 }
 
+int vla_guess_image_side(const char *dir) {
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/image0.rgb", dir);
+    size_t sz = 0;
+    void *img = vla_read_file(path, &sz);
+    if (!img || sz % 3 != 0) {
+        free(img);
+        return -1;
+    }
+    free(img);
+    const size_t px = sz / 3;
+    const int side = (int)sqrt((double)px);
+    if ((size_t)side * side * 3 != sz)
+        return -1;
+    return side;
+}
+
 int vla_load_inputs(const char *dir, int side, vla_inputs_host *in) {
     memset(in, 0, sizeof(*in));
+    if (side <= 0) {
+        side = vla_guess_image_side(dir);
+        if (side <= 0) {
+            fprintf(stderr, "inputs: cannot infer image side from %s/image0.rgb\n", dir);
+            return -1;
+        }
+    }
     in->side = side;
     char path[4096];
     size_t sz = 0;

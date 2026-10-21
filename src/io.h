@@ -28,6 +28,8 @@ typedef struct {
 
 void *vla_read_file(const char *path, size_t *size);
 int   vla_write_f32(const char *path, const float *data, size_t n);
+/* side<=0: infer sqrt(nbytes/3) from image0.rgb */
+int   vla_guess_image_side(const char *dir);
 int   vla_load_inputs(const char *dir, int side, vla_inputs_host *in);
 void  vla_free_inputs(vla_inputs_host *in);
 double vla_now_ms(void);

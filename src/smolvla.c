@@ -6,7 +6,7 @@
  * activations (rounded to nearest even) with f32 accumulation, F32 weights take
  * an f32 GEMM, and norms, RoPE, softmax and the residual stream stay f32.
  */
-#include "smolvla.h"
+#include "smolvla_internal.h"
 
 #include "gguf.h"
 #include "vla_kernels.h"
@@ -53,7 +53,7 @@ typedef struct {
     float *ln1w, *ln1b, *ln2w, *ln2b;
 } vit_layer;
 
-struct vla_hip {
+struct smol_model {
     vla_hip_opts opts;
     gguf_file g;
     hipStream_t stream;
@@ -122,7 +122,7 @@ static void *dmalloc(size_t n) {
     return p;
 }
 
-static const gguf_tensor *need_t(vla_hip *m, const char *name) {
+static const gguf_tensor *need_t(smol_model *m, const char *name) {
     const gguf_tensor *t = gguf_find(&m->g, name);
     if (!t) {
         fprintf(stderr, "vla-hip: missing tensor %s\n", name);
@@ -131,7 +131,7 @@ static const gguf_tensor *need_t(vla_hip *m, const char *name) {
     return t;
 }
 
-static float *up_f32(vla_hip *m, const char *name, int64_t expect) {
+static float *up_f32(smol_model *m, const char *name, int64_t expect) {
     const gguf_tensor *t = need_t(m, name);
     const int64_t n = gguf_nelem(t);
     if (expect && n != expect) {
@@ -148,7 +148,7 @@ static float *up_f32(vla_hip *m, const char *name, int64_t expect) {
     return d;
 }
 
-static float *host_f32(vla_hip *m, const char *name, int64_t expect) {
+static float *host_f32(smol_model *m, const char *name, int64_t expect) {
     const gguf_tensor *t = need_t(m, name);
     if (gguf_nelem(t) != expect) {
         fprintf(stderr, "vla-hip: %s size mismatch\n", name);
@@ -161,7 +161,7 @@ static float *host_f32(vla_hip *m, const char *name, int64_t expect) {
 }
 
 /* Concatenates bf16 [out_i][in] matrices along out into one device matrix. */
-static uint16_t *up_bf16_cat(vla_hip *m, const char **names, int n, int64_t in) {
+static uint16_t *up_bf16_cat(smol_model *m, const char **names, int n, int64_t in) {
     int64_t rows = 0;
     for (int i = 0; i < n; ++i) {
         const gguf_tensor *t = need_t(m, names[i]);
@@ -182,13 +182,13 @@ static uint16_t *up_bf16_cat(vla_hip *m, const char **names, int n, int64_t in) 
     return d;
 }
 
-static uint16_t *up_bf16(vla_hip *m, const char *name, int64_t in) {
+static uint16_t *up_bf16(smol_model *m, const char *name, int64_t in) {
     const char *names[1] = { name };
     return up_bf16_cat(m, names, 1, in);
 }
 
 /* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
-static uint16_t *pack_bf16(vla_hip *m, uint16_t *W, int N, int K) {
+static uint16_t *pack_bf16(smol_model *m, uint16_t *W, int N, int K) {
     uint16_t *P = dmalloc((size_t)N * K * 2);
     if (vk_pack_bf16(W, P, N, K, m->stream)) {
         fprintf(stderr, "vla-hip: cannot pack %dx%d expert weight\n", N, K);
@@ -200,7 +200,7 @@ static uint16_t *pack_bf16(vla_hip *m, uint16_t *W, int N, int K) {
 }
 
 /* Concatenates f32 vectors (biases) into one device vector. */
-static float *up_f32_cat(vla_hip *m, const char **names, int n) {
+static float *up_f32_cat(smol_model *m, const char **names, int n) {
     int64_t total = 0;
     for (int i = 0; i < n; ++i)
         total += gguf_nelem(need_t(m, names[i]));
@@ -220,7 +220,7 @@ static float *up_f32_cat(vla_hip *m, const char **names, int n) {
 /* ---------------------------------------------------------------------------- */
 
 /* Y[T][out] (+)= X[T][in] . W^T, W bf16 [out][in], X bf16 at row stride ldx. */
-static void gemm_bf16(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y,
+static void gemm_bf16(smol_model *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y,
                       int ldy, int out, int in, int T, float beta) {
     if (!m->use_blas && !vk_gemm_bf16(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
         return;
@@ -235,7 +235,7 @@ static void gemm_bf16(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx,
  * go in chunks of 128: on gfx1151 two 128-row passes (the second re-reading
  * the weight from the last-level cache) beat one 192-row pass.
  */
-static void gemm_pk(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
+static void gemm_pk(smol_model *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
                     int out, int in, int T, float beta) {
     if (!m->packed) {
         gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
@@ -252,7 +252,7 @@ static void gemm_pk(vla_hip *m, const uint16_t *W, const uint16_t *X, int ldx, f
 }
 
 /* Same with f32 W [out][in] and f32 X. */
-static void gemm_f32(vla_hip *m, const float *W, const float *X, int ldx, float *Y, int ldy,
+static void gemm_f32(smol_model *m, const float *W, const float *X, int ldx, float *Y, int ldy,
                      int out, int in, int T, float beta) {
     if (!m->use_blas && !vk_gemm_f32(W, X, ldx, Y, ldy, out, in, T, beta, m->stream))
         return;
@@ -262,7 +262,7 @@ static void gemm_f32(vla_hip *m, const float *W, const float *X, int ldx, float 
 }
 
 /* LM attention: fp16 K/V cache on WMMA targets, f32 K/V otherwise. */
-static void attention(vla_hip *m, const float *q, int q_ld, const float *k, const float *v,
+static void attention(smol_model *m, const float *q, int q_ld, const float *k, const float *v,
                       const uint16_t *k16, const uint16_t *v16, int kv_ld, const float *mask,
                       uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv, float scale) {
     if (!m->attn_f32 && !vk_attn_kv16(q, q_ld, k16, v16, kv_ld, mask, out, out_ld, T, S, Hq, Hkv,
@@ -272,13 +272,13 @@ static void attention(vla_hip *m, const float *q, int q_ld, const float *k, cons
                          m->stream);
 }
 
-static int n_prefix_of(const vla_hip *m, int n_views) {
+static int n_prefix_of(const smol_model *m, int n_views) {
     return n_views * m->n_img_tok + m->n_lang + 1;
 }
 
 /* ---------------------------------------------------------------------------- */
 
-static void load_config(vla_hip *m) {
+static void load_config(smol_model *m) {
     gguf_file *g = &m->g;
     m->hidden      = (int)gguf_u(g, "smolvla.hidden", 0);
     m->inter       = (int)gguf_u(g, "smolvla.intermediate", 0);
@@ -319,7 +319,7 @@ static void load_config(vla_hip *m) {
     }
 }
 
-static void load_weights(vla_hip *m) {
+static void load_weights(smol_model *m) {
     char a[160], b[160], c[160];
     const int H = m->vit_h, kv = m->n_kv * HDIM;
 
@@ -455,7 +455,7 @@ static void load_weights(vla_hip *m) {
     free(tt);
 }
 
-static void alloc_activations(vla_hip *m) {
+static void alloc_activations(smol_model *m) {
     const int V = m->max_views, H = m->vit_h;
     const size_t rows = (size_t)V * m->n_patch;
     const int c4 = H * m->shuffle * m->shuffle;
@@ -525,19 +525,12 @@ static void alloc_activations(vla_hip *m) {
     m->d_ex_gu  = dmalloc((size_t)ch * 2 * m->ex_inter * 4);
 }
 
-vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts) {
-    vla_hip *m = calloc(1, sizeof(*m));
+smol_model *smol_model_load(const char *path, int max_views, const vla_hip_opts *opts) {
+    smol_model *m = calloc(1, sizeof(*m));
     if (opts)
         m->opts = *opts;
     m->max_views = max_views < 1 ? 1 : (max_views > VLA_MAX_VIEWS ? VLA_MAX_VIEWS : max_views);
     if (gguf_open(&m->g, path)) {
-        free(m);
-        return NULL;
-    }
-    const gguf_kv *arch = gguf_find_kv(&m->g, "general.architecture");
-    if (!arch || !arch->s || strcmp(arch->s, "smolvla")) {
-        fprintf(stderr, "vla-hip: %s is not a smolvla GGUF\n", path);
-        gguf_close(&m->g);
         free(m);
         return NULL;
     }
@@ -558,7 +551,7 @@ vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts)
     return m;
 }
 
-void vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d) {
+void smol_model_get_dims(const smol_model *m, vla_hip_dims *d) {
     d->chunk           = m->chunk;
     d->max_action_dim  = m->max_action;
     d->real_action_dim = m->real_action;
@@ -569,7 +562,7 @@ void vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d) {
 
 /* ---------------------------------------------------------------------------- */
 
-static void run_vision(vla_hip *m, int n_views) {
+static void run_vision(smol_model *m, int n_views) {
     hipStream_t s = m->stream;
     const int H = m->vit_h, P = m->n_patch, rows = n_views * P;
     const int qkv_w = 3 * H, heads = m->vit_heads;
@@ -652,7 +645,7 @@ static void run_vision(vla_hip *m, int n_views) {
               n_views * m->n_img_tok, 0.f);
 }
 
-static void run_prefix(vla_hip *m, int n_views) {
+static void run_prefix(smol_model *m, int n_views) {
     hipStream_t s = m->stream;
     const int D = m->hidden, kv = m->n_kv * HDIM, qkv_w = D + 2 * kv;
     const int n_img = n_views * m->n_img_tok, np = n_prefix_of(m, n_views);
@@ -695,7 +688,7 @@ static void run_prefix(vla_hip *m, int n_views) {
     }
 }
 
-static void run_denoise(vla_hip *m, int n_views) {
+static void run_denoise(smol_model *m, int n_views) {
     hipStream_t s = m->stream;
     const int D = m->hidden, E = m->ex_h, kv = m->n_kv * HDIM, qkv_w = D + 2 * kv;
     const int ch = m->chunk, np = n_prefix_of(m, n_views), nf = np + ch;
@@ -741,7 +734,7 @@ static void run_denoise(vla_hip *m, int n_views) {
     }
 }
 
-static void run_forward(vla_hip *m, int n_views, int timed) {
+static void run_forward(smol_model *m, int n_views, int timed) {
     if (timed) CHECK_HIP(hipEventRecord(m->ev[0], m->stream));
     run_vision(m, n_views);
     if (timed) CHECK_HIP(hipEventRecord(m->ev[1], m->stream));
@@ -752,7 +745,7 @@ static void run_forward(vla_hip *m, int n_views, int timed) {
 }
 
 /* Host-side inputs: masks and positions follow vla.cpp's smolvla predict. */
-static int upload_inputs(vla_hip *m, const vla_inputs_host *in) {
+static int upload_inputs(smol_model *m, const vla_inputs_host *in) {
     const int V = in->n_views, n_img = V * m->n_img_tok;
     const int np = n_prefix_of(m, V), nf = np + m->chunk;
     if (in->n_tokens < 1 || in->n_tokens > m->n_lang) {
@@ -835,7 +828,7 @@ static int upload_inputs(vla_hip *m, const vla_inputs_host *in) {
     return 0;
 }
 
-static hipGraphExec_t capture_graph(vla_hip *m, int n_views) {
+static hipGraphExec_t capture_graph(smol_model *m, int n_views) {
     hipGraph_t g;
     hipGraphExec_t ge = NULL;
     if (hipStreamBeginCapture(m->stream, hipStreamCaptureModeThreadLocal) != hipSuccess)
@@ -849,7 +842,7 @@ static hipGraphExec_t capture_graph(vla_hip *m, int n_views) {
     return ge;
 }
 
-int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
+int smol_model_predict(smol_model *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
     const double t0 = vla_now_ms();
     if (in->n_views < 1 || in->n_views > m->max_views || in->side != m->side) {
         fprintf(stderr, "vla-hip: %d views of %d px; this model takes 1..%d views of %d px\n",
@@ -905,7 +898,7 @@ int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_h
     return 0;
 }
 
-void vla_hip_free(vla_hip *m) {
+void smol_model_free(smol_model *m) {
     if (!m)
         return;
     for (int v = 0; v <= VLA_MAX_VIEWS; ++v)

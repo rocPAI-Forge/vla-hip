@@ -9,7 +9,7 @@ ggml or chase a multi-backend runtime here.
 
 ## Scope
 
-- **v0 target model:** SmolVLA only (SigLIP + small LM + flow-matching).
+- **Models:** SmolVLA and pi0.5 (`pi05` GGUF arch). Same `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
 - **Weights:** consume vla.cpp / `vrfai` GGUF; do not invent a parallel format.
 - **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the

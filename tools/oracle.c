@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
     vla_model_config(m, &cfg);
 
     vla_inputs_host in;
-    if (vla_load_inputs(dir, 512, &in))
+    if (vla_load_inputs(dir, 0, &in))
         return 1;
     if (in.n_noise != (int)(cfg.n_suffix * cfg.max_action_dim)) {
         fprintf(stderr, "oracle: noise.f32 has %d floats, expected %lld\n", in.n_noise,

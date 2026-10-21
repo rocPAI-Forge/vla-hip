@@ -37,9 +37,36 @@ void vk_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, in
 /* gu row = [gate(inter) | up(inter)]; y = bf16(silu(gate) * up). */
 void vk_silu_mul_bf16(const float *gu, uint16_t *y, int rows, int inter, hipStream_t s);
 
+/* gate/up are [rows][inter]; y = bf16(gelu_tanh(gate) * up). */
+void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, int inter,
+                   hipStream_t s);
+
+void vk_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter,
+                  hipStream_t s);
+
+/*
+ * adaRMS: mod[3*cols] = scale|shift|gate (per row, broadcast mod).
+ * y = rmsnorm(x) * (1+scale) + shift; optional gate_out[cols] per row.
+ */
+void vk_adarms(const float *x, const float *mod, float *y, float *gate_out, int rows, int cols,
+               float eps, hipStream_t s);
+
+/* x[r] += y[r] * gate[r] (gate is a per-row vector of length cols). */
+void vk_gated_add(float *x, const float *y, const float *gate, int rows, int cols, int ld,
+                  hipStream_t s);
+
+/* scores[hq][t][s] = scale * dot(Q_h[t], K_hk[s]); then row softmax over S. */
+void vk_gqa_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+                     float *out, int out_ld, float *scratch, int T, int S, int Hq, int Hkv,
+                     int head_dim, float scale, hipStream_t s);
+
 /* NeoX RoPE on [T][H][64] at src (stride src_ld) into dst (stride dst_ld). */
 void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld, const int32_t *pos,
                   int T, int H, float base, hipStream_t s);
+
+/* NeoX RoPE with explicit head dimension (e.g. 72 or 256). */
+void vk_rope_neox_d(const float *src, int src_ld, float *dst, int dst_ld, const int32_t *pos,
+                    int T, int H, int head_dim, float base, hipStream_t s);
 
 /*
  * Fused split of a [T][q | k | v] projection: NeoX RoPE on q -> q and on k -> k,
@@ -49,6 +76,10 @@ void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld, const in
 void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq, int nkv,
                   float base, float *q, int q_ld, float *k, float *v, int kv_ld, uint16_t *k16,
                   uint16_t *v16, hipStream_t s);
+
+void vk_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq, int nkv,
+                    int head_dim, float base, float *q, int q_ld, float *k, float *v, int kv_ld,
+                    hipStream_t s);
 
 /* Copy a [rows][cols] f32 block between strided buffers. */
 void vk_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows, int cols,

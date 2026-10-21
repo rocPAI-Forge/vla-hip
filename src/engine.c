@@ -1,0 +1,79 @@
+#include "vla_hip.h"
+#include "gguf.h"
+#include "pi05_internal.h"
+#include "smolvla_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct vla_hip {
+    char arch[32];
+    union {
+        smol_model *smol;
+        pi05_model *pi05;
+    } u;
+};
+
+vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts) {
+    gguf_file g;
+    if (gguf_open(&g, path)) {
+        fprintf(stderr, "vla-hip: cannot open %s\n", path);
+        return NULL;
+    }
+    const gguf_kv *ak = gguf_find_kv(&g, "general.architecture");
+    if (!ak || !ak->s) {
+        fprintf(stderr, "vla-hip: %s missing general.architecture\n", path);
+        gguf_close(&g);
+        return NULL;
+    }
+    vla_hip *m = calloc(1, sizeof(*m));
+    if (!m) {
+        gguf_close(&g);
+        return NULL;
+    }
+    strncpy(m->arch, ak->s, sizeof(m->arch) - 1);
+    gguf_close(&g);
+
+    if (!strcmp(m->arch, "smolvla"))
+        m->u.smol = smol_model_load(path, max_views, opts);
+    else if (!strcmp(m->arch, "pi05"))
+        m->u.pi05 = pi05_model_load(path, max_views, opts);
+    else {
+        fprintf(stderr, "vla-hip: unsupported architecture %s\n", m->arch);
+        free(m);
+        return NULL;
+    }
+    if (!strcmp(m->arch, "smolvla") && !m->u.smol) {
+        free(m);
+        return NULL;
+    }
+    if (!strcmp(m->arch, "pi05") && !m->u.pi05) {
+        free(m);
+        return NULL;
+    }
+    return m;
+}
+
+void vla_hip_free(vla_hip *m) {
+    if (!m)
+        return;
+    if (!strcmp(m->arch, "smolvla"))
+        smol_model_free(m->u.smol);
+    else if (!strcmp(m->arch, "pi05"))
+        pi05_model_free(m->u.pi05);
+    free(m);
+}
+
+void vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d) {
+    if (!strcmp(m->arch, "smolvla"))
+        smol_model_get_dims(m->u.smol, d);
+    else
+        pi05_model_get_dims(m->u.pi05, d);
+}
+
+int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
+    if (!strcmp(m->arch, "smolvla"))
+        return smol_model_predict(m->u.smol, in, actions, st);
+    return pi05_model_predict(m->u.pi05, in, actions, st);
+}

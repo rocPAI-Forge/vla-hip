@@ -1,5 +1,5 @@
 #include "io.h"
-#include "smolvla.h"
+#include "vla_hip.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
 
     const double tl = vla_now_ms();
     vla_inputs_host in;
-    if (vla_load_inputs(dir, 512, &in))
+    if (vla_load_inputs(dir, 0, &in))
         return 1;
     vla_hip *m = vla_hip_load(gguf, in.n_views, &opts);
     if (!m)

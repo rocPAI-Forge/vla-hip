@@ -227,9 +227,36 @@ __global__ void k_rope_neox(const float *src, int src_ld, float *dst, int dst_ld
 
 extern "C" void vk_rope_neox(const float *src, int src_ld, float *dst, int dst_ld,
                              const int32_t *pos, int T, int H, float base, hipStream_t s) {
-    const float theta_scale = powf(base, -2.0f / (float)HD);
-    const int64_t n = (int64_t)T * H * (HD / 2);
-    k_rope_neox<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, dst, dst_ld, pos, T, H, theta_scale);
+    vk_rope_neox_d(src, src_ld, dst, dst_ld, pos, T, H, HD, base, s);
+}
+
+__global__ void k_rope_neox_d(const float *src, int src_ld, float *dst, int dst_ld,
+                              const int32_t *pos, int T, int H, int hd, float theta_scale) {
+    const int half = hd / 2;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)T * H * half)
+        return;
+    const int ic = (int)(i % half);
+    const int h  = (int)((i / half) % H);
+    const int t  = (int)(i / ((int64_t)half * H));
+    float theta = (float)pos[t];
+    for (int k = 0; k < ic; ++k)
+        theta *= theta_scale;
+    const float c = cosf(theta), sn = sinf(theta);
+    const float *xs = src + (int64_t)t * src_ld + h * hd;
+    float *xd = dst + (int64_t)t * dst_ld + h * hd;
+    const float x0 = xs[ic], x1 = xs[ic + half];
+    xd[ic]        = x0 * c - x1 * sn;
+    xd[ic + half] = x0 * sn + x1 * c;
+}
+
+extern "C" void vk_rope_neox_d(const float *src, int src_ld, float *dst, int dst_ld,
+                               const int32_t *pos, int T, int H, int head_dim, float base,
+                               hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)head_dim);
+    const int64_t n = (int64_t)T * H * (head_dim / 2);
+    k_rope_neox_d<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, dst, dst_ld, pos, T, H, head_dim,
+                                               theta_scale);
 }
 
 __device__ __forceinline__ uint16_t f2h_bits(float f) {
@@ -283,10 +310,165 @@ __global__ void k_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, in
 extern "C" void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
                              int nkv, float base, float *q, int q_ld, float *k, float *v,
                              int kv_ld, uint16_t *k16, uint16_t *v16, hipStream_t s) {
-    const float theta_scale = powf(base, -2.0f / (float)HD);
-    const int64_t n = (int64_t)T * (nq + 2 * nkv) * (HD / 2);
-    k_qkv_store<<<nblk(n, 256), 256, 0, s>>>(qkv, qkv_ld, pos, T, nq, nkv, theta_scale, q, q_ld,
-                                             k, v, kv_ld, k16, v16);
+    vk_qkv_store_d(qkv, qkv_ld, pos, T, nq, nkv, HD, base, q, q_ld, k, v, kv_ld, s);
+    if (k16 || v16) {
+        const int kv = nkv * HD;
+        if (k16)
+            vk_f32_to_f16_2d(k, kv_ld, k16, kv_ld, T, kv, s);
+        if (v16)
+            vk_f32_to_f16_2d(v, kv_ld, v16, kv_ld, T, kv, s);
+    }
+}
+
+__global__ void k_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
+                              int nkv, int hd, float theta_scale, float *q, int q_ld, float *k,
+                              float *v, int kv_ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int half = hd / 2, slots = nq + 2 * nkv;
+    if (i >= (int64_t)T * slots * half)
+        return;
+    const int ic = (int)(i % half);
+    const int hs = (int)((i / half) % slots);
+    const int t  = (int)(i / ((int64_t)half * slots));
+    const float *xs = qkv + (int64_t)t * qkv_ld + hs * hd;
+    const float x0 = xs[ic], x1 = xs[ic + half];
+    if (hs >= nq + nkv) {
+        const int64_t o = (int64_t)t * kv_ld + (hs - nq - nkv) * hd + ic;
+        v[o] = x0;
+        v[o + half] = x1;
+        return;
+    }
+    float theta = (float)pos[t];
+    for (int kk = 0; kk < ic; ++kk)
+        theta *= theta_scale;
+    const float c = cosf(theta), sn = sinf(theta);
+    const float y0 = x0 * c - x1 * sn, y1 = x0 * sn + x1 * c;
+    if (hs < nq) {
+        float *xd = q + (int64_t)t * q_ld + hs * hd;
+        xd[ic] = y0;
+        xd[ic + half] = y1;
+        return;
+    }
+    const int64_t o = (int64_t)t * kv_ld + (hs - nq) * hd + ic;
+    k[o] = y0;
+    k[o + half] = y1;
+}
+
+extern "C" void vk_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
+                               int nkv, int head_dim, float base, float *q, int q_ld, float *k,
+                               float *v, int kv_ld, hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)head_dim);
+    const int64_t n = (int64_t)T * (nq + 2 * nkv) * (head_dim / 2);
+    k_qkv_store_d<<<nblk(n, 256), 256, 0, s>>>(qkv, qkv_ld, pos, T, nq, nkv, head_dim, theta_scale,
+                                               q, q_ld, k, v, kv_ld);
+}
+
+__global__ void k_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, int inter) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * inter)
+        return;
+    const int64_t r = i / inter, c = i % inter;
+    const float g = gate[(int64_t)r * inter + c], u = up[(int64_t)r * inter + c];
+    y[i] = f2bf(gelu_tanh(g) * u);
+}
+
+extern "C" void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, int inter,
+                              hipStream_t s) {
+    k_geglu_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gate, up, y, rows, inter);
+}
+
+__global__ void k_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * inter)
+        return;
+    const int64_t r = i / inter, c = i % inter;
+    y[i] = gelu_tanh(gate[(int64_t)r * inter + c]) * up[(int64_t)r * inter + c];
+}
+
+extern "C" void vk_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter,
+                             hipStream_t s) {
+    k_geglu_f32<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gate, up, y, rows, inter);
+}
+
+__global__ void k_adarms(const float *x, const float *mod, float *y, float *gate_out, int cols,
+                         float eps) {
+    const int r = blockIdx.x;
+    const float *xr = x + (int64_t)r * cols;
+    float *yr = y + (int64_t)r * cols;
+    const float *sc = mod, *sh = mod + cols, *gt = mod + 2 * cols;
+    float ss = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        ss += xr[c] * xr[c];
+    ss = block_sum(ss);
+    const float inv = 1.0f / sqrtf(ss / (float)cols + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float n = xr[c] * inv;
+        yr[c] = n * (1.0f + sc[c]) + sh[c];
+    }
+    if (gate_out) {
+        float *gr = gate_out + (int64_t)r * cols;
+        for (int c = threadIdx.x; c < cols; c += blockDim.x)
+            gr[c] = gt[c];
+    }
+}
+
+extern "C" void vk_adarms(const float *x, const float *mod, float *y, float *gate_out, int rows,
+                          int cols, float eps, hipStream_t s) {
+    k_adarms<<<rows, 256, 0, s>>>(x, mod, y, gate_out, cols, eps);
+}
+
+__global__ void k_gated_add(float *x, const float *y, const float *gate, int rows, int cols,
+                            int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    x[(int64_t)r * ld + c] += y[(int64_t)r * ld + c] * gate[(int64_t)r * cols + c];
+}
+
+extern "C" void vk_gated_add(float *x, const float *y, const float *gate, int rows, int cols,
+                             int ld, hipStream_t s) {
+    k_gated_add<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, y, gate, rows, cols, ld);
+}
+
+__global__ void k_gqa_scores(const float *q, int q_ld, const float *k, int k_ld, float *sc, int T,
+                             int S, int Hq, int g, int hd, float scale) {
+    const int h = blockIdx.z, t = blockIdx.y, s = blockIdx.x * blockDim.x + threadIdx.x;
+    if (h >= Hq || t >= T || s >= S)
+        return;
+    const int hk = h / g;
+    const float *qr = q + (int64_t)t * q_ld + h * hd;
+    const float *kr = k + (int64_t)s * k_ld + hk * hd;
+    float acc = 0.f;
+    for (int d = 0; d < hd; ++d)
+        acc += qr[d] * kr[d];
+    (void)scale;
+    sc[(int64_t)h * T * S + (int64_t)t * S + s] = acc;
+}
+
+__global__ void k_gqa_out(const float *v, int v_ld, const float *sc, float *out, int out_ld, int T,
+                          int S, int Hq, int g, int hd) {
+    const int h = blockIdx.z, t = blockIdx.y, d = blockIdx.x * blockDim.x + threadIdx.x;
+    if (h >= Hq || t >= T || d >= hd)
+        return;
+    const int hk = h / g;
+    const float *sr = sc + (int64_t)h * T * S + (int64_t)t * S;
+    float acc = 0.f;
+    for (int s = 0; s < S; ++s)
+        acc += sr[s] * v[(int64_t)s * v_ld + hk * hd + d];
+    out[(int64_t)t * out_ld + h * hd + d] = acc;
+}
+
+extern "C" void vk_gqa_attn_f32(const float *q, int q_ld, const float *k, int k_ld,
+                                const float *v, int v_ld, float *out, int out_ld, float *scratch,
+                                int T, int S, int Hq, int Hkv, int head_dim, float scale,
+                                hipStream_t s) {
+    const int g = Hq / Hkv;
+    dim3 grid((unsigned)((S + 255) / 256), (unsigned)T, (unsigned)Hq);
+    k_gqa_scores<<<grid, 256, 0, s>>>(q, q_ld, k, k_ld, scratch, T, S, Hq, g, head_dim, 1.f);
+    vk_softmax_rows(scratch, Hq * T, S, scale, s);
+    dim3 grid2((unsigned)((head_dim + 255) / 256), (unsigned)T, (unsigned)Hq);
+    k_gqa_out<<<grid2, 256, 0, s>>>(v, v_ld, scratch, out, out_ld, T, S, Hq, g, head_dim);
 }
 
 __global__ void k_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows,
