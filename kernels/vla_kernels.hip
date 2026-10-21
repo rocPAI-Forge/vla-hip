@@ -83,8 +83,8 @@ extern "C" void vk_f32_to_bf16(const float *x, uint16_t *y, int64_t n, hipStream
     k_f32_to_bf16<<<nblk(n, 256), 256, 0, s>>>(x, y, n);
 }
 
-__global__ void k_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb, int cols,
-                          float eps) {
+__global__ void k_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb, int yb_ld,
+                          int cols, float eps) {
     const float *xr = x + (int64_t)blockIdx.x * cols;
     float ss = 0.f;
     for (int c = threadIdx.x; c < cols; c += blockDim.x)
@@ -96,13 +96,18 @@ __global__ void k_rmsnorm(const float *x, const float *w, float *yf, uint16_t *y
         if (yf)
             yf[(int64_t)blockIdx.x * cols + c] = y;
         if (yb)
-            yb[(int64_t)blockIdx.x * cols + c] = f2bf(y);
+            yb[(int64_t)blockIdx.x * yb_ld + c] = f2bf(y);
     }
 }
 
 extern "C" void vk_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb, int rows,
                            int cols, float eps, hipStream_t s) {
-    k_rmsnorm<<<rows, 256, 0, s>>>(x, w, yf, yb, cols, eps);
+    k_rmsnorm<<<rows, 256, 0, s>>>(x, w, yf, yb, cols, cols, eps);
+}
+
+extern "C" void vk_rmsnorm_ld(const float *x, const float *w, float *yf, uint16_t *yb, int yb_ld,
+                              int rows, int cols, float eps, hipStream_t s) {
+    k_rmsnorm<<<rows, 256, 0, s>>>(x, w, yf, yb, yb_ld, cols, eps);
 }
 
 __global__ void k_layernorm(const float *x, const float *w, const float *b, float *yf,
@@ -377,18 +382,18 @@ extern "C" void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, i
     k_geglu_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gate, up, y, rows, inter);
 }
 
-__global__ void k_geglu_cat_bf16(const float *gu, uint16_t *y, int rows, int inter) {
+__global__ void k_geglu_cat_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (int64_t)rows * inter)
         return;
     const int64_t r = i / inter, c = i % inter;
     const float *row = gu + r * 2 * inter;
-    y[i] = f2bf(gelu_tanh(row[c]) * row[inter + c]);
+    y[r * y_ld + c] = f2bf(gelu_tanh(row[c]) * row[inter + c]);
 }
 
-extern "C" void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int rows, int inter,
+extern "C" void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter,
                                   hipStream_t s) {
-    k_geglu_cat_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gu, y, rows, inter);
+    k_geglu_cat_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gu, y, y_ld, rows, inter);
 }
 
 __global__ void k_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter) {

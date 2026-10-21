@@ -35,6 +35,9 @@
     } while (0)
 
 #define DM_SLACK ((size_t)512 << 10)
+/* prefix GEMM operands (weights and activations) get rows K + LD_PAD apart:
+ * power-of-two strides alias DRAM channels and halve the tiled GEMM rate */
+#define LD_PAD 64
 
 typedef struct {
     /* bf16, converted from GGUF F32; wqkv = [q|k|v] rows, wgu = [gate|up] rows */
@@ -58,6 +61,7 @@ struct pi05_model {
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 SGEMM attention instead of fp16 flash */
 
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
+    int ldh, ldi; /* padded prefix row strides for K = hidden and K = inter */
     int ex_h, ex_inter, chunk, steps, max_state, max_action, real_state, real_action;
     int n_lang;
     float norm_eps, rms_eps, rope_base;
@@ -145,36 +149,48 @@ static float *up_gemma_norm(pi05_model *m, const char *name, int64_t n) {
 
 /*
  * GGUF stores Gemma GEMM weights as F32; vla.cpp converts to BF16 at load.
- * The n tensors (same input width) are stacked as rows of one [sum N][K] matrix.
+ * The n tensors (same input width K) are stacked as rows of one [sum N][K]
+ * matrix whose rows are K + pad elements apart (pad elements are zero).
  */
-static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n_t) {
-    int64_t n = 0;
-    for (int i = 0; i < n_t; ++i)
-        n += gguf_nelem(need_t(m, names[i]));
-    uint16_t *hb = malloc((size_t)n * 2);
-    int64_t off = 0;
+static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n_t, int pad) {
+    const int64_t K = need_t(m, names[0])->ne[0], ld = K + pad;
+    int64_t rows = 0;
+    for (int i = 0; i < n_t; ++i) {
+        const gguf_tensor *t = need_t(m, names[i]);
+        if (t->ne[0] != K) {
+            fprintf(stderr, "vla-hip(pi05): %s width mismatch\n", names[i]);
+            exit(2);
+        }
+        rows += gguf_nelem(t) / K;
+    }
+    uint16_t *hb = calloc((size_t)(rows * ld), 2);
+    int64_t r0 = 0;
     for (int i = 0; i < n_t; ++i) {
         const gguf_tensor *t = need_t(m, names[i]);
         const int64_t ni = gguf_nelem(t);
         float *h = malloc((size_t)ni * 4);
         if (gguf_read_f32(t, h))
             exit(2);
-        for (int64_t j = 0; j < ni; ++j) {
-            uint32_t u;
-            memcpy(&u, &h[j], 4);
-            hb[off + j] = (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
+        for (int64_t r = 0; r < ni / K; ++r) {
+            const float *src = h + r * K;
+            uint16_t *dst = hb + (r0 + r) * ld;
+            for (int64_t c = 0; c < K; ++c) {
+                uint32_t u;
+                memcpy(&u, &src[c], 4);
+                dst[c] = (uint16_t)((u + (0x7fffu + ((u >> 16) & 1u))) >> 16);
+            }
         }
         free(h);
-        off += ni;
+        r0 += ni / K;
     }
-    uint16_t *d = dmalloc((size_t)n * 2);
-    CHECK_HIP(hipMemcpy(d, hb, (size_t)n * 2, hipMemcpyHostToDevice));
+    uint16_t *d = dmalloc((size_t)(rows * ld) * 2);
+    CHECK_HIP(hipMemcpy(d, hb, (size_t)(rows * ld) * 2, hipMemcpyHostToDevice));
     free(hb);
     return d;
 }
 
-static uint16_t *up_gemm_bf16(pi05_model *m, const char *name) {
-    return up_gemm_bf16_cat(m, &name, 1);
+static uint16_t *up_gemm_bf16(pi05_model *m, const char *name, int pad) {
+    return up_gemm_bf16_cat(m, &name, 1, pad);
 }
 
 /* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
@@ -207,6 +223,18 @@ static void gemm_bf16(pi05_model *m, const uint16_t *W, const uint16_t *X, int l
     const float alpha = 1.0f;
     CHECK_BLAS(hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W,
                              HIP_R_16BF, in, X, HIP_R_16BF, ldx, &beta, Y, HIP_R_32F, ldy,
+                             HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+}
+
+/* Prefix GEMM: W rows ldw apart (padded at load). */
+static void gemm_pl(pi05_model *m, const uint16_t *W, int ldw, const uint16_t *X, int ldx,
+                    float *Y, int ldy, int out, int in, int T, float beta) {
+    if (!m->use_blas &&
+        !vk_gemm_bf16_ldw(W, ldw, X, ldx, Y, ldy, out, in, T, beta, NULL, VK_EPI_F32, m->stream))
+        return;
+    const float alpha = 1.0f;
+    CHECK_BLAS(hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, T, in, &alpha, W,
+                             HIP_R_16BF, ldw, X, HIP_R_16BF, ldx, &beta, Y, HIP_R_32F, ldy,
                              HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
 }
 
@@ -253,17 +281,17 @@ static float silu_f(float x) {
 }
 
 /*
- * LM / expert attention: q [T][Hq*D] f32, k / v [S][kv] f32, out [T][Hq*D] bf16.
- * With one shared KV head the q rows are [T*Hq][D] contiguous, so every head
- * is one single-head attention over T*Hq rows.
+ * LM / expert attention: q [T][Hq*D] f32, k / v [S][kv] f32, out [T][Hq*D] bf16
+ * with rows out_ld apart. With one shared KV head the q rows are [T*Hq][D]
+ * contiguous, so every head is one single-head attention over T*Hq rows.
  */
 static void attn_lm(pi05_model *m, const float *q, int T, const float *k, const float *v, int S,
-                    uint16_t *out) {
+                    uint16_t *out, int out_ld) {
     const int D = m->head_dim, Hq = m->n_q, kv = kv_dim(m), qf = qf_dim(m);
     const float scale = 1.0f / sqrtf((float)D);
     if (m->n_kv == 1 && !m->attn_f32 &&
-        !vk_flash_attn_wide(q, D, k, kv, v, kv, out, D, T * Hq, S, 1, 1, D, scale, 1, 0, 0, 0,
-                            m->d_scores, m->scores_floats, m->stream))
+        !vk_flash_attn_wide(q, D, k, kv, v, kv, out, out_ld, T * Hq, S, 1, 1, D, scale, 1, 0, 0,
+                            0, Hq, m->d_scores, m->scores_floats, m->stream))
         return;
     if (m->n_kv == 1) {
         const float one = 1.f, zero = 0.f;
@@ -277,7 +305,12 @@ static void attn_lm(pi05_model *m, const float *q, int T, const float *k, const 
         vk_gqa_attn_f32(q, qf, k, kv, v, kv, m->d_cols, qf, m->d_scores, T, S, Hq, m->n_kv, D,
                         scale, m->stream);
     }
-    vk_f32_to_bf16(m->d_cols, out, (int64_t)T * qf, m->stream);
+    if (out_ld == qf) {
+        vk_f32_to_bf16(m->d_cols, out, (int64_t)T * qf, m->stream);
+        return;
+    }
+    for (int t = 0; t < T; ++t) /* reference path only */
+        vk_f32_to_bf16(m->d_cols + (size_t)t * qf, out + (size_t)t * out_ld, qf, m->stream);
 }
 
 /* Vision self-attention over n_views blocks of P rows of qkv [P][3H]; out [rows][H] bf16. */
@@ -287,7 +320,7 @@ static void attn_vit(pi05_model *m, float *qkv, int qkv_w, int H, int P, int hea
     if (!m->attn_f32 &&
         !vk_flash_attn_wide(qkv, qkv_w, qkv + H, qkv_w, qkv + 2 * H, qkv_w, out, H, P, P, heads,
                             heads, hd, scale, n_views, (int64_t)P * qkv_w, (int64_t)P * qkv_w,
-                            (int64_t)P * H, NULL, 0, m->stream))
+                            (int64_t)P * H, 1, NULL, 0, m->stream))
         return;
     const float one = 1.f, zero = 0.f;
     for (int v = 0; v < n_views; ++v) {
@@ -335,6 +368,8 @@ static void load_config(pi05_model *m) {
     m->n_img_tok   = (int)gguf_u(g, "pi05.n_img_tokens", 256);
     m->vit_eps     = (float)gguf_f(g, "pi05.vit_ln_eps", 1e-6);
     m->vit_hd      = m->vit_h / m->vit_heads;
+    m->ldh         = m->hidden + LD_PAD;
+    m->ldi         = m->inter + LD_PAD;
     m->grid        = m->side / m->patch;
     m->n_patch     = m->grid * m->grid;
     const gguf_kv *nm = gguf_find_kv(g, "pi05.norm_mode");
@@ -495,17 +530,18 @@ static void load_weights(pi05_model *m) {
         for (int e = 0; e < 2; ++e) {
             const char *pfx = e ? "aex" : "vlm";
             gemma_layer *L = e ? &m->ex[i] : &m->pl[i];
+            const int pad = e ? 0 : LD_PAD; /* expert weights are packed instead */
             snprintf(n0, sizeof n0, "%s.blk.%d.attn_q.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.attn_k.weight", pfx, i);
             snprintf(n2, sizeof n2, "%s.blk.%d.attn_v.weight", pfx, i);
-            L->wqkv = up_gemm_bf16_cat(m, cat, 3);
+            L->wqkv = up_gemm_bf16_cat(m, cat, 3, pad);
             snprintf(a, sizeof a, "%s.blk.%d.attn_o.weight", pfx, i);
-            L->wo = up_gemm_bf16(m, a);
+            L->wo = up_gemm_bf16(m, a, pad);
             snprintf(n0, sizeof n0, "%s.blk.%d.ffn_gate.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.ffn_up.weight", pfx, i);
-            L->wgu = up_gemm_bf16_cat(m, cat, 2);
+            L->wgu = up_gemm_bf16_cat(m, cat, 2, pad);
             snprintf(a, sizeof a, "%s.blk.%d.ffn_down.weight", pfx, i);
-            L->wdown = up_gemm_bf16(m, a);
+            L->wdown = up_gemm_bf16(m, a, pad);
         }
         gemma_layer *P = &m->pl[i];
         snprintf(a, sizeof a, "vlm.blk.%d.attn_norm.weight", i);
@@ -571,7 +607,7 @@ static void alloc_activations(pi05_model *m) {
     m->d_norm    = dmalloc((size_t)mlp_r * mlp_w * 4);
     m->d_q       = dmalloc((size_t)np * qf * 4);
     m->d_attn    = dmalloc((size_t)np * m->hidden * 2);
-    m->d_xb      = dmalloc((size_t)mlp_r * mlp_w * 2); /* also stages GeGLU act for down */
+    m->d_xb      = dmalloc((size_t)mlp_r * (mlp_w + LD_PAD) * 2); /* also GeGLU act for down */
     m->d_pk      = calloc((size_t)m->n_layers, sizeof(float *));
     m->d_pv      = calloc((size_t)m->n_layers, sizeof(float *));
     for (int i = 0; i < m->n_layers; ++i) {
@@ -623,13 +659,13 @@ void pi05_model_get_dims(const pi05_model *m, vla_hip_dims *d) {
     d->num_steps       = m->steps;
 }
 
+/* Gemma MLP on the bf16 post-norm rows already in d_xb (row stride ldh). */
 static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
-    hipStream_t s = m->stream;
     const int gu = 2 * m->inter;
-    vk_f32_to_bf16(m->d_norm, m->d_xb, (int64_t)rows * m->hidden, s);
-    gemm_bf16(m, L->wgu, m->d_xb, m->hidden, m->d_mlp, gu, gu, m->hidden, rows, 0.f);
-    vk_geglu_cat_bf16(m->d_mlp, m->d_xb, rows, m->inter, s);
-    gemm_bf16(m, L->wdown, m->d_xb, m->inter, m->d_hpre, m->hidden, m->hidden, m->inter, rows, 1.f);
+    gemm_pl(m, L->wgu, m->ldh, m->d_xb, m->ldh, m->d_mlp, gu, gu, m->hidden, rows, 0.f);
+    vk_geglu_cat_bf16(m->d_mlp, m->d_xb, m->ldi, rows, m->inter, m->stream);
+    gemm_pl(m, L->wdown, m->ldi, m->d_xb, m->ldi, m->d_hpre, m->hidden, m->hidden, m->inter, rows,
+            1.f);
 }
 
 static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
@@ -637,7 +673,7 @@ static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
     const int gu = 2 * m->ex_inter;
     vk_f32_to_bf16(m->d_hn, m->d_exb, (int64_t)rows * m->ex_h, s);
     gemm_pk(m, L->wgu, m->d_exb, m->ex_h, m->d_mlp, gu, gu, m->ex_h, rows, 0.f);
-    vk_geglu_cat_bf16(m->d_mlp, m->d_exb, rows, m->ex_inter, s);
+    vk_geglu_cat_bf16(m->d_mlp, m->d_exb, m->ex_inter, rows, m->ex_inter, s);
     gemm_pk(m, L->wdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
             0.f);
 }
@@ -695,16 +731,17 @@ static void run_prefix(pi05_model *m, int n_views, int n_lang) {
 
     for (int l = 0; l < m->n_layers; ++l) {
         gemma_layer *P = &m->pl[l];
-        vk_rmsnorm(m->d_hpre, P->ln_in, m->d_norm, m->d_xb, np, m->hidden, m->rms_eps, s);
-        gemm_bf16(m, P->wqkv, m->d_xb, m->hidden, m->d_mlp, qkv_w, qkv_w, m->hidden, np, 0.f);
+        vk_rmsnorm_ld(m->d_hpre, P->ln_in, NULL, m->d_xb, m->ldh, np, m->hidden, m->rms_eps, s);
+        gemm_pl(m, P->wqkv, m->ldh, m->d_xb, m->ldh, m->d_mlp, qkv_w, qkv_w, m->hidden, np, 0.f);
         vk_rope_neox_d(m->d_mlp, qkv_w, m->d_q, qf, m->d_pos_pre, np, m->n_q, m->head_dim,
                        m->rope_base, s);
         vk_rope_neox_d(m->d_mlp + qf, qkv_w, m->d_pk[l], kv, m->d_pos_pre, np, m->n_kv,
                        m->head_dim, m->rope_base, s);
         vk_copy2d(m->d_mlp + qf + kv, qkv_w, m->d_pv[l], kv, np, kv, s);
-        attn_lm(m, m->d_q, np, m->d_pk[l], m->d_pv[l], np, m->d_xb);
-        gemm_bf16(m, P->wo, m->d_xb, m->hidden, m->d_hpre, m->hidden, m->hidden, m->hidden, np, 1.f);
-        vk_rmsnorm(m->d_hpre, P->ln_post, m->d_norm, NULL, np, m->hidden, m->rms_eps, s);
+        attn_lm(m, m->d_q, np, m->d_pk[l], m->d_pv[l], np, m->d_xb, m->ldh);
+        gemm_pl(m, P->wo, m->ldh, m->d_xb, m->ldh, m->d_hpre, m->hidden, m->hidden, m->hidden, np,
+                1.f);
+        vk_rmsnorm_ld(m->d_hpre, P->ln_post, NULL, m->d_xb, m->ldh, np, m->hidden, m->rms_eps, s);
         pl_mlp(m, P, np);
     }
 }
@@ -734,7 +771,7 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             vk_rope_neox_d(m->d_mlp + qf, qkv_w, m->d_pk[l] + (size_t)np * kv, kv, m->d_pos_suf,
                            m->chunk, m->n_kv, m->head_dim, m->rope_base, s);
             vk_copy2d(m->d_mlp + qf + kv, qkv_w, m->d_pv[l] + (size_t)np * kv, kv, m->chunk, kv, s);
-            attn_lm(m, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb);
+            attn_lm(m, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
             gemm_pk(m, E->wo, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
             vk_gated_add(m->d_h, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->ex_h, s);
             vk_adarms(m->d_h, mod_f, m->d_hn, m->d_gate, m->chunk, m->ex_h, m->rms_eps, s);

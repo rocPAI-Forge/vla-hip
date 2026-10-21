@@ -310,16 +310,23 @@ static void bench_read_bw() {
 
 /* Throughput of vk_gemm_bf16 at the vision / prefix shapes. */
 static void bench_big(int T, int N, int K) {
-    std::vector<uint16_t> wb((size_t)N * K, 0x3c00), xb((size_t)T * K, 0x3c00);
+    /* BENCH_PADX / BENCH_PADW: extra elements per X / W row */
+    const char *px = getenv("BENCH_PADX"), *pw = getenv("BENCH_PADW");
+    const int ldx = K + (px ? atoi(px) : 0), ldw = K + (pw ? atoi(pw) : 0);
+    std::vector<uint16_t> wb((size_t)N * ldw, 0x3c00), xb((size_t)T * ldx, 0x3c00);
     std::vector<float> y((size_t)T * N, 0.f);
     uint16_t *dw = dev(wb), *dx = dev(xb);
     float *dy = dev(y);
     hipEvent_t a, b;
     CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
-    for (int i = 0; i < 3; ++i) vk_gemm_bf16(dw, dx, K, dy, N, N, K, T, 0.f, 0);
+    auto run = [&] {
+        if (vk_gemm_bf16_ldw(dw, ldw, dx, ldx, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0))
+            fprintf(stderr, "bench: unsupported\n");
+    };
+    for (int i = 0; i < 3; ++i) run();
     const int iters = 20;
     CK(hipEventRecord(a, 0));
-    for (int i = 0; i < iters; ++i) vk_gemm_bf16(dw, dx, K, dy, N, N, K, T, 0.f, 0);
+    for (int i = 0; i < iters; ++i) run();
     CK(hipEventRecord(b, 0));
     CK(hipEventSynchronize(b));
     float ms;
@@ -333,6 +340,10 @@ static void bench_big(int T, int N, int K) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--bench-bw")) {
         bench_read_bw();
+        return 0;
+    }
+    if (argc > 4 && !strcmp(argv[1], "--bench-shape")) {
+        bench_big(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "--bench-pi05")) {

@@ -131,7 +131,7 @@ template <int BM, int BN, int WM, int WN, int BK = 32>
 __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
                   void *__restrict__ Yv, int ldy, int N, int K, int T, float beta,
-                  const float *__restrict__ bias, int epi, int rot) {
+                  const float *__restrict__ bias, int epi, int rot, int ldw) {
     constexpr int NT = (BM / WM) * (BN / WN) * 32;
     constexpr int LDK = BK + 8;
     constexpr int WCOLS = BN / WN;
@@ -153,7 +153,7 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
         ag[v] = reinterpret_cast<const uint4 *>(X + (size_t)min(r0 + lr + RPP * v, T - 1) * ldx + lk);
 #pragma unroll
     for (int v = 0; v < BV; ++v)
-        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + RPP * v, N - 1) * K + lk);
+        bg[v] = reinterpret_cast<const uint4 *>(W + (size_t)min(n0 + lr + RPP * v, N - 1) * ldw + lk);
 
     wm::fragment<wm::accumulator, 16, 16, 16, float> acc[FM][FN];
 #pragma unroll
@@ -668,7 +668,7 @@ __global__ void __launch_bounds__(WAVES * 32)
 k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
                const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
                int T, int S, int hdiv, float scale, int64_t zq, int64_t zk, int64_t zo,
-               int nsplit, float *__restrict__ ws) {
+               int nsplit, float *__restrict__ ws, int og) {
     constexpr int LD = D + 8;
     __shared__ __align__(16) wf16 sk[BK * LD];
     __shared__ __align__(16) wf16 sv[BK * LD];
@@ -809,17 +809,19 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
             continue;
         }
         const float inv = row_sum[i] > 0.0f ? 1.0f / row_sum[i] : 0.0f;
+        uint16_t *o = out + (size_t)(qrow / og) * out_ld + (qrow % og) * DR;
 #pragma unroll
         for (int j = 0; j < D / 16; ++j)
             if (j * 16 + col < DR)
-                out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
+                o[j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
     }
 }
 
 /* Merges the nsplit partial softmax blocks of k_flash_attn_d; one block per row. */
 __global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restrict__ out,
-                                int out_ld, int T, int DR, int nsplit) {
+                                int out_ld, int og, int T, int DR, int nsplit) {
     const int row = blockIdx.x;
+    out += (size_t)(row / og) * out_ld + (row % og) * DR;
     const float *ml = ws + (size_t)nsplit * T * DR;
     float M = -INFINITY;
     for (int s = 0; s < nsplit; ++s)
@@ -837,7 +839,7 @@ __global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restri
             const float w = expf(ml[((size_t)s * T + row) * 2] - ref);
             o += ws[((size_t)s * T + row) * DR + d] * w;
         }
-        out[(size_t)row * out_ld + d] = f2bf_w(o * inv);
+        out[d] = f2bf_w(o * inv);
     }
 }
 
@@ -1168,21 +1170,21 @@ extern "C" int vk_attn_kv16(const float *q, int q_ld, const uint16_t *k16, const
 #endif
 }
 
-extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Yv, int ldy,
-                               int N, int K, int T, float beta, const float *bias, int epi,
-                               hipStream_t s) {
+extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, int ldx, void *Yv,
+                                int ldy, int N, int K, int T, float beta, const float *bias,
+                                int epi, hipStream_t s) {
 #if VLA_HAVE_WMMA
-    if (N % 16 || K % 16 || T <= 0)
+    if (N % 16 || K % 16 || T <= 0 || ldw < K)
         return -1;
-    const int tiled_ok = K % 32 == 0 && ldx % 8 == 0 && ((uintptr_t)X & 15) == 0 &&
-                         ((uintptr_t)W & 15) == 0;
+    const int tiled_ok = K % 32 == 0 && ldx % 8 == 0 && ldw % 8 == 0 &&
+                         ((uintptr_t)X & 15) == 0 && ((uintptr_t)W & 15) == 0;
     static int force_skinny = -1;
     if (force_skinny < 0) {
         const char *e = getenv("VLA_HIP_GEMM_SKINNY");
         force_skinny = e && *e && e[0] != '0';
     }
     const int tiled = T > 64 && tiled_ok && !force_skinny;
-    if ((bias || epi != VK_EPI_F32) && !tiled)
+    if ((bias || epi != VK_EPI_F32 || ldw != K) && !tiled)
         return -1;
     float *Y = static_cast<float *>(Yv);
     if (T <= 64 && force_skinny)
@@ -1212,8 +1214,11 @@ extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, vo
         /* gfx1151 measurements (tests/test_kernels --bench-big): 128x128 wins for
          * the vision qkv / o / fc1 shapes, 64x64 for the long-K fc2 */
         int cfg = tcfg;
-        if (cfg == 0 && T >= 512) {
-            /* pi05 prefix: 128x64 / BK 64 for the K=16384 down, 64x64 for N>=8192 */
+        if (cfg == 0 && ldw != K) {
+            /* padded rows (pi05 prefix) avoid channel aliasing; 128x128 wins at every shape */
+            cfg = 3;
+        } else if (cfg == 0 && T >= 512) {
+            /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192 */
             if (K >= 8192 && K % 64 == 0)
                 cfg = 6;
             else
@@ -1222,14 +1227,14 @@ extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, vo
 #define TILED(BM, BN, WM, WN, BK)                                                         \
     k_gemm_bf16_tiled<BM, BN, WM, WN, BK>                                                 \
         <<<dim3((T + BM - 1) / BM, (N + BN - 1) / BN), (BM / WM) * (BN / WN) * 32, 0, s>>>( \
-            W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi, rot)
+            W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi, rot, ldw)
         static int krot = -2;
         if (krot == -2) {
             const char *e = getenv("VLA_HIP_KROT");
             krot = e ? atoi(e) : -1;
         }
         /* power-of-two row strides put concurrent blocks on the same channels */
-        const int rot = krot >= 0 ? krot : K >= 2048 && (K & (K - 1)) == 0;
+        const int rot = krot >= 0 ? krot : ldw == K && K >= 2048 && (K & (K - 1)) == 0;
         const int bk64 = K % 64 == 0;
         if (cfg == 1 || cfg == 0)
             TILED(64, 128, 32, 32, 32);
@@ -1270,10 +1275,16 @@ extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, vo
         launch_gemm<8, 1, 4>(W, X, ldx, Y, ldy, N, K, T, beta, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
-    (void)W; (void)X; (void)ldx; (void)Yv; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
-    (void)bias; (void)epi; (void)s;
+    (void)W; (void)ldw; (void)X; (void)ldx; (void)Yv; (void)ldy; (void)N; (void)K; (void)T;
+    (void)beta; (void)bias; (void)epi; (void)s;
     return -1;
 #endif
+}
+
+extern "C" int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Yv, int ldy,
+                               int N, int K, int T, float beta, const float *bias, int epi,
+                               hipStream_t s) {
+    return vk_gemm_bf16_ldw(W, K, X, ldx, Yv, ldy, N, K, T, beta, bias, epi, s);
 }
 
 extern "C" int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
@@ -1358,9 +1369,11 @@ extern "C" int vk_flash_attn(const float *q, int q_ld, const float *k, int k_ld,
 extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld,
                                   const float *v, int v_ld, uint16_t *out, int out_ld, int T,
                                   int S, int Hq, int Hkv, int head_dim, float scale, int batch,
-                                  int64_t zq, int64_t zk, int64_t zo, float *ws, size_t ws_floats,
-                                  hipStream_t s) {
+                                  int64_t zq, int64_t zk, int64_t zo, int og, float *ws,
+                                  size_t ws_floats, hipStream_t s) {
 #if VLA_HAVE_WMMA
+    if (og < 1 || (og > 1 && Hq != 1))
+        return -1;
     if (Hkv < 1 || Hq % Hkv || q_ld % 4 || k_ld % 4 || v_ld % 4 || ((uintptr_t)q & 15) ||
         ((uintptr_t)k & 15) || ((uintptr_t)v & 15))
         return -1;
@@ -1387,23 +1400,24 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
         dim3 grid(blocks * ns, Hq, batch);
         k_flash_attn_d<256, 256, 16, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out,
                                                             out_ld, T, S, hdiv, scale, zq, zk, zo,
-                                                            ns, ws);
+                                                            ns, ws, og);
     } else if (head_dim == 72) {
         const int blocks = (T + 63) / 64;
         ns = pick_split(blocks, 32);
         dim3 grid(blocks * ns, Hq, batch);
         k_flash_attn_d<80, 72, 32, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld,
-                                                           T, S, hdiv, scale, zq, zk, zo, ns, ws);
+                                                           T, S, hdiv, scale, zq, zk, zo, ns, ws,
+                                                           og);
     } else {
         return -1;
     }
     if (ns > 1)
-        k_flash_combine<<<T, 128, 0, s>>>(ws, out, out_ld, T, head_dim, ns);
+        k_flash_combine<<<T, 128, 0, s>>>(ws, out, out_ld, og, T, head_dim, ns);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
     (void)T; (void)S; (void)Hq; (void)Hkv; (void)head_dim; (void)scale; (void)batch; (void)zq;
-    (void)zk; (void)zo; (void)ws; (void)ws_floats; (void)s;
+    (void)zk; (void)zo; (void)og; (void)ws; (void)ws_floats; (void)s;
     return -1;
 #endif
 }

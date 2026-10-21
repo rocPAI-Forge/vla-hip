@@ -17,6 +17,8 @@ extern "C" {
 void vk_f32_to_bf16(const float *x, uint16_t *y, int64_t n, hipStream_t s);
 
 /* y = rmsnorm(x) * w, written to yf (f32) and/or yb (bf16); either may be NULL. */
+void vk_rmsnorm_ld(const float *x, const float *w, float *yf, uint16_t *yb, int yb_ld, int rows,
+                   int cols, float eps, hipStream_t s);
 void vk_rmsnorm(const float *x, const float *w, float *yf, uint16_t *yb,
                 int rows, int cols, float eps, hipStream_t s);
 
@@ -44,8 +46,9 @@ void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, in
 void vk_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter,
                   hipStream_t s);
 
-/* gu row = [gate(inter) | up(inter)]; y = bf16(gelu_tanh(gate) * up). */
-void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int rows, int inter, hipStream_t s);
+/* gu row = [gate(inter) | up(inter)]; y (rows y_ld apart) = bf16(gelu_tanh(gate) * up). */
+void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter,
+                       hipStream_t s);
 
 /*
  * adaRMS: mod[3*cols] = scale|shift|gate (per row, broadcast mod).
@@ -139,6 +142,10 @@ enum { VK_EPI_F32 = 0, VK_EPI_GELU_BF16 = 1, VK_EPI_GELU_BF16_LUT = 2, VK_EPI_F1
 int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
                     int T, float beta, const float *bias, int epi, hipStream_t s);
 
+/* vk_gemm_bf16_ex with W rows ldw apart (ldw > K only on the tiled T > 64 path). */
+int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, int ldx, void *Y, int ldy,
+                     int N, int K, int T, float beta, const float *bias, int epi, hipStream_t s);
+
 /* 1 when this build has the RDNA WMMA kernels (wave32 targets). */
 int vk_have_wmma(void);
 
@@ -190,12 +197,14 @@ int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, int k_ld, co
  * Unmasked flash attention for head dims 256 and 72 (fp16 WMMA, f32 softmax)
  * with bf16 output; head h uses k / v head h / (Hq / Hkv). Strides as
  * vk_flash_attn. With one head and batch 1, short T splits S across blocks
- * using ws (ws_floats >= splits * T * (head_dim + 2)). Returns -1 if unsupported.
+ * using ws (ws_floats >= splits * T * (head_dim + 2)). og > 1 (one head only)
+ * stores query row r at out + (r / og) * out_ld + (r % og) * head_dim, i.e.
+ * og flattened heads per output row. Returns -1 if unsupported.
  */
 int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld, const float *v,
                        int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
                        int head_dim, float scale, int batch, int64_t zq, int64_t zk, int64_t zo,
-                       float *ws, size_t ws_floats, hipStream_t s);
+                       int og, float *ws, size_t ws_floats, hipStream_t s);
 
 #ifdef __cplusplus
 }
