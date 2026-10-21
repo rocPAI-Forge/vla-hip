@@ -88,7 +88,8 @@ struct pi05_model {
     size_t scores_floats; /* d_scores also holds split-attention partials */
     uint16_t *d_vb, *d_attn;
     float *d_hpre, *d_q, *d_norm;
-    uint16_t *d_xb;
+    uint16_t *d_xb;  /* prefix bf16 GEMM input [np][ldh] */
+    uint16_t *d_act; /* prefix GeGLU output, ffn_down input [np][ldi] */
     float **d_pk, **d_pv;
     float *d_lang;
     int32_t *d_pos_pre, *d_pos_suf;
@@ -151,8 +152,11 @@ static float *up_gemma_norm(pi05_model *m, const char *name, int64_t n) {
  * GGUF stores Gemma GEMM weights as F32; vla.cpp converts to BF16 at load.
  * The n tensors (same input width K) are stacked as rows of one [sum N][K]
  * matrix whose rows are K + pad elements apart (pad elements are zero).
+ * il16 (two tensors of equal rows) interleaves them in 16-row groups instead:
+ * [a0..a15, b0..b15, a16..a31, b16..b31, ...] for VK_EPI_GEGLU_IL16.
  */
-static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n_t, int pad) {
+static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n_t, int pad,
+                                  int il16) {
     const int64_t K = need_t(m, names[0])->ne[0], ld = K + pad;
     int64_t rows = 0;
     for (int i = 0; i < n_t; ++i) {
@@ -173,7 +177,8 @@ static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n
             exit(2);
         for (int64_t r = 0; r < ni / K; ++r) {
             const float *src = h + r * K;
-            uint16_t *dst = hb + (r0 + r) * ld;
+            const int64_t dr = il16 ? (r / 16) * 32 + i * 16 + r % 16 : r0 + r;
+            uint16_t *dst = hb + dr * ld;
             for (int64_t c = 0; c < K; ++c) {
                 uint32_t u;
                 memcpy(&u, &src[c], 4);
@@ -190,7 +195,7 @@ static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n
 }
 
 static uint16_t *up_gemm_bf16(pi05_model *m, const char *name, int pad) {
-    return up_gemm_bf16_cat(m, &name, 1, pad);
+    return up_gemm_bf16_cat(m, &name, 1, pad, 0);
 }
 
 /* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
@@ -534,12 +539,13 @@ static void load_weights(pi05_model *m) {
             snprintf(n0, sizeof n0, "%s.blk.%d.attn_q.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.attn_k.weight", pfx, i);
             snprintf(n2, sizeof n2, "%s.blk.%d.attn_v.weight", pfx, i);
-            L->wqkv = up_gemm_bf16_cat(m, cat, 3, pad);
+            L->wqkv = up_gemm_bf16_cat(m, cat, 3, pad, 0);
             snprintf(a, sizeof a, "%s.blk.%d.attn_o.weight", pfx, i);
             L->wo = up_gemm_bf16(m, a, pad);
             snprintf(n0, sizeof n0, "%s.blk.%d.ffn_gate.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.ffn_up.weight", pfx, i);
-            L->wgu = up_gemm_bf16_cat(m, cat, 2, pad);
+            /* prefix: gate / up interleaved for the fused GeGLU epilogue */
+            L->wgu = up_gemm_bf16_cat(m, cat, 2, pad, !e);
             snprintf(a, sizeof a, "%s.blk.%d.ffn_down.weight", pfx, i);
             L->wdown = up_gemm_bf16(m, a, pad);
         }
@@ -607,7 +613,8 @@ static void alloc_activations(pi05_model *m) {
     m->d_norm    = dmalloc((size_t)mlp_r * mlp_w * 4);
     m->d_q       = dmalloc((size_t)np * qf * 4);
     m->d_attn    = dmalloc((size_t)np * m->hidden * 2);
-    m->d_xb      = dmalloc((size_t)mlp_r * (mlp_w + LD_PAD) * 2); /* also GeGLU act for down */
+    m->d_xb      = dmalloc((size_t)np * m->ldh * 2);
+    m->d_act     = dmalloc((size_t)np * m->ldi * 2);
     m->d_pk      = calloc((size_t)m->n_layers, sizeof(float *));
     m->d_pv      = calloc((size_t)m->n_layers, sizeof(float *));
     for (int i = 0; i < m->n_layers; ++i) {
@@ -662,9 +669,13 @@ void pi05_model_get_dims(const pi05_model *m, vla_hip_dims *d) {
 /* Gemma MLP on the bf16 post-norm rows already in d_xb (row stride ldh). */
 static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
     const int gu = 2 * m->inter;
-    gemm_pl(m, L->wgu, m->ldh, m->d_xb, m->ldh, m->d_mlp, gu, gu, m->hidden, rows, 0.f);
-    vk_geglu_cat_bf16(m->d_mlp, m->d_xb, m->ldi, rows, m->inter, m->stream);
-    gemm_pl(m, L->wdown, m->ldi, m->d_xb, m->ldi, m->d_hpre, m->hidden, m->hidden, m->inter, rows,
+    if (m->use_blas || vk_gemm_bf16_ldw(L->wgu, m->ldh, m->d_xb, m->ldh, m->d_act, m->ldi, gu,
+                                        m->hidden, rows, 0.f, NULL, VK_EPI_GEGLU_IL16,
+                                        m->stream)) {
+        gemm_pl(m, L->wgu, m->ldh, m->d_xb, m->ldh, m->d_mlp, gu, gu, m->hidden, rows, 0.f);
+        vk_geglu_il16_bf16(m->d_mlp, m->d_act, m->ldi, rows, m->inter, m->stream);
+    }
+    gemm_pl(m, L->wdown, m->ldi, m->d_act, m->ldi, m->d_hpre, m->hidden, m->hidden, m->inter, rows,
             1.f);
 }
 

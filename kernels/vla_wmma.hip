@@ -212,6 +212,28 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     }
 
     const int col = lane & 15, rowg = lane >> 4;
+    if constexpr (FN % 2 == 0) {
+        if (epi == VK_EPI_GEGLU_IL16) {
+            /* fragment pairs (2jj, 2jj+1) hold gate / up of the same 16 outputs */
+#pragma unroll
+            for (int i = 0; i < FM; ++i)
+#pragma unroll
+                for (int jj = 0; jj < FN / 2; ++jj) {
+                    const int nb = n0 + wc * WN + jj * 32;
+                    if (nb >= N)
+                        continue;
+                    const int c = nb / 2 + col;
+#pragma unroll
+                    for (int e = 0; e < 8; ++e) {
+                        const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
+                        if (row < T)
+                            static_cast<uint16_t *>(Yv)[(size_t)row * ldy + c] = f2bf_w(
+                                gelu_w(acc[i][2 * jj].x[e], 0) * acc[i][2 * jj + 1].x[e]);
+                    }
+                }
+            return;
+        }
+    }
 #pragma unroll
     for (int i = 0; i < FM; ++i)
 #pragma unroll
@@ -1214,7 +1236,12 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
         /* gfx1151 measurements (tests/test_kernels --bench-big): 128x128 wins for
          * the vision qkv / o / fc1 shapes, 64x64 for the long-K fc2 */
         int cfg = tcfg;
-        if (cfg == 0 && ldw != K) {
+        if (epi == VK_EPI_GEGLU_IL16) {
+            /* needs wave tiles with gate / up fragment pairs: 128x128, WN = 32 */
+            if (N % 32)
+                return -1;
+            cfg = 3;
+        } else if (cfg == 0 && ldw != K) {
             /* padded rows (pi05 prefix) avoid channel aliasing; 128x128 wins at every shape */
             cfg = 3;
         } else if (cfg == 0 && T >= 512) {

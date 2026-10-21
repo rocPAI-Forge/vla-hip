@@ -396,6 +396,20 @@ extern "C" void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int y_ld, int ro
     k_geglu_cat_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gu, y, y_ld, rows, inter);
 }
 
+__global__ void k_geglu_il16_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * inter)
+        return;
+    const int64_t r = i / inter, c = i % inter;
+    const float *g = gu + r * 2 * inter + (c / 16) * 32 + c % 16;
+    y[r * y_ld + c] = f2bf(gelu_tanh(g[0]) * g[16]);
+}
+
+extern "C" void vk_geglu_il16_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter,
+                                   hipStream_t s) {
+    k_geglu_il16_bf16<<<nblk((int64_t)rows * inter, 256), 256, 0, s>>>(gu, y, y_ld, rows, inter);
+}
+
 __global__ void k_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (int64_t)rows * inter)

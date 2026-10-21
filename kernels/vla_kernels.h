@@ -46,6 +46,13 @@ void vk_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, in
 void vk_geglu_f32(const float *gate, const float *up, float *y, int rows, int inter,
                   hipStream_t s);
 
+/*
+ * gu row = 32-column groups [gate(16) | up(16)] (gate / up weight rows
+ * interleaved in 16-row groups); y (rows y_ld apart) = bf16(gelu_tanh(gate) * up).
+ */
+void vk_geglu_il16_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter,
+                        hipStream_t s);
+
 /* gu row = [gate(inter) | up(inter)]; y (rows y_ld apart) = bf16(gelu_tanh(gate) * up). */
 void vk_geglu_cat_bf16(const float *gu, uint16_t *y, int y_ld, int rows, int inter,
                        hipStream_t s);
@@ -135,10 +142,18 @@ int vk_gemm_bf16(const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ld
  *   VK_EPI_F32        Y (f32)  = beta ? Y + a : a
  *   VK_EPI_GELU_BF16  Y (bf16) = gelu_tanh(a)   (VK_EPI_GELU_BF16_LUT: fp16 table)
  *   VK_EPI_F16        Y (fp16) = a
+ *   VK_EPI_GEGLU_IL16 W rows interleave gate / up in 16-row groups (see
+ *                     vk_geglu_il16_bf16); Y (bf16) [T][N/2] = gelu_tanh(gate) * up
  * ldy counts elements of the output type. Only the long-T tiled path takes a
  * bias or non-f32 epilogue; other shapes return -1.
  */
-enum { VK_EPI_F32 = 0, VK_EPI_GELU_BF16 = 1, VK_EPI_GELU_BF16_LUT = 2, VK_EPI_F16 = 3 };
+enum {
+    VK_EPI_F32 = 0,
+    VK_EPI_GELU_BF16 = 1,
+    VK_EPI_GELU_BF16_LUT = 2,
+    VK_EPI_F16 = 3,
+    VK_EPI_GEGLU_IL16 = 4
+};
 int vk_gemm_bf16_ex(const uint16_t *W, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
                     int T, float beta, const float *bias, int epi, hipStream_t s);
 
