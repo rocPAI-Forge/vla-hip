@@ -17,43 +17,56 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|---------------------------|---------|
-| front  | 1 | **45.6** | 270.4 | **5.9x** |
-| rand2v | 2 | **62.4** | 554.5 | **8.9x** |
+| front  | 1 | **45.7** | 315.7 | **6.9x** |
+| rand2v | 2 | **62.9** | 552.7 | **8.8x** |
 
-The CPU figure is the mean of 5 runs. It moves by up to ~10% between sessions
-(rand2v has measured 507-555 ms), so treat the speedups as ±10%. The GPU varies
-by under 1 ms.
+The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
+on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
+those ranges the speedup is 5.8-6.9x for one camera and 8.0-8.9x for two. The
+GPU varies by under 1 ms.
 
 ### Phase breakdown
 
-A graph replay is a single submission and cannot be timed per phase. The GPU
-columns therefore come from an eager run with events at the phase boundaries.
-Their sum is the eager total. The graph total is lower by the per-kernel
-launch overhead that graph replay removes. vla.cpp reports prefix and denoise
-together, so the CPU column has one combined row for them.
+How each side is split:
+
+- **GPU.** A graph replay is a single submission and cannot be timed per
+  phase, so the GPU columns come from an eager run with events at the phase
+  boundaries. Their sum is the eager total. The graph total is lower by the
+  per-kernel launch overhead that graph replay removes.
+- **CPU.** The split uses `VLA_TIMING_SPLIT=1` on a vla.cpp build with
+  `tools/vla.cpp-timing-split.patch` applied. That runs the same cached graph
+  as two node ranges with a timestamp between them. The actions stay bitwise
+  identical to `ref.f32`, and the total matches the unsplit run within noise.
+  vla.cpp's own `TimingDetail::PHASE` is not used: it rebuilds and reallocates
+  the graph on every call and drops the language padding, and it measured
+  about 4x slower than the default path.
+- **Phase boundaries** are the same on both sides. Prefix covers the VLM layers
+  and the reprojection of the prefix K/V for the cross-attention layers.
+  Denoise is the 10 flow-matching steps.
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 16.1 (35%) | 137.9 | 8.6x | 28.7 (45%) | 346.3 | 12.0x |
-| prefix (LM over image + text + state) | 6.6 (14%) | | | 10.4 (16%) | | |
-| denoise (10 flow-matching steps) | 23.6 (51%) | | | 24.8 (39%) | | |
-| prefix + denoise | 30.2 | 132.4 | 4.4x | 35.2 | 208.1 | 5.9x |
-| **sum of phases (eager)** | **46.3** | **270.4** | 5.8x | **63.9** | **554.5** | 8.7x |
-| graph launch saving | -0.7 | | | -1.6 | | |
-| **end-to-end (HIP graph)** | **45.6** | | **5.9x** | **62.4** | | **8.9x** |
+| vision (SigLIP) | 16.3 (35%) | 161.5 (51%) | 9.9x | 28.6 (45%) | 347.9 (63%) | 12.2x |
+| prefix (LM over image + text + state) | 6.6 (14%) | 43.8 (14%) | 6.6x | 10.4 (16%) | 68.8 (12%) | 6.6x |
+| denoise (10 flow-matching steps) | 23.7 (51%) | 110.3 (35%) | 4.7x | 24.8 (39%) | 136.0 (25%) | 5.5x |
+| **sum of phases** | **46.5** | **315.7** | 6.8x | **63.8** | **552.7** | 8.7x |
+| graph launch saving | -0.8 | | | -0.9 | | |
+| **end-to-end (HIP graph)** | **45.7** | | **6.9x** | **62.9** | | **8.8x** |
 
 How to read it:
 
 - **Vision** is compute bound and grows with the number of cameras: about
-  14-16 ms per camera on GPU, about 140-170 ms per camera on CPU. This phase
-  gets the largest speedup.
+  14-16 ms per camera on GPU and 160-175 ms per camera on CPU. It is the
+  largest phase on CPU and gets the largest speedup, 10-12x.
 - **Prefix** grows with the token count: each camera adds 64 image tokens, so
-  1 camera gives 113 tokens and 2 cameras give 177.
-- **Denoise** barely depends on the cameras, because they only lengthen the
+  1 camera gives 113 tokens and 2 cameras give 177. Both sides scale the same
+  way, so the speedup stays at 6.6x.
+- **Denoise** is the largest phase on GPU but gets the smallest speedup,
+  4.7-5.5x. It barely depends on the cameras, because they only lengthen the
   KV cache it attends to. It is bound by weight bandwidth: about 1.87 GB of
   bf16 expert weights per forward. With a ~240 GB/s read ceiling the floor is
   about 8 ms, so this phase has the most headroom left.
-- Adding a camera costs the GPU about 17 ms and the CPU about 285 ms. The
+- Adding a camera costs the GPU about 17 ms and the CPU about 237 ms. The
   speedup therefore rises with the camera count.
 
 Numeric gate (`tests/run_gate.sh`, 7 real action dims, 50 x 7 chunk, vs CPU
@@ -170,5 +183,8 @@ fixed cost.
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip vla-oracle tests/test_kernels
 make HIP_ARCH=gfx1151 test        # kernel unit checks + numeric gate
 ./bench/bench.sh                  # graph / eager / CPU table above
+# CPU prefix / denoise split: patch the vla.cpp oracle tree once and rebuild
+#   git -C $VLA_CPP_DIR am $PWD/tools/vla.cpp-timing-split.patch
+#   cmake --build $VLA_CPP_DIR/build-cpu -j && make HIP_ARCH=gfx1151 vla-oracle
 ./bench/prof.sh tests/data/front  # per-kernel breakdown
 ```

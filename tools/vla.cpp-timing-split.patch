@@ -1,0 +1,143 @@
+From f80a0b0a08bc8f01dbfe4e7551f5f9fc6d1184fa Mon Sep 17 00:00:00 2001
+From: AlexHe <heye_dev@163.com>
+Date: Wed, 21 Oct 2026 17:56:41 +0800
+Subject: [PATCH] smolvla: VLA_TIMING_SPLIT reports ms_prefill / ms_denoise on
+ the cached graph
+
+Expands the prefix outputs (VLM K/V, cross-attn K/V reprojections) first so
+they form a leading node range, then runs the same allocated graph as two
+ggml_graph_view-style slices with a timestamp between them. No extra
+allocation or KV copy; actions are bitwise identical to the unsplit run.
+TimingDetail::PHASE instead rebuilds and reallocates the graph every call and
+drops the language padding, so it runs ~4x slower than the default path.
+
+Co-authored-by: Cursor <cursoragent@cursor.com>
+---
+ CMakeLists.txt         |  5 ++++
+ src/models/smolvla.cpp | 61 ++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 64 insertions(+), 2 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c726cf4..abd97da 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -395,6 +395,11 @@ if(GGML_OPENVINO AND NOT GGML_CUDA AND NOT GGML_SYCL AND NOT GGML_METAL)
+     target_compile_definitions(vla_core PRIVATE VLA_FQ_OPENVINO)
+ endif()
+ 
++# VLA_TIMING_SPLIT in smolvla.cpp slices its cached graph like ggml_graph_view,
++# which needs struct ggml_cgraph from ggml's internal headers.
++set_property(SOURCE src/models/smolvla.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
++             ${llama_SOURCE_DIR}/ggml/src)
++
+ # Hexagon and OpenCL reject some ops the archs build; the wrapper in
+ # backend_fallback.cpp runs those on the CPU. It reaches into ggml's internal
+ # headers for the backend vtable, hence the private include.
+diff --git a/src/models/smolvla.cpp b/src/models/smolvla.cpp
+index 41f991c..6d515e0 100644
+--- a/src/models/smolvla.cpp
++++ b/src/models/smolvla.cpp
+@@ -32,6 +32,16 @@
+ #include "ggml-backend.h"
+ #include "gguf.h"
+ #include "backend.h"
++#include "env_flag.h"
++// struct ggml_cgraph, to time the prefix and denoise node ranges separately.
++#if defined(__GNUC__)
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wunused-function"
++#endif
++#include "ggml-impl.h"
++#if defined(__GNUC__)
++#pragma GCC diagnostic pop
++#endif
+ 
+ #include "nlohmann/json.hpp"
+ 
+@@ -288,8 +298,12 @@ struct SmolVLAModelArch : public ModelArchBase {
+         ggml_tensor *mask_prefill = nullptr, *pos_prefill = nullptr, *mask_full = nullptr;
+         ggml_tensor *mask_pfx_only = nullptr, *pos_full = nullptr, *pos_rebased = nullptr, *x_t = nullptr;
+         std::vector<ggml_tensor *> k_cache, v_cache, k_leaf, v_leaf;
++        std::vector<ggml_tensor *> xk_cache, xv_cache; ///< Cross-attn K/V reprojections (prefix side).
+     };
+     graph_cache<int, MainIO> main_graph;
++    /// VLA_TIMING_SPLIT: main_graph nodes [0, main_split) are the prefix (VLM layers
++    /// and the cross-attn K/V reprojection), the rest is the denoise loop. 0 = off.
++    int main_split = 0;
+ 
+     std::vector<ggml_tensor *> time_bcasts;
+ };
+@@ -1256,6 +1270,8 @@ void build_graph(SmolVLAModelArch * m, ggml_context * ctx, SmolVLAModelArch::Mai
+             xv_cache[li] = ggml_cast(ctx, xv_cache[li], GGML_TYPE_F16);
+         }
+     }
++    io.xk_cache = xk_cache;
++    io.xv_cache = xv_cache;
+ 
+     const float dt = -1.f/static_cast<float>(cfg.num_steps);
+     ggml_tensor * x_t = io.x0;
+@@ -1404,6 +1420,17 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
+             [&](ggml_context * C, SmolVLAModelArch::MainIO & gio) -> ggml_cgraph * {
+                 build_graph(m, C, gio, n_views, n_lang, false);
+                 ggml_cgraph * g = ggml_new_graph_custom(C, max_nodes, false);
++                m->main_split = 0;
++                if (env_flag("VLA_TIMING_SPLIT")) {
++                    // Expand the prefix outputs first so its nodes form one leading range.
++                    for (int i=0; i<cfg.n_layers; ++i) {
++                        ggml_build_forward_expand(g, gio.k_cache[i]);
++                        ggml_build_forward_expand(g, gio.v_cache[i]);
++                        if (gio.xk_cache[i]) ggml_build_forward_expand(g, gio.xk_cache[i]);
++                        if (gio.xv_cache[i]) ggml_build_forward_expand(g, gio.xv_cache[i]);
++                    }
++                    m->main_split = ggml_graph_n_nodes(g);
++                }
+                 ggml_build_forward_expand(g, gio.x_t);
+                 return g;
+             });
+@@ -1537,11 +1564,41 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
+ 
+     graph_unique_names(gf);
+     const auto t0 = clock::now();
+-    if (ggml_backend_graph_compute(m->backend, gf) != GGML_STATUS_SUCCESS) {
++    const int split = phase ? 0 : m->main_split;
++    if (split > 0) {
++        // Same graph, same allocation, run as two node ranges (as ggml_graph_view
++        // slices: the parent's hash set keeps the use counts fusion reads).
++        auto slice = [gf](int i0, int i1) {
++            ggml_cgraph v = *gf;
++            v.size      = 0;
++            v.n_nodes   = i1 - i0;
++            v.n_leafs   = 0;
++            v.nodes     = gf->nodes + i0;
++            v.grads     = nullptr;
++            v.grad_accs = nullptr;
++            v.leafs     = nullptr;
++            v.uid       = 0;
++            return v;
++        };
++        ggml_cgraph pre = slice(0, split), den = slice(split, ggml_graph_n_nodes(gf));
++        if (ggml_backend_graph_compute(m->backend, &pre) != GGML_STATUS_SUCCESS) {
++            std::fprintf(stderr, "vla: ggml prefill compute failed\n");
++            return {};
++        }
++        m->stats.ms_prefill = std::chrono::duration<float, std::milli>(clock::now()-t0).count();
++        if (ggml_backend_graph_compute(m->backend, &den) != GGML_STATUS_SUCCESS) {
++            std::fprintf(stderr, "vla: ggml compute failed\n");
++            return {};
++        }
++    } else if (ggml_backend_graph_compute(m->backend, gf) != GGML_STATUS_SUCCESS) {
+         std::fprintf(stderr, "vla: ggml compute failed\n");
+         return {};
+     }
+-    const float ms = std::chrono::duration<float, std::milli>(clock::now()-t0).count();
++    float ms = std::chrono::duration<float, std::milli>(clock::now()-t0).count();
++    if (split > 0) {
++        ms -= m->stats.ms_prefill;
++        m->stats.ms_denoise = ms;
++    }
+     if (phase)
+         m->stats.ms_denoise = ms;
+     m->stats.ms_inference = m->stats.ms_prefill+ms;
+-- 
+2.43.0
+

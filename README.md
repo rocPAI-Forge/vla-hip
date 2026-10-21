@@ -27,8 +27,11 @@ SmolVLA runs end to end on gfx1151 and passes the CPU numeric gate
 
 | cameras | HIP (graph, p50) | vla.cpp CPU (mean) | speedup |
 |---------|------------------|--------------------|---------|
-| 1 | 45.6 ms | 270.4 ms | 5.9x |
-| 2 | 62.4 ms | 554.5 ms | 8.9x |
+| 1 | 45.7 ms | 315.7 ms | 6.9x |
+| 2 | 62.9 ms | 552.7 ms | 8.8x |
+
+CPU times vary by up to ~15% between sessions on this machine. Over the
+measured range the speedup is 5.8-6.9x for 1 camera and 8.0-8.9x for 2.
 
 Per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown).
 

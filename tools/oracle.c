@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
     float *act = NULL;
     int64_t n_act = 0;
     const int runs = bench > 0 ? bench : 1;
-    double best = 1e30, sum = 0;
+    double best = 1e30, sum = 0, s_vis = 0, s_inf = 0, s_pre = 0, s_den = 0;
     for (int r = 0; r < runs + (bench > 0 ? 1 : 0); ++r) {
         if (act)
             vla_free_actions(act);
@@ -105,12 +105,23 @@ int main(int argc, char **argv) {
             best = ms;
         vla_stats st;
         vla_last_stats(m, &st);
+        s_vis += st.ms_vision;
+        s_inf += st.ms_inference;
+        s_pre += st.ms_prefill;
+        s_den += st.ms_denoise;
         if (bench > 0)
             fprintf(stderr, "oracle: run %d total %.1f ms (vision %.1f, inference %.1f)\n",
                     r, ms, st.ms_vision, st.ms_inference);
     }
-    if (bench > 0)
+    if (bench > 0) {
         printf("oracle_cpu_ms min=%.2f mean=%.2f runs=%d\n", best, sum / runs, runs);
+        /* prefill / denoise are only filled when vla.cpp splits the graph
+         * (VLA_TIMING_SPLIT=1 on a vla.cpp build that has it) */
+        printf("oracle_cpu_phase_ms vision=%.2f inference=%.2f", s_vis / runs, s_inf / runs);
+        if (s_pre > 0)
+            printf(" prefill=%.2f denoise=%.2f", s_pre / runs, s_den / runs);
+        printf("\n");
+    }
 
     if (out && vla_write_f32(out, act, (size_t)n_act))
         return 1;
