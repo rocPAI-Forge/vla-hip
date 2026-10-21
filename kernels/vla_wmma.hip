@@ -1276,8 +1276,8 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             const char *e = getenv("VLA_HIP_TILED_CFG");
             tcfg = e ? atoi(e) : 0;
         }
-        /* gfx1151 measurements (tests/test_kernels --bench-big): 128x128 wins for
-         * the vision qkv / o / fc1 shapes, 64x64 for the long-K fc2 */
+        /* gfx1151 measurements (tests/test_kernels --bench-shape, 3 repeats): the
+         * tile config does not change the k order unless rot is set */
         int cfg = tcfg;
         if (epi == VK_EPI_GEGLU_IL16) {
             /* needs wave tiles with gate / up fragment pairs: 128x128, WN = 32 */
@@ -1285,12 +1285,16 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
                 return -1;
             cfg = 3;
         } else if (cfg == 0 && ldw != K) {
-            /* padded rows (pi05 prefix) avoid channel aliasing; 128x128 wins at every shape */
-            cfg = 3;
+            /* padded rows (pi05 prefix, T=562): 64x64 BK 64 for N=2048, 64x64 for
+             * N=2560, 128x128 for the wide / long-K shapes */
+            cfg = K > 4096 ? 3 : N <= 2048 && K % 64 == 0 ? 5 : N <= 4096 ? 11 : 3;
         } else if (cfg == 0 && T >= 512) {
-            /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192 */
+            /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
+             * vision shapes (N <= 4352): 64x64 BK 64 */
             if (K >= 8192 && K % 64 == 0)
                 cfg = 6;
+            else if (K % 64 == 0 && N <= 4352)
+                cfg = 5;
             else
                 cfg = K >= 2048 || N >= 8192 ? 4 : 3;
         }
