@@ -655,6 +655,193 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
     }
 }
 /*
+ * Unmasked flash attention for wide heads (D = DR rounded up to 16): Q tiles
+ * live in LDS rather than registers so D = 256 fits, K/V tiles are staged as
+ * fp16, scores / online softmax stay f32. Head h reads q, out at h * DR and
+ * k, v at (h / hdiv) * DR; gridDim.z copies are offset by zq / zk / zo.
+ * nsplit > 1 splits S across blocks (blockIdx.x = row block * nsplit + split):
+ * each writes its unnormalised f32 O and (max, sum) per row to ws for
+ * k_flash_combine. DR % 4 == 0 and 16-byte aligned k / v rows.
+ */
+template <int D, int DR, int BK, int WAVES>
+__global__ void __launch_bounds__(WAVES * 32)
+k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
+               const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
+               int T, int S, int hdiv, float scale, int64_t zq, int64_t zk, int64_t zo,
+               int nsplit, float *__restrict__ ws) {
+    constexpr int LD = D + 8;
+    __shared__ __align__(16) wf16 sk[BK * LD];
+    __shared__ __align__(16) wf16 sv[BK * LD];
+    __shared__ __align__(16) wf16 sq[WAVES][16 * LD];
+    __shared__ __align__(16) wf16 sp[WAVES][16 * BK];
+
+    const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
+    const int col = lane & 15, rowg = lane >> 4;
+    const int h = blockIdx.y, hk = h / hdiv;
+    const int rb = blockIdx.x / nsplit, sp_i = blockIdx.x % nsplit;
+    const int q0 = (rb * WAVES + wave) * 16;
+    const int s_per = ((S + nsplit - 1) / nsplit + BK - 1) / BK * BK;
+    const int s_beg = sp_i * s_per, s_end = min(S, s_beg + s_per);
+    q += blockIdx.z * zq + h * DR;
+    k += blockIdx.z * zk + hk * DR;
+    v += blockIdx.z * zk + hk * DR;
+    out += blockIdx.z * zo + h * DR;
+
+    for (int idx = lane; idx < 16 * D / 4; idx += 32) {
+        const int r = idx / (D / 4), d = idx % (D / 4) * 4;
+        const int row = min(q0 + r, T - 1);
+        float4 qq = make_float4(0.f, 0.f, 0.f, 0.f);
+        if (d < DR)
+            qq = *reinterpret_cast<const float4 *>(q + (size_t)row * q_ld + d);
+        wf16 *pq = sq[wave] + r * LD + d;
+        pq[0] = (wf16)qq.x; pq[1] = (wf16)qq.y; pq[2] = (wf16)qq.z; pq[3] = (wf16)qq.w;
+    }
+
+    wm::fragment<wm::accumulator, 16, 16, 16, float> fo[D / 16];
+#pragma unroll
+    for (int j = 0; j < D / 16; ++j)
+        wm::fill_fragment(fo[j], 0.0f);
+    float row_max[8], row_sum[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        row_max[i] = -INFINITY;
+        row_sum[i] = 0.0f;
+    }
+
+    for (int k0 = s_beg; k0 < s_end; k0 += BK) {
+        __syncthreads();
+        for (int idx = tid; idx < BK * D / 4; idx += WAVES * 32) {
+            const int r = idx / (D / 4), d = idx % (D / 4) * 4, g = k0 + r;
+            float4 kk = make_float4(0.f, 0.f, 0.f, 0.f), vv = kk;
+            if (g < s_end && d < DR) {
+                kk = *reinterpret_cast<const float4 *>(k + (size_t)g * k_ld + d);
+                vv = *reinterpret_cast<const float4 *>(v + (size_t)g * v_ld + d);
+            }
+            wf16 *pk = sk + r * LD + d, *pv = sv + r * LD + d;
+            pk[0] = (wf16)kk.x; pk[1] = (wf16)kk.y; pk[2] = (wf16)kk.z; pk[3] = (wf16)kk.w;
+            pv[0] = (wf16)vv.x; pv[1] = (wf16)vv.y; pv[2] = (wf16)vv.z; pv[3] = (wf16)vv.w;
+        }
+        __syncthreads();
+
+        wm::fragment<wm::accumulator, 16, 16, 16, float> fs[BK / 16];
+#pragma unroll
+        for (int t = 0; t < BK / 16; ++t)
+            wm::fill_fragment(fs[t], 0.0f);
+#pragma unroll
+        for (int i = 0; i < D / 16; ++i) {
+            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fq;
+            wm::load_matrix_sync(fq, sq[wave] + i * 16, LD);
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::col_major> fk;
+                wm::load_matrix_sync(fk, sk + t * 16 * LD + i * 16, LD);
+                wm::mma_sync(fs[t], fq, fk, fs[t]);
+            }
+        }
+
+        float alpha[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int prow = 2 * i + rowg;
+            float sc[BK / 16];
+            float mx = -INFINITY;
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t) {
+                const int g = k0 + t * 16 + col;
+                sc[t] = g < s_end ? fs[t].x[i] * scale : -INFINITY;
+                mx = fmaxf(mx, sc[t]);
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                mx = fmaxf(mx, __shfl_xor(mx, o));
+            const float nm = fmaxf(row_max[i], mx);
+            const float ref = nm == -INFINITY ? 0.0f : nm;
+            alpha[i] = expf(row_max[i] - ref);
+            float ps = 0.0f;
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t) {
+                const float p = expf(sc[t] - ref);
+                ps += p;
+                sp[wave][prow * BK + t * 16 + col] = (wf16)p;
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                ps += __shfl_xor(ps, o);
+            row_sum[i] = row_sum[i] * alpha[i] + ps;
+            row_max[i] = nm;
+        }
+#pragma unroll
+        for (int j = 0; j < D / 16; ++j)
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                fo[j].x[i] *= alpha[i];
+
+#pragma unroll
+        for (int t = 0; t < BK / 16; ++t) {
+            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fp;
+            wm::load_matrix_sync(fp, sp[wave] + t * 16, BK);
+#pragma unroll
+            for (int j = 0; j < D / 16; ++j) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::row_major> fv;
+                wm::load_matrix_sync(fv, sv + t * 16 * LD + j * 16, LD);
+                wm::mma_sync(fo[j], fp, fv, fo[j]);
+            }
+        }
+    }
+
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int qrow = q0 + 2 * i + rowg;
+        if (qrow >= T)
+            continue;
+        if (nsplit > 1) {
+            /* ws: [nsplit][T][DR] partial O, then [nsplit][T][2] (max, sum) */
+            float *po = ws + ((size_t)sp_i * T + qrow) * DR;
+#pragma unroll
+            for (int j = 0; j < D / 16; ++j)
+                if (j * 16 + col < DR)
+                    po[j * 16 + col] = fo[j].x[i];
+            if (col == 0) {
+                float *ml = ws + (size_t)nsplit * T * DR + ((size_t)sp_i * T + qrow) * 2;
+                ml[0] = row_max[i];
+                ml[1] = row_sum[i];
+            }
+            continue;
+        }
+        const float inv = row_sum[i] > 0.0f ? 1.0f / row_sum[i] : 0.0f;
+#pragma unroll
+        for (int j = 0; j < D / 16; ++j)
+            if (j * 16 + col < DR)
+                out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
+    }
+}
+
+/* Merges the nsplit partial softmax blocks of k_flash_attn_d; one block per row. */
+__global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restrict__ out,
+                                int out_ld, int T, int DR, int nsplit) {
+    const int row = blockIdx.x;
+    const float *ml = ws + (size_t)nsplit * T * DR;
+    float M = -INFINITY;
+    for (int s = 0; s < nsplit; ++s)
+        M = fmaxf(M, ml[((size_t)s * T + row) * 2]);
+    const float ref = M == -INFINITY ? 0.0f : M;
+    float L = 0.0f;
+    for (int s = 0; s < nsplit; ++s) {
+        const float *p = ml + ((size_t)s * T + row) * 2;
+        L += p[1] * expf(p[0] - ref);
+    }
+    const float inv = L > 0.0f ? 1.0f / L : 0.0f;
+    for (int d = threadIdx.x; d < DR; d += blockDim.x) {
+        float o = 0.0f;
+        for (int s = 0; s < nsplit; ++s) {
+            const float w = expf(ml[((size_t)s * T + row) * 2] - ref);
+            o += ws[((size_t)s * T + row) * DR + d] * w;
+        }
+        out[(size_t)row * out_ld + d] = f2bf_w(o * inv);
+    }
+}
+
+/*
  * Unmasked flash attention on fp16 inputs: each wave owns 16 queries of one
  * head, the block stages 64-key K/V tiles in LDS with 16-byte loads, double
  * buffered so the next tile's global reads overlap this tile's MMAs.
@@ -1164,6 +1351,59 @@ extern "C" int vk_flash_attn(const float *q, int q_ld, const float *k, int k_ld,
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)mask; (void)out;
     (void)out_ld; (void)T; (void)S; (void)Hq; (void)Hkv; (void)scale; (void)batch; (void)zq;
     (void)zk; (void)zo; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld,
+                                  const float *v, int v_ld, uint16_t *out, int out_ld, int T,
+                                  int S, int Hq, int Hkv, int head_dim, float scale, int batch,
+                                  int64_t zq, int64_t zk, int64_t zo, float *ws, size_t ws_floats,
+                                  hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (Hkv < 1 || Hq % Hkv || q_ld % 4 || k_ld % 4 || v_ld % 4 || ((uintptr_t)q & 15) ||
+        ((uintptr_t)k & 15) || ((uintptr_t)v & 15))
+        return -1;
+    const int hdiv = Hq / Hkv;
+    static int split_env = -1;
+    if (split_env < 0) {
+        const char *e = getenv("VLA_HIP_ATTN_SPLIT");
+        split_env = e ? atoi(e) : 0;
+    }
+    /* split S until the grid has ~2 blocks per CU; only for a single head and batch */
+    auto pick_split = [&](int blocks, int bk) {
+        int ns = split_env > 0 ? split_env : 1;
+        if (split_env <= 0 && Hq == 1 && batch == 1 && blocks < 80)
+            ns = (80 + blocks - 1) / blocks;
+        ns = min(ns, max(1, S / (2 * bk)));
+        if (Hq != 1 || batch != 1 || !ws || (size_t)ns * T * (head_dim + 2) > ws_floats)
+            ns = 1;
+        return ns;
+    };
+    int ns = 1;
+    if (head_dim == 256) {
+        const int blocks = (T + 63) / 64;
+        ns = pick_split(blocks, 16);
+        dim3 grid(blocks * ns, Hq, batch);
+        k_flash_attn_d<256, 256, 16, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out,
+                                                            out_ld, T, S, hdiv, scale, zq, zk, zo,
+                                                            ns, ws);
+    } else if (head_dim == 72) {
+        const int blocks = (T + 63) / 64;
+        ns = pick_split(blocks, 32);
+        dim3 grid(blocks * ns, Hq, batch);
+        k_flash_attn_d<80, 72, 32, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld,
+                                                           T, S, hdiv, scale, zq, zk, zo, ns, ws);
+    } else {
+        return -1;
+    }
+    if (ns > 1)
+        k_flash_combine<<<T, 128, 0, s>>>(ws, out, out_ld, T, head_dim, ns);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
+    (void)T; (void)S; (void)Hq; (void)Hkv; (void)head_dim; (void)scale; (void)batch; (void)zq;
+    (void)zk; (void)zo; (void)ws; (void)ws_floats; (void)s;
     return -1;
 #endif
 }

@@ -186,6 +186,17 @@ int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, int k_ld, co
                     int v_ld, uint16_t *out, int out_ld, int T, int S, int heads, float scale,
                     int batch, int64_t zq, int64_t zk, int64_t zo, hipStream_t s);
 
+/*
+ * Unmasked flash attention for head dims 256 and 72 (fp16 WMMA, f32 softmax)
+ * with bf16 output; head h uses k / v head h / (Hq / Hkv). Strides as
+ * vk_flash_attn. With one head and batch 1, short T splits S across blocks
+ * using ws (ws_floats >= splits * T * (head_dim + 2)). Returns -1 if unsupported.
+ */
+int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                       int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                       int head_dim, float scale, int batch, int64_t zq, int64_t zk, int64_t zo,
+                       float *ws, size_t ws_floats, hipStream_t s);
+
 #ifdef __cplusplus
 }
 #endif
