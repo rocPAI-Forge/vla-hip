@@ -48,6 +48,8 @@ evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_ex
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
+- pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
+- Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - Measured gfx1151 ceilings and per-op roofline of both models: [docs/roofline.md](docs/roofline.md)
 
 ```bash

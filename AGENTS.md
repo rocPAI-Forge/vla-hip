@@ -42,6 +42,7 @@ After changing arch, always `make clean` before rebuilding.
 | `kernels/` | HIP device kernels (GEMM helpers, short SDPA, fused denoise) |
 | `src/` | host load / predict / CLI |
 | `tests/` | numeric gates vs vla.cpp CPU |
+| `python/` | ctypes binding over `libvla_hip.so`, pi0.5 tokenizer, FlashRT runtime adapter |
 | `docs/` | performance ledgers and design notes |
 | `bench/` | reproduce scripts |
 

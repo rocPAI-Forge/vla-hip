@@ -87,6 +87,9 @@ struct pi05_model {
     float *ada_mod;    /* host [steps][nj][3*ex_h] */
     float *d_ada_mod;  /* device copy of ada_mod */
     float *action_mean, *action_std, *action_q01, *action_q99;
+    float *state_q01, *state_q99; /* prompt state discretization; n_state_q = 0 when absent */
+    int n_state_q;
+    int prefix_views, prefix_tokens; /* shape of the prefix K/V of the last full predict */
     const float *tok_emb;
 
     uint8_t *d_rgb;
@@ -612,6 +615,12 @@ static void load_weights(pi05_model *m) {
         m->action_q01 = host_f32(m, "action_q01", m->real_action);
         m->action_q99 = host_f32(m, "action_q99", m->real_action);
     }
+    const gguf_tensor *sq = gguf_find(&m->g, "state_q01");
+    if (sq && gguf_find(&m->g, "state_q99")) {
+        m->n_state_q = (int)gguf_nelem(sq);
+        m->state_q01 = host_f32(m, "state_q01", m->n_state_q);
+        m->state_q99 = host_f32(m, "state_q99", m->n_state_q);
+    }
 
     const gguf_tensor *te = need_t(m, "token_embd.weight");
     if (te->type != GGUF_T_F32 || te->ne[0] != m->hidden) {
@@ -923,6 +932,22 @@ static int upload_inputs(pi05_model *m, const vla_inputs_host *in) {
     return 0;
 }
 
+/* [chunk][max_action] model-space actions -> robot units in place; padding columns zeroed. */
+static void unnormalize_actions(const pi05_model *m, float *actions) {
+    for (int r = 0; r < m->chunk; ++r) {
+        float *row = actions + (size_t)r * m->max_action;
+        for (int j = 0; j < m->max_action; ++j) {
+            if (j >= m->real_action)
+                row[j] = 0.f;
+            else if (m->quantile_norm)
+                row[j] = (row[j] + 1.f) * (m->action_q99[j] - m->action_q01[j]) * 0.5f +
+                         m->action_q01[j];
+            else
+                row[j] = row[j] * (m->action_std[j] + m->norm_eps) + m->action_mean[j];
+        }
+    }
+}
+
 int pi05_model_predict(pi05_model *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st) {
     const double t0 = vla_now_ms();
     if (in->n_views < 1 || in->n_views > m->max_views || in->side != m->side) {
@@ -941,6 +966,8 @@ int pi05_model_predict(pi05_model *m, const vla_inputs_host *in, float *actions,
     run_prefix(m, in->n_views, in->n_tokens);
     if (timed)
         CHECK_HIP(hipEventRecord(m->ev[2], m->stream));
+    m->prefix_views = in->n_views;
+    m->prefix_tokens = in->n_tokens;
     run_denoise(m, in->n_views, in->n_tokens);
     if (timed)
         CHECK_HIP(hipEventRecord(m->ev[3], m->stream));
@@ -956,20 +983,53 @@ int pi05_model_predict(pi05_model *m, const vla_inputs_host *in, float *actions,
         st->ms_prefix = b;
         st->ms_denoise = c;
     }
-    for (int r = 0; r < m->chunk; ++r) {
-        float *row = actions + (size_t)r * m->max_action;
-        for (int j = 0; j < m->max_action; ++j) {
-            if (j >= m->real_action)
-                row[j] = 0.f;
-            else if (m->quantile_norm)
-                row[j] = (row[j] + 1.f) * (m->action_q99[j] - m->action_q01[j]) * 0.5f +
-                         m->action_q01[j];
-            else
-                row[j] = row[j] * (m->action_std[j] + m->norm_eps) + m->action_mean[j];
-        }
-    }
+    unnormalize_actions(m, actions);
     st->ms_total = vla_now_ms() - t0;
     return 0;
+}
+
+int pi05_model_predict_reuse(pi05_model *m, const float *noise, int n_noise, float *actions,
+                             vla_hip_stats *st) {
+    const double t0 = vla_now_ms();
+    if (!m->prefix_views) {
+        fprintf(stderr, "vla-hip(pi05): no prefix to reuse before the first predict\n");
+        return -1;
+    }
+    if (n_noise < m->chunk * m->max_action) {
+        fprintf(stderr, "vla-hip(pi05): noise size mismatch (need >= %d, got %d)\n",
+                m->chunk * m->max_action, n_noise);
+        return -1;
+    }
+    memset(st, 0, sizeof(*st));
+    const int timed = m->opts.phase_timing;
+    CHECK_HIP(hipMemcpyAsync(m->d_x, noise, (size_t)m->chunk * m->max_action * 4,
+                             hipMemcpyHostToDevice, m->stream));
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[2], m->stream));
+    /* the suffix K/V rows start at the prefix length, so the prefix rows stay intact */
+    run_denoise(m, m->prefix_views, m->prefix_tokens);
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[3], m->stream));
+    CHECK_HIP(hipMemcpyAsync(actions, m->d_x, (size_t)m->chunk * m->max_action * 4,
+                             hipMemcpyDeviceToHost, m->stream));
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    if (timed) {
+        float c;
+        CHECK_HIP(hipEventElapsedTime(&c, m->ev[2], m->ev[3]));
+        st->ms_denoise = c;
+    }
+    unnormalize_actions(m, actions);
+    st->ms_total = vla_now_ms() - t0;
+    return 0;
+}
+
+int pi05_model_state_quantiles(const pi05_model *m, float *q01, float *q99, int cap) {
+    const int n = m->n_state_q < cap ? m->n_state_q : cap;
+    if (n > 0) {
+        memcpy(q01, m->state_q01, (size_t)n * 4);
+        memcpy(q99, m->state_q99, (size_t)n * 4);
+    }
+    return m->n_state_q;
 }
 
 void pi05_model_free(pi05_model *m) {
@@ -985,6 +1045,8 @@ void pi05_model_free(pi05_model *m) {
     free(m->action_std);
     free(m->action_q01);
     free(m->action_q99);
+    free(m->state_q01);
+    free(m->state_q99);
     free(m->vit);
     free(m->pl);
     free(m->ex);

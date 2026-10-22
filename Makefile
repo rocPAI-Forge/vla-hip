@@ -22,9 +22,10 @@ endif
 VLA_CPP_DIR   ?= /home/amd/Repo/vla.cpp
 VLA_CPP_BUILD ?= $(VLA_CPP_DIR)/build-cpu
 
-CFLAGS := -std=c11 -O3 -MMD -MP -Wall -Wextra -Wshadow -D_GNU_SOURCE \
+# -fPIC everywhere: the same objects link vla-hip and libvla_hip.so (python/vla_hip.py)
+CFLAGS := -std=c11 -O3 -fPIC -MMD -MP -Wall -Wextra -Wshadow -D_GNU_SOURCE \
 	-D__HIP_PLATFORM_AMD__ -Isrc -Ikernels -I$(ROCM_PATH)/include
-HIPFLAGS := -std=c++17 -O3 -MMD -MP -Wall -Isrc -Ikernels \
+HIPFLAGS := -std=c++17 -O3 -fPIC -MMD -MP -Wall -Isrc -Ikernels \
 	-DVLA_WAVE=$(VLA_WAVE) --offload-arch=$(HIP_ARCH)
 LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 
@@ -33,10 +34,13 @@ LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o kernels/vla
 
 .PHONY: all clean oracle test bench
 
-all: vla-hip
+all: vla-hip libvla_hip.so
 
 vla-hip: src/vla_cli.o $(LIB_OBJ)
 	$(HIPCC) -o $@ $^ $(LDLIBS)
+
+libvla_hip.so: $(LIB_OBJ)
+	$(HIPCC) -shared -o $@ $^ $(LDLIBS)
 
 oracle: vla-oracle
 
@@ -56,7 +60,7 @@ tests/test_kernels.o: tests/test_kernels.hip
 tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.o
 	$(HIPCC) -o $@ $^ $(LDLIBS)
 
-test: vla-hip tests/test_kernels vla-oracle
+test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/test_kernels
 	./tests/run_gate.sh
 	chmod +x tests/run_gate_pi05.sh
@@ -66,7 +70,7 @@ bench: vla-hip vla-oracle
 	./bench/bench.sh
 
 clean:
-	rm -f vla-hip vla-oracle tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+	rm -f vla-hip vla-oracle libvla_hip.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
 		tests/*.o tests/*.d
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

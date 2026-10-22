@@ -134,17 +134,22 @@ Levers, measured at 10 actions unless marked:
 | Int8 expert weights | −10.4 ms | quantization, opt-in; LIBERO success not yet evaluated |
 | 10 → 5 denoise steps | −17.9 ms | model behaviour |
 | All three together | 155.1 → 114.8 ms | |
+| Frame cache, every 2nd call reuses the prefix ([pi05.md](pi05.md#frame-cache-prefix-reuse)) | 93.9 ms mean per call (full 151, reused 36.5) | stale observation on the reused calls |
 | Kernel work: prefix GEMM, prefix attention (~4× its WMMA bound), fusion | −5 to −10 ms (estimate) | mostly bitwise |
 | HIP graph capture | ≤ −0.5 ms (estimate) | none |
 
-Stacking all of them gives ~105–110 ms at 5 steps. Getting under 100 ms needs
-changes outside the kernels:
+Stacking all of them gives ~105–110 ms at 5 steps. The frame cache brings the
+mean per call under 100 ms (93.9 ms), but every other chunk then acts on the
+previous observation; the latency of a fresh observation stays at 151 ms.
+Getting a fresh observation under 100 ms needs changes outside the kernels:
 
 - fewer or smaller image tokens, since vision and prefix scale with the
   2 × 256 image tokens;
 - overlapping inference with action execution: with action chunks, latency
   only has to stay below the executed part of the chunk (executing 10 actions
-  at 50 Hz takes 200 ms);
+  at 50 Hz takes 200 ms). FlashRT's asynchronous runners do this and drive
+  vla-hip through `python/vla_hip.py` ([python.md](python.md)): at 20 Hz no
+  control step waited for the model after the first chunk;
 - hardware with FP8 or a higher BF16 rate.
 
 ## Other published pi0.5 numbers (shapes differ)

@@ -44,5 +44,7 @@ for i8 in 0 1; do
         fail=1
     fi
 done
+# python binding and prefix reuse against the BF16 outputs above (needs libvla_hip.so)
+$PY tests/test_python.py --gguf "$M" --outputs "$TMP" 2>&1 | grep '^\[python\]' || fail=1
 if [[ $fail == 0 ]]; then echo "gate(pi05): PASS"; else echo "gate(pi05): FAIL"; fi
 exit $fail

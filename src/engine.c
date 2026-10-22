@@ -77,3 +77,18 @@ int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_h
         return smol_model_predict(m->u.smol, in, actions, st);
     return pi05_model_predict(m->u.pi05, in, actions, st);
 }
+
+int vla_hip_predict_reuse_prefix(vla_hip *m, const float *noise, int n_noise, float *actions,
+                                 vla_hip_stats *st) {
+    if (strcmp(m->arch, "pi05")) {
+        fprintf(stderr, "vla-hip: %s does not support prefix reuse\n", m->arch);
+        return -1;
+    }
+    return pi05_model_predict_reuse(m->u.pi05, noise, n_noise, actions, st);
+}
+
+int vla_hip_get_state_quantiles(const vla_hip *m, float *q01, float *q99, int cap) {
+    if (strcmp(m->arch, "pi05"))
+        return 0;
+    return pi05_model_state_quantiles(m->u.pi05, q01, q99, cap);
+}

@@ -34,4 +34,21 @@ void     vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d);
 
 int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_hip_stats *st);
 
+/*
+ * Denoise again against the prefix K/V (images + prompt) of the last
+ * vla_hip_predict on this model, starting from new noise [chunk][max_action_dim]:
+ * a fresh action sample for that observation, at the cost of the denoise phase
+ * only. With the same noise the actions match that predict bitwise. pi05 only;
+ * returns -1 for other models or before the first vla_hip_predict.
+ */
+int vla_hip_predict_reuse_prefix(vla_hip *m, const float *noise, int n_noise, float *actions,
+                                 vla_hip_stats *st);
+
+/*
+ * The q01 / q99 statistics a pi05 prompt uses to discretize the robot state
+ * ("State: ..." bins). Copies at most cap of each and returns how many the
+ * model has (0 when it has none).
+ */
+int vla_hip_get_state_quantiles(const vla_hip *m, float *q01, float *q99, int cap);
+
 #endif
