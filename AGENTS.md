@@ -50,8 +50,11 @@ After changing arch, always `make clean` before rebuilding.
   compile time via `HIP_ARCH`.
 - Action outputs are robot-critical. Prefer matching the vla.cpp CPU reference
   within the project's fidelity bar over speculative speed-ups.
-- FoldQuant integer sites and BitVLA ternary kernels are out of scope for v0
-  (float / BF16 path first).
+- Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the pi0.5
+  action-expert GEMM weights only (activations stay BF16); see
+  `docs/pi05.md`. That is not FoldQuant or BitVLA.
+- FoldQuant integer sites and BitVLA ternary kernels remain out of scope for
+  v0.
 
 ## Reference
 
