@@ -27,8 +27,11 @@ make HIP_ARCH=gfx1151 test   # kernel unit checks + numeric gate vs vla.cpp CPU
 make clean
 ```
 
-Any numeric change must keep `tests/run_gate.sh` passing (graph == eager
-bitwise, cos / max|delta| vs `ref.f32`). Performance ledger: `docs/smolvla.md`.
+Any numeric change must keep `tests/run_gate.sh` (SmolVLA: graph == eager
+bitwise, cos / max|delta| vs `ref.f32`) and `tests/run_gate_pi05.sh` (pi05: 8
+input sets, BF16 and int8 expert, gripper compared by sign; see
+`docs/pi05.md#gate`) passing. Performance ledgers: `docs/smolvla.md`,
+`docs/pi05.md`.
 
 After changing arch, always `make clean` before rebuilding.
 

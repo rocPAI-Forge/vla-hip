@@ -18,7 +18,7 @@ fail=0
 for d in tests/data/*/; do
     d=${d%/}
     name=$(basename "$d")
-    [[ "$name" == pi05_2v ]] && continue
+    [[ "$name" == pi05* ]] && continue
     if [[ $REGEN == 1 ]]; then
         ./vla-oracle --gguf "$M" --inputs "$d" --out "$d/ref.f32" >/dev/null
     fi

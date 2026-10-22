@@ -20,6 +20,7 @@ row() { printf "%-8s | %7s | %7s %7s %7s %7s | %7s %7s %7s %7s %7s | %7s\n" "$@"
 row case graph eager vision prefix denoise cpu c_vis c_pre c_den c_p+d speedup
 for d in tests/data/*/; do
     c=$(basename "$d")
+    [[ "$c" == pi05* ]] && continue
     g=$(./vla-hip --gguf "$M" --inputs "$d" --bench "$N" 2>/dev/null | grep vla_hip_ms)
     e=$(./vla-hip --gguf "$M" --inputs "$d" --bench "$N" --no-graph --phase 2>/dev/null)
     ph=$(grep vla_hip_phase_ms <<<"$e")

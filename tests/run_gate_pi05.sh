@@ -1,30 +1,48 @@
 #!/bin/bash
-# Numeric gate for pi05 vs vla.cpp CPU reference.
-# pi05 has no HIP graph path yet: the "graph" and "eager" runs below are both
-# eager, so their comparison checks run-to-run determinism.
+# Numeric gate for pi05 vs the vla.cpp CPU reference: every input set in
+# tests/data/pi05_2v and tests/data/pi05_gate/* (tests/gen_pi05_gate.py), with
+# BF16 and with the opt-in int8 expert weights.
+#
+# The gripper (dim 6) is compared by sign; steps where either side sits between
+# its two modes (|value| < 0.8) are left out, at most 5 per input set. The arm
+# dims (0-5) must stay within max|delta| <= 3e-2 and the cosine >= 0.9999. See
+# tests/compare.py and docs/pi05.md#gate.
+#
+# pi05 has no HIP graph path yet: the fixture is run twice per mode to check
+# run-to-run determinism.
+#
+#   tests/run_gate_pi05.sh [GGUF]     REGEN=1 rebuilds every ref.f32 with ./vla-oracle
 set -euo pipefail
 cd "$(dirname "$0")/.."
 M=${1:-${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}}
-D=tests/data/pi05_2v
 PY=python3
 [[ -x .venv/bin/python ]] && PY=.venv/bin/python
 TMP=$(mktemp -d)
 trap 'rm -r -- "$TMP"' EXIT
 REGEN=${REGEN:-0}
-[[ "${REGEN}" == 1 ]] && ./vla-oracle --gguf "$M" --inputs "$D" --out "$D/ref.f32" >/dev/null
-./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/graph.f32" >/dev/null 2>&1
-./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/eager.f32" --no-graph >/dev/null 2>&1
-$PY tests/compare.py "$D/ref.f32" "$TMP/graph.f32" --label pi05_2v
-if ! cmp -s "$TMP/graph.f32" "$TMP/eager.f32"; then
-    echo "gate(pi05): graph and eager differ -> FAIL"
-    exit 1
-fi
-# opt-in int8 expert weights: same bar against the same CPU reference
-VLA_HIP_EXPERT_I8=1 ./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/i8.f32" >/dev/null 2>&1
-VLA_HIP_EXPERT_I8=1 ./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/i8e.f32" --no-graph >/dev/null 2>&1
-$PY tests/compare.py "$D/ref.f32" "$TMP/i8.f32" --label pi05_2v_expert_i8
-if ! cmp -s "$TMP/i8.f32" "$TMP/i8e.f32"; then
-    echo "gate(pi05): expert_i8 graph and eager differ -> FAIL"
-    exit 1
-fi
-echo "gate(pi05): PASS"
+CMP=(--gripper-dim 6 --gripper-tau 0.8 --max-ambiguous 5)
+
+fail=0
+for d in tests/data/pi05_2v tests/data/pi05_gate/*/; do
+    d=${d%/}
+    name=$(basename "$d")
+    if [[ "$REGEN" == 1 ]]; then
+        ./vla-oracle --gguf "$M" --inputs "$d" --out "$d/ref.f32" >/dev/null
+    fi
+    for i8 in 0 1; do
+        tag=$name$([[ $i8 == 1 ]] && echo /expert_i8 || true)
+        out=$TMP/$name.$i8.f32
+        VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs "$d" --out "$out" >/dev/null 2>&1
+        $PY tests/compare.py "$d/ref.f32" "$out" --label "$tag" "${CMP[@]}" || fail=1
+    done
+done
+for i8 in 0 1; do
+    VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs tests/data/pi05_2v \
+        --out "$TMP/rerun.$i8.f32" >/dev/null 2>&1
+    if ! cmp -s "$TMP/pi05_2v.$i8.f32" "$TMP/rerun.$i8.f32"; then
+        echo "[pi05_2v$([[ $i8 == 1 ]] && echo /expert_i8 || true)] two runs differ -> FAIL"
+        fail=1
+    fi
+done
+if [[ $fail == 0 ]]; then echo "gate(pi05): PASS"; else echo "gate(pi05): FAIL"; fi
+exit $fail
