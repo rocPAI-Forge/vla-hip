@@ -50,8 +50,9 @@ int main(int argc, char **argv) {
         return 1;
     vla_hip_dims d;
     vla_hip_get_dims(m, &d);
-    fprintf(stderr, "vla-hip: loaded in %.0f ms (%d view(s), %d tokens)\n", vla_now_ms() - tl,
-            in.n_views, in.n_tokens);
+    fprintf(stderr,
+            "vla-hip: loaded in %.0f ms (%d view(s), %d tokens, chunk=%d steps=%d)\n",
+            vla_now_ms() - tl, in.n_views, in.n_tokens, d.chunk, d.num_steps);
 
     float *act = malloc((size_t)d.chunk * d.max_action_dim * sizeof(float));
     vla_hip_stats st;

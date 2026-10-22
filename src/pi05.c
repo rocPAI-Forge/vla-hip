@@ -704,6 +704,25 @@ pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts 
     const char *ek = getenv("VLA_HIP_ATTN_KVT");
     m->kvt = !m->attn_f32 && vk_have_wmma() && !(ek && !strcmp(ek, "0"));
     load_config(m);
+    /* Bench-only overrides (GGUF defaults: chunk=50, num_steps=10 for pi05-libero). */
+    const char *ec = getenv("VLA_HIP_CHUNK");
+    if (ec && *ec) {
+        const int c = atoi(ec);
+        if (c < 1 || c > m->chunk) {
+            fprintf(stderr, "vla-hip(pi05): VLA_HIP_CHUNK=%d invalid (1..%d)\n", c, m->chunk);
+            exit(2);
+        }
+        m->chunk = c;
+    }
+    const char *es = getenv("VLA_HIP_STEPS");
+    if (es && *es) {
+        const int s = atoi(es);
+        if (s < 1 || s > m->steps) {
+            fprintf(stderr, "vla-hip(pi05): VLA_HIP_STEPS=%d invalid (1..%d)\n", s, m->steps);
+            exit(2);
+        }
+        m->steps = s;
+    }
     load_weights(m);
     alloc_activations(m);
     CHECK_HIP(hipDeviceSynchronize());
@@ -859,8 +878,10 @@ static int upload_inputs(pi05_model *m, const vla_inputs_host *in) {
         fprintf(stderr, "vla-hip(pi05): %d tokens, expected 1..%d\n", n_lang, m->n_lang);
         return -1;
     }
-    if (in->n_noise != m->chunk * m->max_action) {
-        fprintf(stderr, "vla-hip(pi05): noise size mismatch\n");
+    /* Allow a longer noise file when VLA_HIP_CHUNK shortens the horizon; use the first rows. */
+    if (in->n_noise < m->chunk * m->max_action) {
+        fprintf(stderr, "vla-hip(pi05): noise size mismatch (need >= %d, got %d)\n",
+                m->chunk * m->max_action, in->n_noise);
         return -1;
     }
     const size_t img = (size_t)m->side * m->side * 3;
