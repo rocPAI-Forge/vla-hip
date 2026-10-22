@@ -17,4 +17,12 @@ if ! cmp -s "$TMP/graph.f32" "$TMP/eager.f32"; then
     echo "gate(pi05): graph and eager differ -> FAIL"
     exit 1
 fi
+# opt-in int8 expert weights: same bar against the same CPU reference
+VLA_HIP_EXPERT_I8=1 ./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/i8.f32" >/dev/null 2>&1
+VLA_HIP_EXPERT_I8=1 ./vla-hip --gguf "$M" --inputs "$D" --out "$TMP/i8e.f32" --no-graph >/dev/null 2>&1
+$PY tests/compare.py "$D/ref.f32" "$TMP/i8.f32" --label pi05_2v_expert_i8
+if ! cmp -s "$TMP/i8.f32" "$TMP/i8e.f32"; then
+    echo "gate(pi05): expert_i8 graph and eager differ -> FAIL"
+    exit 1
+fi
 echo "gate(pi05): PASS"

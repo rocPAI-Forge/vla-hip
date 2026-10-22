@@ -521,7 +521,8 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
                    const uint16_t *__restrict__ X, int ldx, float *__restrict__ Y, int ldy, int N,
                    int K, int T, float beta) {
     using F = wfrag<WT>;
-    __shared__ float red[KS][RF * 16][17];
+    constexpr int PH = KS > 4 ? 4 : KS;
+    __shared__ float red[PH][RF * 16][17];
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int c = lane & 15, rowg = lane >> 4;
     const int nt0 = blockIdx.x * NF, KT = K / 16;
@@ -618,26 +619,45 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
                 cur[j] = nxt[j];
         }
     }
+    /* PH waves at a time through LDS; the sum stays red[0] + red[1] + ... in wave order */
+    constexpr int NI = (RF * 256 + KS * 32 - 1) / (KS * 32);
 #pragma unroll
     for (int j = 0; j < NF; ++j) {
-        if (j)
+        float sum[NI];
+#pragma unroll
+        for (int p = 0; p < KS; p += PH) {
+            if (j || p)
+                __syncthreads();
+            if (wave >= p && wave < p + PH) {
+#pragma unroll
+                for (int f = 0; f < RF; ++f)
+#pragma unroll
+                    for (int i = 0; i < 8; ++i)
+                        red[wave - p][f * 16 + 2 * i + rowg][c] = acc[f][j][i];
+            }
             __syncthreads();
 #pragma unroll
-        for (int f = 0; f < RF; ++f)
+            for (int n = 0; n < NI; ++n) {
+                const int idx = threadIdx.x + n * KS * 32;
+                if (idx < T * 16) {
+                    const int r = idx / 16, cc = idx % 16;
 #pragma unroll
-            for (int i = 0; i < 8; ++i)
-                red[wave][f * 16 + 2 * i + rowg][c] = acc[f][j][i];
-        __syncthreads();
-        for (int idx = threadIdx.x; idx < T * 16; idx += KS * 32) {
-            const int r = idx / 16, cc = idx % 16;
-            float sum = red[0][r][cc];
+                    for (int w = 0; w < PH; ++w)
+                        sum[n] = p == 0 && w == 0 ? red[0][r][cc] : sum[n] + red[w][r][cc];
+                }
+            }
+        }
 #pragma unroll
-            for (int w = 1; w < KS; ++w)
-                sum += red[w][r][cc];
-            if constexpr (sizeof(WT) == 1)
-                sum *= wscale[(nt0 + j) * 16 + cc];
-            float *y = Y + (size_t)r * ldy + (nt0 + j) * 16 + cc;
-            *y = beta != 0.0f ? *y + sum : sum;
+        for (int n = 0; n < NI; ++n) {
+            const int idx = threadIdx.x + n * KS * 32;
+            if (idx < T * 16) {
+                const int r = idx / 16, cc = idx % 16;
+                float v = sum[n];
+                if constexpr (sizeof(WT) == 1)
+                    v *= wscale[(nt0 + j) * 16 + cc];
+                float *y = Y + (size_t)r * ldy + (nt0 + j) * 16 + cc;
+                *y = beta != 0.0f ? *y + v : v;
+            }
         }
     }
 }

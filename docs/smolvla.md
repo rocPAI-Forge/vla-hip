@@ -17,8 +17,8 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|---------------------------|---------|
-| front  | 1 | **44.2** | 315.7 | **7.1x** |
-| rand2v | 2 | **60.4** | 552.7 | **9.2x** |
+| front  | 1 | **43.0** | 315.7 | **7.3x** |
+| rand2v | 2 | **58.2** | 552.7 | **9.5x** |
 
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
@@ -26,6 +26,9 @@ those ranges the speedup is 6.0-7.1x for one camera and 8.3-9.2x for two. The
 GPU varies by under 1 ms.
 
 ### Phase breakdown
+
+(Measured on the 44.2 / 60.4 ms build; the later packed-GEMM change only
+shortens denoise.)
 
 How each side is split:
 
@@ -93,6 +96,7 @@ reduction orders), and the gate checks that on every case.
 | packed prefix LM and `mm_fc`, tiled vision GEMM configs | 46.3 | 69.8 |
 | vision: fused GEMM epilogues, fp16-input flash attention | 45.0 | 62.0 |
 | tiled GEMM: no scratch, 64x64 BK64 configs for vision shapes | 44.2 | 60.4 |
+| packed GEMM: double-buffered unconditional loads, half-size LDS reduction (bitwise) | 43.0 | 58.2 |
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 

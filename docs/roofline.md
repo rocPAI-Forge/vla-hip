@@ -16,7 +16,7 @@ hipcc -O3 --offload-arch=gfx1151 -o /tmp/hw_probe bench/roofline/hw_probe.hip
 # 2. Per-op roofline of a model, from its GGUF metadata
 make HIP_ARCH=gfx1151 tests/test_kernels
 python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
-    --measure tests/test_kernels --e2e-ms 172 --svg docs/img/MODEL_roofline.svg
+    --measure tests/test_kernels --e2e-ms 167 --svg docs/img/MODEL_roofline.svg
 ```
 
 `roofline.py` builds the GEMM and attention list from GGUF keys (one
@@ -50,7 +50,7 @@ the ridge drops to ~46 FLOP/byte.
 Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
 each). There is no FP8 WMMA on gfx1151.
 
-## pi05 (2 views, 50 tokens, 10 steps): 172 ms measured, 91 ms floor
+## pi05 (2 views, 50 tokens, 10 steps): 167 ms measured (154 with int8 expert), 91 ms floor
 
 ![pi05 roofline](img/pi05_roofline.svg)
 
@@ -61,11 +61,11 @@ GEMM columns from `--bench-shape` / `--bench-packed` with random operands
 |-------|---------:|------------------:|-------|-----------------|
 | vision (SigLIP 27L, 512 tokens) | 9.7 | 17.4 | compute | 21–27 TFLOP/s (42–56%) |
 | prefix (Gemma-2B 18L, T=562) | 46.6 | 86.4 | compute / power | 25–31 TFLOP/s (51–64%) |
-| denoise (expert 18L × 10, T=50) | 30.6 | 34.5 | DRAM | 71–95% of 235 GB/s |
+| denoise (expert 18L × 10, T=50) | 30.6 (int8: ~17) | 31.8 (int8: 19.4) | DRAM | 75–90% of 235 GB/s; int8 also compute-limited at T=50 (see [pi05.md](pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)) |
 | attention (all phases) | 3.3 | ~18 (profile) | mixed | latency-bound |
 | launch (~2,330 kernels) | 4.1 | | | |
 
-The graph is at 50% of the floor (87 ms) and 47% with the launch floor added.
+The graph is at 52% of the floor (87 ms) and 49% with the launch floor added.
 Before the roofline pass it was 219 ms; the fixes it led to are in the pi05
 ledger. Where the remaining gap is:
 
@@ -117,14 +117,14 @@ the WMMA lane-half swap via per-lane LDS addresses instead of `v_cndmask`
 (breaks the LDS broadcast between the two lane halves: 1.1–1.7× slower),
 128×256 / 256×128 tiles for gate/up (slower).
 
-## SmolVLA (2 views, 48 tokens, 10 steps): 60.4 ms measured, 32 ms floor
+## SmolVLA (2 views, 48 tokens, 10 steps): 58.2 ms measured, 32 ms floor
 
 ![smolvla roofline](img/smolvla_roofline.svg)
 
 Every SmolVLA phase except vision is memory-bound (AI 40–130 FLOP/byte), and
 the model is small enough that launch count and per-kernel latency dominate:
-4,189 kernels per inference × 1.75 µs ≈ 7 ms of the 60 ms is launch floor alone
-(floor 24 ms + 7 ms launch = 52% of roofline).
+4,189 kernels per inference × 1.75 µs ≈ 7 ms of the 58 ms is launch floor alone
+(floor 24 ms + 7 ms launch = 54% of roofline).
 The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
