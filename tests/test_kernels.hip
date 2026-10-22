@@ -239,6 +239,54 @@ static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
     report(what, rc ? 1.0 : mr, 6e-3);
 }
 
+/* Int8 packed GEMM against a double reference on the dequantized weights. */
+static void test_gemm_i8(int T, int N, int K, float beta) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * K), y0((size_t)T * N);
+    for (auto &v : w) v = frand() * 0.05f;
+    for (auto &v : x) v = frand();
+    for (auto &v : y0) v = frand();
+    std::vector<uint16_t> wb(w.size()), xb(x.size());
+    for (size_t i = 0; i < w.size(); ++i) wb[i] = to_bf16(w[i]);
+    for (size_t i = 0; i < x.size(); ++i) { xb[i] = to_bf16(x[i]); x[i] = from_bf16(xb[i]); }
+    uint16_t *dw = dev(wb), *dx = dev(xb);
+    uint8_t *dp;
+    float *ds, *dy = dev(y0);
+    CK(hipMalloc(&dp, wb.size()));
+    CK(hipMalloc(&ds, N * 4));
+    int rc = vk_quant_pack_i8(dw, dp, ds, N, K, 0);
+    if (!rc)
+        rc = vk_gemm_i8_packed(dp, ds, dx, K, dy, N, N, K, T, beta, 0);
+    CK(hipDeviceSynchronize());
+    std::vector<float> y(y0.size()), sc(N);
+    std::vector<uint8_t> p(wb.size());
+    CK(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+    CK(hipMemcpy(sc.data(), ds, N * 4, hipMemcpyDeviceToHost));
+    CK(hipMemcpy(p.data(), dp, p.size(), hipMemcpyDeviceToHost));
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dp)); CK(hipFree(ds)); CK(hipFree(dy));
+    /* unpack and check the quantization itself: |q * s - w| <= s / 2 */
+    double mq = 0, mr = 0, scale = 0;
+    for (int n = 0; n < N; ++n)
+        for (int k = 0; k < K; ++k) {
+            const size_t i = ((size_t)(n / 16) * (K / 16) + k / 16) * 256 + (n % 16) * 16 + k % 16;
+            const float wq = ((int)p[i] - 128) * sc[n];
+            const float wr = from_bf16(wb[(size_t)n * K + k]);
+            mq = fmax(mq, fabs(wq - wr) / sc[n]);
+            w[(size_t)n * K + k] = wq;
+        }
+    for (int t = 0; t < T; ++t)
+        for (int n = 0; n < N; ++n) {
+            double s = 0;
+            for (int k = 0; k < K; ++k) s += (double)x[(size_t)t * K + k] * w[(size_t)n * K + k];
+            s += beta != 0.f ? y0[(size_t)t * N + n] : 0.0;
+            scale = fmax(scale, fabs(s));
+            mr = fmax(mr, fabs(y[(size_t)t * N + n] - s));
+        }
+    char what[96];
+    snprintf(what, sizeof what, "gemm_i8 T=%d N=%d K=%d beta=%g quant_err=%.3f%s", T, N, K, beta,
+             mq, rc || mq > 0.5001 ? " (bad quant)" : "");
+    report(what, rc || mq > 0.5001 ? 1.0 : mr / scale, 5e-7 * sqrt((double)K));
+}
+
 /* Effective weight bandwidth of the T <= 64 GEMM at the denoise shapes. */
 static int g_packed = 1;
 static void gemm_any(const uint16_t *w, const uint16_t *x, int ldx, float *y, int N, int K, int T) {
@@ -272,6 +320,50 @@ static void bench_gemm(int T, int N, int K) {
            wb.size() * 2.0 / us * 1e-3);
     for (auto p : ws) CK(hipFree(p));
     CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
+}
+
+/* bf16 vs int8 packed weights on random data, rotating copies past the 32 MB cache. */
+static void bench_wq(int T, int N, int K) {
+    std::vector<uint16_t> wb((size_t)N * K), xb((size_t)T * K);
+    for (auto &v : wb) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> y((size_t)T * N, 0.f);
+    uint16_t *dx = dev(xb);
+    float *dy = dev(y), *ds;
+    CK(hipMalloc(&ds, N * 4));
+    const int copies = (int)(256.0e6 / (wb.size() * 1.0)) + 1;
+    std::vector<uint16_t *> wp(copies);
+    std::vector<uint8_t *> qp(copies);
+    for (int c = 0; c < copies; ++c) {
+        uint16_t *w = dev(wb, 0);
+        CK(hipMalloc(&wp[c], wb.size() * 2));
+        CK(hipMalloc(&qp[c], wb.size()));
+        vk_pack_bf16(w, wp[c], N, K, 0);
+        vk_quant_pack_i8(w, qp[c], ds, N, K, 0);
+        CK(hipDeviceSynchronize());
+        CK(hipFree(w));
+    }
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    for (int q = 0; q < 2; ++q) {
+        auto run = [&](int i) {
+            if (q) vk_gemm_i8_packed(qp[i % copies], ds, dx, K, dy, N, N, K, T, 0.f, 0);
+            else vk_gemm_bf16_packed(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
+        };
+        for (int i = 0; i < copies; ++i) run(i);
+        const int iters = copies * 8;
+        CK(hipEventRecord(a, 0));
+        for (int i = 0; i < iters; ++i) run(i);
+        CK(hipEventRecord(b, 0));
+        CK(hipEventSynchronize(b));
+        float ms;
+        CK(hipEventElapsedTime(&ms, a, b));
+        const double us = ms * 1e3 / iters;
+        printf("bench packed_%s T=%d N=%-5d K=%-5d %7.2f us  %6.1f GB/s\n", q ? "i8  " : "bf16",
+               T, N, K, us, wb.size() * (q ? 1.0 : 2.0) / us * 1e-3);
+    }
+    for (int c = 0; c < copies; ++c) { CK(hipFree(wp[c])); CK(hipFree(qp[c])); }
+    CK(hipFree(dx)); CK(hipFree(dy)); CK(hipFree(ds));
 }
 
 __global__ void k_read_bw(const uint4 *p, size_t n, unsigned *out) {
@@ -390,6 +482,14 @@ int main(int argc, char **argv) {
         bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--bench-i8")) {
+        /* pi05 expert: qkv, o, gate|up, down at T = chunk */
+        bench_wq(50, 2560, 1024);
+        bench_wq(50, 1024, 2048);
+        bench_wq(50, 8192, 1024);
+        bench_wq(50, 1024, 4096);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench-attn-wide")) {
         bench_attn_wide(400, 612, 256, 8);  /* pi05 denoise: 50 x 8 heads over prefix + chunk */
         bench_attn_wide(4496, 562, 256, 8); /* pi05 prefix: 562 x 8 heads */
@@ -468,6 +568,11 @@ int main(int argc, char **argv) {
     test_gemm(177, 1600, 960, 960, 0.f, 2);
     test_gemm(128, 960, 12288, 12288, 0.f, 2);
     test_gemm(65, 48, 64, 64, 1.f, 2);
+    test_gemm_i8(50, 2560, 1024, 0.f);
+    test_gemm_i8(50, 1024, 4096, 1.f);
+    test_gemm_i8(7, 48, 64, 0.f);
+    test_gemm_i8(50, 48, 96, 1.f);
+    test_gemm_i8(113, 960, 2560, 0.f);
     test_gemm(50, 480, 960, 960, 0.f, 1);
     test_gemm(1024, 768, 768, 768, 0.f, 1);
     test_gemm(113, 320, 320, 320, 0.f, 1);

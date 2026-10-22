@@ -42,6 +42,8 @@
 typedef struct {
     /* bf16, converted from GGUF F32; wqkv = [q|k|v] rows, wgu = [gate|up] rows */
     uint16_t *wqkv, *wo, *wgu, *wdown;
+    /* expert with VLA_HIP_EXPERT_I8: the w* buffers hold vk_quant_pack_i8 bytes */
+    float *sqkv, *so, *sgu, *sdown;
     float *ln_in, *ln_post;
 } gemma_layer;
 
@@ -58,6 +60,7 @@ struct pi05_model {
     hipblasHandle_t blas;
     int use_blas;
     int packed;   /* expert bf16 weights are fragment-major (vk_pack_bf16) */
+    int expert_i8; /* VLA_HIP_EXPERT_I8=1: expert weights int8 per-row (vk_quant_pack_i8) */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 SGEMM attention instead of fp16 flash */
 
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
@@ -211,6 +214,19 @@ static uint16_t *pack_bf16(pi05_model *m, uint16_t *W, int N, int K) {
     return P;
 }
 
+/* Replaces a device bf16 [N][K] matrix with packed int8 + per-row scales. */
+static uint16_t *pack_i8(pi05_model *m, uint16_t *W, int N, int K, float **scale) {
+    uint8_t *P = dmalloc((size_t)N * K);
+    *scale = dmalloc((size_t)N * 4);
+    if (vk_quant_pack_i8(W, P, *scale, N, K, m->stream)) {
+        fprintf(stderr, "vla-hip(pi05): cannot quantize %dx%d weight\n", N, K);
+        exit(2);
+    }
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    CHECK_HIP(hipFree(W));
+    return (uint16_t *)P;
+}
+
 static uint16_t *up_bf16(pi05_model *m, const char *name, int64_t in) {
     const gguf_tensor *t = need_t(m, name);
     if (t->type != GGUF_T_BF16 || t->ne[0] != in) {
@@ -244,17 +260,20 @@ static void gemm_pl(pi05_model *m, const uint16_t *W, int ldw, const uint16_t *X
                              HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
 }
 
-/* GEMM on an expert weight that pack_bf16 may have repacked. */
-static void gemm_pk(pi05_model *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y,
-                    int ldy, int out, int in, int T, float beta) {
+/* GEMM on an expert weight that pack_bf16 / pack_i8 (scale != NULL) may have repacked. */
+static void gemm_pk(pi05_model *m, const uint16_t *W, const float *scale, const uint16_t *X,
+                    int ldx, float *Y, int ldy, int out, int in, int T, float beta) {
     if (!m->packed) {
         gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
         return;
     }
     for (int r = 0; r < T; r += 128) {
         const int t = T - r < 128 ? T - r : 128;
-        if (vk_gemm_bf16_packed(W, X + (size_t)r * ldx, ldx, Y + (size_t)r * ldy, ldy, out, in, t,
-                                beta, m->stream)) {
+        const uint16_t *x = X + (size_t)r * ldx;
+        float *y = Y + (size_t)r * ldy;
+        if (scale ? vk_gemm_i8_packed((const uint8_t *)W, scale, x, ldx, y, ldy, out, in, t, beta,
+                                      m->stream)
+                  : vk_gemm_bf16_packed(W, x, ldx, y, ldy, out, in, t, beta, m->stream)) {
             fprintf(stderr, "vla-hip(pi05): packed GEMM %dx%d (T=%d) unsupported\n", out, in, t);
             exit(3);
         }
@@ -556,7 +575,13 @@ static void load_weights(pi05_model *m) {
         snprintf(a, sizeof a, "vlm.blk.%d.ffn_norm.weight", i);
         P->ln_post = up_gemma_norm(m, a, m->hidden);
 
-        if (m->packed) {
+        if (m->expert_i8) {
+            gemma_layer *E = &m->ex[i];
+            E->wqkv  = pack_i8(m, E->wqkv, qkv_n, m->ex_h, &E->sqkv);
+            E->wo    = pack_i8(m, E->wo, m->ex_h, qf_dim(m), &E->so);
+            E->wgu   = pack_i8(m, E->wgu, 2 * m->ex_inter, m->ex_h, &E->sgu);
+            E->wdown = pack_i8(m, E->wdown, m->ex_h, m->ex_inter, &E->sdown);
+        } else if (m->packed) {
             gemma_layer *E = &m->ex[i];
             E->wqkv  = pack_bf16(m, E->wqkv, qkv_n, m->ex_h);
             E->wo    = pack_bf16(m, E->wo, m->ex_h, qf_dim(m));
@@ -650,6 +675,8 @@ pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts 
     const char *eb = getenv("VLA_HIP_BLAS");
     m->use_blas = eb && *eb && strcmp(eb, "0");
     m->packed = !m->use_blas && vk_have_wmma();
+    const char *ei = getenv("VLA_HIP_EXPERT_I8");
+    m->expert_i8 = m->packed && ei && *ei && strcmp(ei, "0");
     const char *ea = getenv("VLA_HIP_ATTN_F32");
     m->attn_f32 = m->use_blas || (ea && *ea && strcmp(ea, "0"));
     load_config(m);
@@ -685,9 +712,9 @@ static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
 static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
     hipStream_t s = m->stream;
     const int gu = 2 * m->ex_inter;
-    gemm_pk(m, L->wgu, m->d_exb, m->ex_h, m->d_mlp, gu, gu, m->ex_h, rows, 0.f);
+    gemm_pk(m, L->wgu, L->sgu, m->d_exb, m->ex_h, m->d_mlp, gu, gu, m->ex_h, rows, 0.f);
     vk_geglu_cat_bf16(m->d_mlp, m->d_exb, m->ex_inter, rows, m->ex_inter, s);
-    gemm_pk(m, L->wdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
+    gemm_pk(m, L->wdown, L->sdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
             0.f);
 }
 
@@ -778,12 +805,12 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             const float *mod_f = m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * E3;
             vk_add_adarms(m->d_h, gate ? m->d_hn : NULL, gate, mod_a, NULL, m->d_exb, m->chunk,
                           m->ex_h, m->rms_eps, s);
-            gemm_pk(m, E->wqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h, m->chunk, 0.f);
+            gemm_pk(m, E->wqkv, E->sqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h, m->chunk, 0.f);
             vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_suf, m->chunk, m->n_q, m->n_kv,
                             m->head_dim, m->d_q, qf, m->d_pk[l] + (size_t)np * kv,
                             m->d_pv[l] + (size_t)np * kv, kv, s);
             attn_lm(m, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
-            gemm_pk(m, E->wo, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
+            gemm_pk(m, E->wo, E->so, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
             vk_add_adarms(m->d_h, m->d_hn, mod_a + 2 * m->ex_h, mod_f, NULL, m->d_exb, m->chunk,
                           m->ex_h, m->rms_eps, s);
             ex_mlp(m, E, m->chunk);

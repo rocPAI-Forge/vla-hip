@@ -418,6 +418,40 @@ __global__ void k_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K) {
     P[i] = W[(int64_t)(nt * 16 + c) * K + kt * 16 + kk];
 }
 
+/*
+ * Same fragment-major order with one byte per weight: u = q + 128 for
+ * q = rint(w / scale[n]) in [-127, 127], scale[n] = max_k |w[n][k]| / 127.
+ */
+__global__ void k_absmax_rows(const uint16_t *W, int K, float *scale) {
+    __shared__ float red[256];
+    const uint16_t *w = W + (size_t)blockIdx.x * K;
+    float m = 0.f;
+    for (int k = threadIdx.x; k < K; k += 256)
+        m = fmaxf(m, fabsf(__uint_as_float((uint32_t)w[k] << 16)));
+    red[threadIdx.x] = m;
+    __syncthreads();
+    for (int o = 128; o > 0; o >>= 1) {
+        if ((int)threadIdx.x < o)
+            red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + o]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0)
+        scale[blockIdx.x] = red[0] > 0.f ? red[0] / 127.f : 1.f;
+}
+
+__global__ void k_pack_i8(const uint16_t *W, const float *scale, uint8_t *P, int N, int K) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)N * K)
+        return;
+    const int kk = (int)(i % 16), c = (int)((i / 16) % 16);
+    const int64_t tile = i / 256;
+    const int kt = (int)(tile % (K / 16)), nt = (int)(tile / (K / 16));
+    const int n = nt * 16 + c;
+    const float w = __uint_as_float((uint32_t)W[(int64_t)n * K + kt * 16 + kk] << 16);
+    const float q = fminf(fmaxf(rintf(w / scale[n]), -127.f), 127.f);
+    P[i] = (uint8_t)((int)q + 128);
+}
+
 __device__ __forceinline__ v16s ld_v16(const uint16_t *p) {
     const uint4 lo = reinterpret_cast<const uint4 *>(p)[0];
     const uint4 hi = reinterpret_cast<const uint4 *>(p)[1];
@@ -431,24 +465,68 @@ __device__ __forceinline__ v16s ld_v16(const uint16_t *p) {
     return r;
 }
 
+/* Packed weight fragments: bf16 loads as is; int8 stays 16 bytes until the MMA. */
+template <typename WT> struct wfrag;
+template <> struct wfrag<uint16_t> {
+    using raw = v16s;
+    static __device__ __forceinline__ raw load(const uint16_t *p) { return ld_v16(p); }
+    static __device__ __forceinline__ v16s bf16(raw r) { return r; }
+};
+template <> struct wfrag<uint8_t> {
+    using raw = uint4;
+    static __device__ __forceinline__ raw load(const uint8_t *p) {
+        return *reinterpret_cast<const uint4 *>(p);
+    }
+    /*
+     * Byte u becomes the f32 2^23 + u with one v_perm; subtracting 2^23 + 128
+     * leaves u - 128 in [-127, 127], exact in f32 and in its bf16 upper half.
+     */
+    static __device__ __forceinline__ v16s bf16(raw r) {
+        const uint32_t w[4] = { r.x, r.y, r.z, r.w };
+        uint32_t o[8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const float f0 =
+                    __uint_as_float(__builtin_amdgcn_perm(0x4b000000u, w[i], 0x070c0c00u | 2 * h)) -
+                    8388736.f;
+                const float f1 = __uint_as_float(__builtin_amdgcn_perm(
+                                     0x4b000000u, w[i], 0x070c0c00u | (2 * h + 1))) -
+                                 8388736.f;
+                o[2 * i + h] =
+                    __builtin_amdgcn_perm(__float_as_uint(f1), __float_as_uint(f0), 0x07060302u);
+            }
+        v16s v;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            v[2 * i] = (short)(o[i] & 0xffffu);
+            v[2 * i + 1] = (short)(o[i] >> 16);
+        }
+        return v;
+    }
+};
+
 /*
  * Y[T][N] (+)= X[T][K] . W^T from packed W, T <= RF * 16. A block owns NF
  * adjacent 16-column tiles on KS waves taking interleaved k16 tiles; each
  * activation fragment feeds NF MMAs, and the next weight tiles are in flight
  * while the current ones are multiplied. Wave partials are summed in a fixed
- * order through LDS, one column tile at a time.
+ * order through LDS, one column tile at a time. int8 weights (WT = uint8_t)
+ * are widened to bf16 in registers and the sum is scaled per column.
  */
-template <int KS, int RF, int NF>
+template <int KS, int RF, int NF, typename WT = uint16_t>
 __global__ void __launch_bounds__(KS * 32)
-k_gemm_bf16_packed(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
-                   float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
+k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
+                   const uint16_t *__restrict__ X, int ldx, float *__restrict__ Y, int ldy, int N,
+                   int K, int T, float beta) {
+    using F = wfrag<WT>;
     __shared__ float red[KS][RF * 16][17];
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int c = lane & 15, rowg = lane >> 4;
     const int nt0 = blockIdx.x * NF, KT = K / 16;
-    const uint16_t *pb = P + (size_t)nt0 * KT * 256 + c * 16;
+    const WT *pb = P + (size_t)nt0 * KT * 256 + c * 16;
     const size_t tile_stride = (size_t)KT * 256;
-    const int nrf = (T + 15) / 16;
     const uint16_t *xr[RF];
 #pragma unroll
     for (int f = 0; f < RF; ++f)
@@ -461,35 +539,84 @@ k_gemm_bf16_packed(const uint16_t *__restrict__ P, const uint16_t *__restrict__ 
         for (int j = 0; j < NF; ++j)
             acc[f][j] = (v8f){};
 
-    v16s cur[NF];
-    if (wave < KT) {
+    auto mma1 = [&](const v16s *a, const typename F::raw *b, int nrf) {
 #pragma unroll
-        for (int j = 0; j < NF; ++j)
-            cur[j] = ld_v16(pb + j * tile_stride + (size_t)wave * 256);
-    }
-    for (int kt = wave; kt < KT; kt += KS) {
-        v16s a[RF];
+        for (int j = 0; j < NF; ++j) {
+            const v16s bj = F::bf16(b[j]);
 #pragma unroll
-        for (int f = 0; f < RF; ++f)
-            if (f < nrf)
-                a[f] = ld_v16(xr[f] + kt * 16);
-        v16s nxt[NF];
-        if (kt + KS < KT) {
-#pragma unroll
-            for (int j = 0; j < NF; ++j)
-                nxt[j] = ld_v16(pb + j * tile_stride + (size_t)(kt + KS) * 256);
+            for (int f = 0; f < RF; ++f)
+                if (f < nrf)
+                    acc[f][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[f], bj, acc[f][j]);
         }
+    };
+    constexpr int KU = sizeof(WT) == 1 ? 2 : 1;
+    if constexpr (RF * NF * KU <= 8) {
+        /*
+         * Two register sets alternate (a copy between iterations would wait for
+         * the prefetch), and every load is unconditional: rows are clamped and
+         * a prefetch past the end re-reads the current tile. A load under a
+         * branch makes the compiler wait for vmcnt(0) and drain the prefetch.
+         * int8 steps take KU = 2 adjacent k16 tiles so a wave keeps as many
+         * weight bytes in flight as with bf16.
+         */
+        const int KTU = KT / KU;
+        typename F::raw b0[KU][NF], b1[KU][NF];
+        v16s a0[KU][RF], a1[KU][RF];
+        auto load = [&](typename F::raw(&b)[KU][NF], v16s(&a)[KU][RF], int ku) {
 #pragma unroll
-        for (int f = 0; f < RF; ++f)
-            if (f < nrf) {
+            for (int u = 0; u < KU; ++u) {
 #pragma unroll
                 for (int j = 0; j < NF; ++j)
-                    acc[f][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[f], cur[j],
-                                                                           acc[f][j]);
-            }
+                    b[u][j] = F::load(pb + j * tile_stride + (size_t)(ku * KU + u) * 256);
 #pragma unroll
-        for (int j = 0; j < NF; ++j)
-            cur[j] = nxt[j];
+                for (int f = 0; f < RF; ++f)
+                    a[u][f] = ld_v16(xr[f] + (ku * KU + u) * 16);
+            }
+        };
+        auto mma = [&](const v16s(&a)[KU][RF], const typename F::raw(&b)[KU][NF]) {
+#pragma unroll
+            for (int u = 0; u < KU; ++u)
+                mma1(a[u], b[u], RF);
+        };
+        if (wave < KTU) {
+            load(b0, a0, wave);
+            for (int kt = wave;; kt += 2 * KS) {
+                const int k1 = kt + KS < KTU ? kt + KS : kt;
+                load(b1, a1, k1);
+                mma(a0, b0);
+                if (kt + KS >= KTU)
+                    break;
+                load(b0, a0, k1 + KS < KTU ? k1 + KS : k1);
+                mma(a1, b1);
+                if (k1 + KS >= KTU)
+                    break;
+            }
+        }
+    } else {
+        const int nrf = (T + 15) / 16;
+        typename F::raw cur[NF];
+        if (wave < KT) {
+#pragma unroll
+            for (int j = 0; j < NF; ++j)
+                cur[j] = F::load(pb + j * tile_stride + (size_t)wave * 256);
+        }
+        for (int kt = wave; kt < KT; kt += KS) {
+            v16s a[RF];
+#pragma unroll
+            for (int f = 0; f < RF; ++f)
+                if (f < nrf)
+                    a[f] = ld_v16(xr[f] + kt * 16);
+            typename F::raw nxt[NF];
+            if (kt + KS < KT) {
+#pragma unroll
+                for (int j = 0; j < NF; ++j)
+                    nxt[j] = F::load(pb + j * tile_stride + (size_t)(kt + KS) * 256);
+            }
+            mma1(a, cur, nrf);
+#pragma unroll
+            for (int j = 0; j < NF; ++j)
+                cur[j] = nxt[j];
+        }
     }
 #pragma unroll
     for (int j = 0; j < NF; ++j) {
@@ -507,6 +634,8 @@ k_gemm_bf16_packed(const uint16_t *__restrict__ P, const uint16_t *__restrict__ 
 #pragma unroll
             for (int w = 1; w < KS; ++w)
                 sum += red[w][r][cc];
+            if constexpr (sizeof(WT) == 1)
+                sum *= wscale[(nt0 + j) * 16 + cc];
             float *y = Y + (size_t)r * ldy + (nt0 + j) * 16 + cc;
             *y = beta != 0.0f ? *y + sum : sum;
         }
@@ -1403,10 +1532,27 @@ extern "C" int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStr
 #endif
 }
 
-extern "C" int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
-                                   int ldy, int N, int K, int T, float beta, hipStream_t s) {
+extern "C" int vk_quant_pack_i8(const uint16_t *W, uint8_t *P, float *scale, int N, int K,
+                                hipStream_t s) {
 #if VLA_HAVE_WMMA
-    if (N % 16 || K % 16 || T <= 0 || T > 192 || ldx % 8 || ((uintptr_t)X & 15))
+    if (N % 16 || K % 16)
+        return -1;
+    const int64_t n = (int64_t)N * K;
+    k_absmax_rows<<<N, 256, 0, s>>>(W, K, scale);
+    k_pack_i8<<<(unsigned)((n + 255) / 256), 256, 0, s>>>(W, scale, P, N, K);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)W; (void)P; (void)scale; (void)N; (void)K; (void)s;
+    return -1;
+#endif
+}
+
+#if VLA_HAVE_WMMA
+template <typename WT>
+static int gemm_packed(const WT *P, const float *wscale, const uint16_t *X, int ldx, float *Y,
+                       int ldy, int N, int K, int T, float beta, hipStream_t s) {
+    if (N % 16 || K % (16 * (int)sizeof(WT)) || T <= 0 || T > 192 || ldx % 8 ||
+        ((uintptr_t)X & 15))
         return -1;
     static int cfg = -1;
     if (cfg < 0) {
@@ -1416,8 +1562,8 @@ extern "C" int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx
     /* VLA_HIP_PACKED_CFG picks a variant for tuning; 0 is the measured default */
     const int nt = N / 16;
 #define PK(KS, RF, NF) \
-    k_gemm_bf16_packed<KS, RF, NF><<<(unsigned)(nt / NF), KS * 32, 0, s>>>(P, X, ldx, Y, ldy, N, \
-                                                                           K, T, beta)
+    k_gemm_bf16_packed<KS, RF, NF, WT><<<(unsigned)(nt / NF), KS * 32, 0, s>>>( \
+        P, wscale, X, ldx, Y, ldy, N, K, T, beta)
     if (T > 128) {
         PK(4, 12, 1);
     } else if (T > 64) {
@@ -1432,9 +1578,28 @@ extern "C" int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx
     }
 #undef PK
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+#endif
+
+extern "C" int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
+                                   int ldy, int N, int K, int T, float beta, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_packed(P, (const float *)NULL, X, ldx, Y, ldy, N, K, T, beta, s);
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_i8_packed(const uint8_t *P, const float *scale, const uint16_t *X, int ldx,
+                                 float *Y, int ldy, int N, int K, int T, float beta,
+                                 hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_packed(P, scale, X, ldx, Y, ldy, N, K, T, beta, s);
+#else
+    (void)P; (void)scale; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T;
+    (void)beta; (void)s;
     return -1;
 #endif
 }

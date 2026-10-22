@@ -195,6 +195,16 @@ int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s);
 int vk_gemm_bf16_packed(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy, int N,
                         int K, int T, float beta, hipStream_t s);
 
+/*
+ * Weight-only int8: per-row symmetric scale[n] = max|W[n]| / 127, P holds
+ * rint(W / scale) + 128 in the same fragment-major order (N * K bytes).
+ */
+int vk_quant_pack_i8(const uint16_t *W, uint8_t *P, float *scale, int N, int K, hipStream_t s);
+
+/* vk_gemm_bf16_packed on vk_quant_pack_i8 weights: Y = scale[n] * (X . Q^T). */
+int vk_gemm_i8_packed(const uint8_t *P, const float *scale, const uint16_t *X, int ldx, float *Y,
+                      int ldy, int N, int K, int T, float beta, hipStream_t s);
+
 /* Same contract in f32 (no shape limits, no tail reads). */
 int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                 float beta, hipStream_t s);
