@@ -440,6 +440,9 @@ static void bench_big(int T, int N, int K) {
     /* BENCH_PADX / BENCH_PADW: extra elements per X / W row */
     const char *px = getenv("BENCH_PADX"), *pw = getenv("BENCH_PADW");
     const int ldx = K + (px ? atoi(px) : 0), ldw = K + (pw ? atoi(pw) : 0);
+    /* BENCH_EPI=geglu: interleaved gate / up epilogue (bf16 [T][N/2] out) */
+    const char *pe = getenv("BENCH_EPI");
+    const int geglu = pe && !strcmp(pe, "geglu");
     std::vector<uint16_t> wb((size_t)N * ldw), xb((size_t)T * ldx);
     /* random operands: constant ones draw less power and clock higher than real weights */
     uint32_t st = 12345;
@@ -455,7 +458,8 @@ static void bench_big(int T, int N, int K) {
     hipEvent_t a, b;
     CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
     auto run = [&] {
-        if (vk_gemm_bf16_ldw(dw, ldw, dx, ldx, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0))
+        if (vk_gemm_bf16_ldw(dw, ldw, dx, ldx, dy, geglu ? N / 2 : N, N, K, T, 0.f, NULL,
+                             geglu ? VK_EPI_GEGLU_IL16 : VK_EPI_F32, 0))
             fprintf(stderr, "bench: unsupported\n");
     };
     for (int i = 0; i < 3; ++i) run();

@@ -159,8 +159,8 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     constexpr int WCOLS = BN / WN;
     constexpr int FM = WM / 16, FN = WN / 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per row, rows per pass */
-    constexpr int AV = BM / RPP, BV = BN / RPP; /* v4u per thread */
-    static_assert(BM % RPP == 0 && BN % RPP == 0, "tile rows");
+    constexpr int AV = (BM + RPP - 1) / RPP, BV = (BN + RPP - 1) / RPP; /* v4u per thread */
+
     __shared__ __align__(16) uint16_t as[2][BM * LDK];
     __shared__ __align__(16) uint16_t bs[2][BN * LDK];
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
@@ -168,6 +168,9 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     const int r0 = blockIdx.x * BM, n0 = blockIdx.y * BN;
 
     const int lr = tid / TPR, lk = (tid % TPR) * 8;
+    /* the last pass covers only part of a tile when BM / BN is not a multiple of RPP */
+    auto in_a = [&](int v) { return BM % RPP == 0 || v < AV - 1 || lr + RPP * v < BM; };
+    auto in_b = [&](int v) { return BN % RPP == 0 || v < BV - 1 || lr + RPP * v < BN; };
     const v4u *ag[AV];
     const v4u *bg[BV];
 #pragma unroll
@@ -196,10 +199,12 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
         const int buf = kt & 1;
 #pragma unroll
         for (int v = 0; v < AV; ++v)
-            *reinterpret_cast<v4u *>(&as[buf][(lr + RPP * v) * LDK + lk]) = ra[v];
+            if (in_a(v))
+                *reinterpret_cast<v4u *>(&as[buf][(lr + RPP * v) * LDK + lk]) = ra[v];
 #pragma unroll
         for (int v = 0; v < BV; ++v)
-            *reinterpret_cast<v4u *>(&bs[buf][(lr + RPP * v) * LDK + lk]) = rb[v];
+            if (in_b(v))
+                *reinterpret_cast<v4u *>(&bs[buf][(lr + RPP * v) * LDK + lk]) = rb[v];
         __syncthreads();
         if (kt + 1 < nk) {
             int kn = k0 + kt + 1;
@@ -1449,10 +1454,11 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
          * tile config does not change the k order unless rot is set */
         int cfg = tcfg;
         if (epi == VK_EPI_GEGLU_IL16) {
-            /* needs wave tiles with gate / up fragment pairs: 128x128, WN = 32 */
+            /* needs wave tiles with gate / up fragment pairs (WN % 32 == 0); 96x256
+             * with 48x64 waves: 2.35 vs 2.55 ms at the pi05 prefix (562 x 32768 x 2048) */
             if (N % 32)
                 return -1;
-            cfg = 3;
+            cfg = tcfg >= 15 ? tcfg : 18;
         } else if (cfg == 0 && ldw != K) {
             /* padded rows (pi05 prefix, T=562): 64x64 BK 64 with 32x32 waves for
              * K=16384 (1.85 -> 1.22 ms), 64x64 BK 64 for N=2048, 64x64 for N=2560,
@@ -1507,6 +1513,24 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             TILED(64, 64, 32, 32, 64);
         else if (cfg == 14)
             TILED(64, 128, 32, 64, 32);
+        else if (cfg == 15)
+            TILED(96, 128, 48, 32, 32);
+        else if (cfg == 16)
+            TILED(192, 128, 64, 32, 32);
+        else if (cfg == 17)
+            TILED(96, 128, 32, 32, 32);
+        else if (cfg == 18)
+            TILED(96, 256, 48, 64, 32);
+        else if (cfg == 19 && bk64)
+            TILED(96, 64, 48, 32, 64);
+        else if (cfg == 20)
+            TILED(128, 256, 64, 64, 32);
+        else if (cfg == 21)
+            TILED(64, 256, 64, 64, 32);
+        else if (cfg == 22)
+            TILED(96, 192, 48, 64, 32);
+        else if (cfg == 23)
+            TILED(96, 256, 96, 32, 32);
         else
             TILED(128, 128, 64, 32, 32);
 #undef TILED
