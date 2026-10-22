@@ -68,8 +68,9 @@ runner.close()
 ![Measured control-loop timelines, synchronous vs asynchronous](img/pi05_async_timeline.svg)
 
 Measured with `python/examples/async_timeline.py` (pi0.5, 10-action chunks,
-20 Hz, the fixture views). Each block on the robot row is one action sent to
-the arm. The colour shows which inference's chunk the action came from.
+20 Hz, the fixture views; PNG copy: [img/pi05_async_timeline.png](img/pi05_async_timeline.png)).
+Each block on the robot row is one action sent to the arm. The color shows
+which inference's chunk the action came from.
 
 - **Synchronous:** the loop calls the model, then sends its 10 actions, one
   per control period (500 ms at 20 Hz). During each ~135 ms inference the arm
@@ -97,13 +98,22 @@ the arm. The colour shows which inference's chunk the action came from.
   starts two actions after a chunk takes over. Each chunk therefore serves
   about five actions, one inference every ~250 ms in the figure.
 - **Deadline.** The next chunk has to be ready before the active one runs
-  out: inference latency ≤ (horizon − `start_next_at`) / `action_hz`. If it is
-  late, the runner repeats the last action (`miss_policy="hold_last"`) or
-  waits (`"block"`).
+  out. Otherwise the runner repeats the last action (`miss_policy="hold_last"`,
+  the default; `next_action` still returns at once) or waits (`"block"`). A
+  chunk covers horizon / `action_hz` seconds counted from its observation, and
+  it takes over one inference latency after that. The next inference starts
+  at action `start_next_at`, or right at the switch if the chunk took over
+  later than that. So with temporal fusion:
+  latency ≤ (horizon − max(`start_next_at`, latency × `action_hz`)) / `action_hz`.
+  At high rates the right-hand side becomes horizon / `action_hz` − latency,
+  so a chunk has to last at least **twice** the inference latency.
 
 VLASh starts each new chunk at its action 0 and instead predicts from a state
 projected `lookahead_steps` actions ahead. Its chunks serve more actions each,
-so it runs fewer inferences.
+so it runs fewer inferences. Its deadline is only
+latency ≤ (horizon − `start_next_at`) / `action_hz`. For its actions to match
+where the arm really is, `lookahead_steps` should cover the latency (about
+latency × `action_hz` steps).
 
 ### Measured
 
@@ -117,28 +127,40 @@ PYTHONPATH=python $PY python/examples/flashrt_async.py --gguf $G [--runner vlash
 # 10-action chunks
 VLA_HIP_CHUNK=10 PYTHONPATH=python $PY python/examples/flashrt_async.py --gguf $G \
     --start-next-at 5 [--runner vlash] [--hz 50 --start-next-at 2]
-# the timeline figure above
-PYTHONPATH=python $PY python/examples/async_timeline.py --gguf $G --svg docs/img/pi05_async_timeline.svg
+# the timeline figure above (SVG, plus a 2x PNG for slides)
+PYTHONPATH=python $PY python/examples/async_timeline.py --gguf $G \
+    --svg docs/img/pi05_async_timeline.svg --png docs/img/pi05_async_timeline.png
 ```
 
-| Chunk | Runner | Control rate | `start_next_at` | Inferences | Inference p50 | New chunk every | Longest wait after the first chunk | Late steps |
-|-------|--------|-------------:|----------------:|-----------:|--------------:|----------------:|-----------------------------------:|-----------:|
-| 50 actions | temporal fusion | 20 Hz | 25 | 9 | 151 ms | ~1.1 s | 1.1 ms | 2 |
-| 50 actions | VLASh | 20 Hz | 25 | 8 | 142 ms | ~1.25 s | 1.0 ms | 0 |
-| 10 actions | temporal fusion | 20 Hz | 5 | 41 | 138 ms | ~245 ms | 1.5 ms | 2 |
-| 10 actions | VLASh | 20 Hz | 5 | 26 | 136 ms | ~385 ms | 0.8 ms | 0 |
-| 10 actions | temporal fusion | 50 Hz | 2 | 68 | 138 ms | ~147 ms | 1.0 ms | 6 |
-| 10 actions | temporal fusion, int8 expert | 50 Hz | 2 | 72 | 133 ms | ~139 ms | 0.8 ms | 6 |
+| Chunk | Runner | Control rate | `start_next_at` | Inferences | Inference p50 | Held actions | Longest wait after the first chunk |
+|-------|--------|-------------:|----------------:|-----------:|--------------:|-------------:|-----------------------------------:|
+| 50 actions | temporal fusion | 20 Hz | 25 | 9 | 140 ms | 0 of 200 | 1.3 ms |
+| 50 actions | VLASh | 20 Hz | 25 | 8 | 140 ms | 0 of 200 | 1.8 ms |
+| 10 actions | temporal fusion | 20 Hz | 5 | 41 | 137 ms | 0 of 200 | 1.5 ms |
+| 10 actions | VLASh | 20 Hz | 5 | 26 | 136 ms | 0 of 200 | 0.8 ms |
+| 10 actions | temporal fusion | 30 Hz | 2 | 61 | 136 ms | 3 of 300 (1%) | |
+| 10 actions | temporal fusion | 35 Hz | 2 | 66 | 139 ms | 44 of 350 (13%) | |
+| 10 actions | temporal fusion | 40 Hz | 2 | 67 | 144 ms | 136 of 400 (34%) | |
+| 10 actions | temporal fusion | 50 Hz | 2 | 67 | 139 ms | 334 of 500 (67%) | 1.0 ms |
+| 10 actions | temporal fusion, int8 expert | 50 Hz | 2 | 72 | 133 ms | 286 of 500 (57%) | 0.8 ms |
+| 10 actions | VLASh | 50 Hz | 2 | 54 | 138 ms | 0 of 500 | |
 
-"New chunk every" is 10 s divided by the number of inferences. All late steps
-follow the synchronous first chunk: the example's loop then catches up on the
-periods it missed. The temporal fusion runner computes that chunk inside the
-first `next_action` call; VLASh computes it in `reset`.
+"Held actions" are control steps where the active chunk had run out and the
+runner repeated the previous action. The wait column cannot show them, because
+`hold_last` returns at once. Only the synchronous first chunk makes the
+example's loop late; it then catches up on the periods it missed. The temporal
+fusion runner computes that chunk inside the first `next_action` call; VLASh
+computes it in `reset`.
 
-At 50 Hz a 10-action chunk lasts 200 ms and the next inference starts at
-action 2. The ~138 ms inference has to fit in the remaining 160 ms, and the
-GPU is busy ~94% of the time. That is about the ceiling for 10-action chunks
-on this machine.
+With 10-action chunks, temporal fusion keeps up to about 30 Hz. At 50 Hz a
+chunk covers 200 ms from its observation, but it only takes over ~138 ms
+later, at its action 7. Its last 3 actions last 60 ms, while the next chunk
+needs another ~138 ms. So 4 of every ~7 steps repeat the last action. The
+twice-the-latency rule gives 10 / (2 × 0.137 s) ≈ 36 Hz; waiting for the next
+control tick to switch brings it to ~30 Hz in practice. VLASh holds 50 Hz,
+because it keeps every action of the new chunk: the ~138 ms inference fits in
+the (10 − 2) × 20 ms = 160 ms left. Longer chunks raise the limit: 50 actions
+last 1 s at 50 Hz.
 
 ### End to end in asynchronous mode
 

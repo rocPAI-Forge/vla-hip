@@ -84,6 +84,7 @@ def main():
     finally:
         runner.close()
         model.close()
+    stats = runner.stats
 
     w = np.array(wait_ms[1:])
     lat = np.array(policy.latencies_ms)
@@ -93,6 +94,10 @@ def main():
     print(f"first next_action (synchronous chunk): {wait_ms[0]:.1f} ms")
     print(f"later next_action wait: p50={np.median(w):.3f} ms p99={np.percentile(w, 99):.3f} ms "
           f"max={w.max():.3f} ms; late control steps: {late}")
+    # hold_last: when the active chunk runs out before the next one is ready, the runner
+    # returns at once but repeats the last action instead of a planned one
+    print(f"held actions (chunk ran out before the next was ready): {stats.held_actions} of "
+          f"{stats.actions_served}, deadline misses {stats.deadline_misses}")
 
 
 if __name__ == "__main__":
