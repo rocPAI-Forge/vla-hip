@@ -20,6 +20,13 @@ static int cmp_d(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+/* Linear-interpolated percentile of sorted s[0..n) (numpy's default). */
+static double pct(const double *s, int n, double q) {
+    const double pos = q * (n - 1);
+    const int lo = (int)pos, hi = lo + 1 < n ? lo + 1 : lo;
+    return s[lo] + (pos - lo) * (s[hi] - s[lo]);
+}
+
 int main(int argc, char **argv) {
     const char *gguf = NULL, *dir = NULL, *out = NULL;
     int bench = 0;
@@ -72,8 +79,9 @@ int main(int argc, char **argv) {
             sv += st.ms_vision; sp += st.ms_prefix; sd += st.ms_denoise;
         }
         qsort(ms, (size_t)bench, sizeof(double), cmp_d);
-        printf("vla_hip_ms min=%.2f p50=%.2f mean=%.2f max=%.2f runs=%d graph=%d\n", ms[0],
-               ms[bench / 2], sum / bench, ms[bench - 1], bench, opts.use_graph && !opts.phase_timing);
+        printf("vla_hip_ms min=%.2f p50=%.2f p95=%.2f mean=%.2f max=%.2f runs=%d graph=%d\n",
+               ms[0], pct(ms, bench, 0.50), pct(ms, bench, 0.95), sum / bench, ms[bench - 1],
+               bench, st.used_graph);
         if (opts.phase_timing)
             printf("vla_hip_phase_ms vision=%.2f prefix=%.2f denoise=%.2f\n", sv / bench,
                    sp / bench, sd / bench);

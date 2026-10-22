@@ -1,5 +1,7 @@
 #!/bin/bash
 # Numeric gate for pi05 vs vla.cpp CPU reference.
+# pi05 has no HIP graph path yet: the "graph" and "eager" runs below are both
+# eager, so their comparison checks run-to-run determinism.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 M=${1:-${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}}

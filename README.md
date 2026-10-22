@@ -25,14 +25,21 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
-| model | cameras | HIP (graph, p50) | vla.cpp CPU | speedup |
-|-------|---------|------------------|-------------|---------|
+| model | cameras | HIP p50 | vla.cpp CPU | speedup |
+|-------|---------|---------|-------------|---------|
 | SmolVLA | 1 | 43.0 ms | 315.7 ms | 7.3x |
 | SmolVLA | 2 | 58.2 ms | 552.7 ms | 9.5x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 133 ms | 1783 ms | 13.4x |
 
-CPU times vary by up to ~15% between sessions on this machine.
+SmolVLA replays a HIP graph; pi0.5 launches its kernels eagerly (no graph
+path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action chunk. CPU
+times vary by up to ~15% between sessions on this machine.
+
+On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, 144-token
+prompt) vla-hip is 155 ms BF16, FlashRT on the same gfx1151 265 ms, and
+FlashRT FP8 on Jetson AGX Thor 40.7 ms:
+[docs/pi05-comparison.md](docs/pi05-comparison.md).
 
 BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is
 ~1.6× BF16's and closed-loop task success (e.g. LIBERO) is not yet
@@ -40,6 +47,7 @@ evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_ex
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
+- pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - Measured gfx1151 ceilings and per-op roofline of both models: [docs/roofline.md](docs/roofline.md)
 
 ```bash

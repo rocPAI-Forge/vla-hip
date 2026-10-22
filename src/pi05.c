@@ -57,6 +57,7 @@ struct pi05_model {
     vla_hip_opts opts;
     gguf_file g;
     hipStream_t stream;
+    hipEvent_t ev[4]; /* --phase: vision / prefix / denoise boundaries */
     hipblasHandle_t blas;
     int use_blas;
     int packed;   /* expert bf16 weights are fragment-major (vk_pack_bf16) */
@@ -692,6 +693,8 @@ pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts 
         return NULL;
     }
     CHECK_HIP(hipStreamCreateWithFlags(&m->stream, hipStreamNonBlocking));
+    for (int i = 0; i < 4; ++i)
+        CHECK_HIP(hipEventCreate(&m->ev[i]));
     CHECK_BLAS(hipblasCreate(&m->blas));
     CHECK_BLAS(hipblasSetStream(m->blas, m->stream));
     const char *eb = getenv("VLA_HIP_BLAS");
@@ -929,12 +932,30 @@ int pi05_model_predict(pi05_model *m, const vla_inputs_host *in, float *actions,
     if (upload_inputs(m, in))
         return -1;
     memset(st, 0, sizeof(*st));
+    const int timed = m->opts.phase_timing;
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[0], m->stream));
     run_vision(m, in->n_views);
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[1], m->stream));
     run_prefix(m, in->n_views, in->n_tokens);
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[2], m->stream));
     run_denoise(m, in->n_views, in->n_tokens);
+    if (timed)
+        CHECK_HIP(hipEventRecord(m->ev[3], m->stream));
     CHECK_HIP(hipMemcpyAsync(actions, m->d_x, (size_t)m->chunk * m->max_action * 4,
                              hipMemcpyDeviceToHost, m->stream));
     CHECK_HIP(hipStreamSynchronize(m->stream));
+    if (timed) {
+        float a, b, c;
+        CHECK_HIP(hipEventElapsedTime(&a, m->ev[0], m->ev[1]));
+        CHECK_HIP(hipEventElapsedTime(&b, m->ev[1], m->ev[2]));
+        CHECK_HIP(hipEventElapsedTime(&c, m->ev[2], m->ev[3]));
+        st->ms_vision = a;
+        st->ms_prefix = b;
+        st->ms_denoise = c;
+    }
     for (int r = 0; r < m->chunk; ++r) {
         float *row = actions + (size_t)r * m->max_action;
         for (int j = 0; j < m->max_action; ++j) {
@@ -955,6 +976,8 @@ void pi05_model_free(pi05_model *m) {
     if (!m)
         return;
     hipblasDestroy(m->blas);
+    for (int i = 0; i < 4; ++i)
+        hipEventDestroy(m->ev[i]);
     hipStreamDestroy(m->stream);
     gguf_close(&m->g);
     free(m->ada_mod);

@@ -70,7 +70,7 @@ two prefix / vision ops relative to the model: gate\|up runs with the fused
 GeGLU epilogue and 96×256 tiles (41.9 ms in the profile), and fc2 runs
 K-padded to 4352 on the tiled path (~5 ms).
 
-The graph is at 60% of the floor (87 ms) and 57% with the launch floor added.
+End to end is at 60% of the floor (87 ms) and 57% with the launch floor added.
 Before the roofline pass it was 219 ms; the fixes it led to are in the pi05
 ledger. Where the remaining gap is:
 

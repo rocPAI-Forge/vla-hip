@@ -872,6 +872,7 @@ int smol_model_predict(smol_model *m, const vla_inputs_host *in, float *actions,
     }
     if (m->opts.use_graph && !m->opts.phase_timing && m->graph[V]) {
         CHECK_HIP(hipGraphLaunch(m->graph[V], m->stream));
+        st->used_graph = 1;
     } else {
         run_forward(m, V, m->opts.phase_timing);
     }

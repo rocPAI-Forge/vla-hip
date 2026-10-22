@@ -19,6 +19,7 @@ typedef struct {
     double ms_vision;
     double ms_prefix;
     double ms_denoise;
+    int used_graph; /* 1 when the forward was a HIP graph replay */
 } vla_hip_stats;
 
 typedef struct {
