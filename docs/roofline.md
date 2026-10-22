@@ -16,7 +16,7 @@ hipcc -O3 --offload-arch=gfx1151 -o /tmp/hw_probe bench/roofline/hw_probe.hip
 # 2. Per-op roofline of a model, from its GGUF metadata
 make HIP_ARCH=gfx1151 tests/test_kernels
 python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
-    --measure tests/test_kernels --e2e-ms 167 --svg docs/img/MODEL_roofline.svg
+    --measure tests/test_kernels --e2e-ms 152 --svg docs/img/MODEL_roofline.svg
 ```
 
 `roofline.py` builds the GEMM and attention list from GGUF keys (one
@@ -50,7 +50,7 @@ the ridge drops to ~46 FLOP/byte.
 Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
 each). There is no FP8 WMMA on gfx1151.
 
-## pi05 (2 views, 50 tokens, 10 steps): 167 ms measured (154 with int8 expert), 91 ms floor
+## pi05 (2 views, 50 tokens, 10 steps): 152 ms measured (140 with int8 expert), 87 ms floor
 
 ![pi05 roofline](img/pi05_roofline.svg)
 
@@ -62,20 +62,24 @@ GEMM columns from `--bench-shape` / `--bench-packed` with random operands
 | vision (SigLIP 27L, 512 tokens) | 9.7 | 17.4 | compute | 21–27 TFLOP/s (42–56%) |
 | prefix (Gemma-2B 18L, T=562) | 46.6 | 86.4 | compute / power | 25–31 TFLOP/s (51–64%) |
 | denoise (expert 18L × 10, T=50) | 30.6 (int8: ~17) | 31.8 (int8: 19.4) | DRAM | 75–90% of 235 GB/s; int8 also compute-limited at T=50 (see [pi05.md](pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)) |
-| attention (all phases) | 3.3 | ~18 (profile) | mixed | latency-bound |
+| attention (all phases) | 3.3 | ~12 (profile) | mixed | latency-bound |
 | launch (~2,330 kernels) | 4.1 | | | |
 
-The graph is at 52% of the floor (87 ms) and 49% with the launch floor added.
+`--measure` times plain f32-output GEMMs at the GGUF shapes, so it overstates
+two prefix / vision ops relative to the model: gate\|up runs with the fused
+GeGLU epilogue and 96×256 tiles (41.9 ms in the profile), and fc2 runs
+K-padded to 4352 on the tiled path (~5 ms).
+
+The graph is at 57% of the floor (87 ms) and 55% with the launch floor added.
 Before the roofline pass it was 219 ms; the fixes it led to are in the pi05
 ledger. Where the remaining gap is:
 
-1. **Prefix and vision GEMMs, ~48 ms over floor.** 51–64% of WMMA peak with
-   real-valued data; vision fc2 (K=4304, not a multiple of 32) still runs the
-   untiled WMMA kernel at 42%. Part of this gap is power (below), not issue.
-2. **Attention, ~15 ms over floor.** The flash kernels walk 16-key softmax
-   tiles with two barriers each (latency bound, 2 waves per SIMD at 255 VGPRs
-   and 56 KB LDS). The tile size and split count fix the summation order, so
-   larger tiles are a numerics change, not a free speed-up.
+1. **Prefix and vision GEMMs, ~38 ms over floor.** 55–66% of WMMA peak with
+   real-valued data. Part of this gap is power (below), not issue.
+2. **Attention, ~9 ms over floor.** The LM / expert kernel reads fp16 K and a
+   pre-transposed V^T written by the RoPE kernel; two waves share 16 query
+   rows and each accumulates half of D=256. The prefix call is still ~4× its
+   WMMA bound (16-key tiles, two barriers each).
 3. **Denoise GEMMs, ~4 ms over floor.** Already near DRAM bandwidth; only
    fewer bytes (INT8 weights, out of scope for v0) would move it.
 4. **Elementwise and launch, ~8 ms.** ~2,330 kernels per inference × 1.75 µs

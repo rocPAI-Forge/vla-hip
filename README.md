@@ -29,8 +29,8 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 |-------|---------|------------------|-------------|---------|
 | SmolVLA | 1 | 43.0 ms | 315.7 ms | 7.3x |
 | SmolVLA | 2 | 58.2 ms | 552.7 ms | 9.5x |
-| pi0.5 | 2 | 167 ms | 1783 ms | 10.7x |
-| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 154 ms | 1783 ms | 11.6x |
+| pi0.5 | 2 | 152 ms | 1783 ms | 11.7x |
+| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 140 ms | 1783 ms | 12.7x |
 
 CPU times vary by up to ~15% between sessions on this machine.
 
