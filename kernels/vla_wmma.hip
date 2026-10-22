@@ -149,6 +149,25 @@ __device__ __forceinline__ v16s lds_v16(const uint16_t *p, int lane) {
     return __builtin_bit_cast(v16s, __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7));
 }
 
+/*
+ * Same operand as lds_v16 from half the LDS bytes: each lane reads only its
+ * own 8 k (lanes 0-15 k 0..7, lanes 16-31 k 8..15) and takes the other 8 from
+ * the opposite lane half with v_permlanex16, which yields lds_v16's order in
+ * both halves without a select.
+ */
+__device__ __forceinline__ v16s lds_v16x(const uint16_t *p, int lane) {
+    const v4u mine = *reinterpret_cast<const v4u *>(p + (lane & 16) / 2);
+    v4u other;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        unsigned u;
+        asm volatile("" : "=v"(u)); /* undefined old value: no copy of src into the dst */
+        other[i] = __builtin_amdgcn_permlanex16(u, mine[i], 0x76543210u, 0xfedcba98u, false,
+                                                false);
+    }
+    return __builtin_bit_cast(v16s, __builtin_shufflevector(mine, other, 0, 1, 2, 3, 4, 5, 6, 7));
+}
+
 template <int BM, int BN, int WM, int WN, int BK = 32>
 __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
@@ -219,10 +238,10 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
             v16s fa[FM], fb[FN];
 #pragma unroll
             for (int i = 0; i < FM; ++i)
-                fa[i] = lds_v16(&as[buf][(wr * WM + i * 16 + (lane & 15)) * LDK + kk], lane);
+                fa[i] = lds_v16x(&as[buf][(wr * WM + i * 16 + (lane & 15)) * LDK + kk], lane);
 #pragma unroll
             for (int j = 0; j < FN; ++j)
-                fb[j] = lds_v16(&bs[buf][(wc * WN + j * 16 + (lane & 15)) * LDK + kk], lane);
+                fb[j] = lds_v16x(&bs[buf][(wc * WN + j * 16 + (lane & 15)) * LDK + kk], lane);
 #pragma unroll
             for (int i = 0; i < FM; ++i)
 #pragma unroll
@@ -844,9 +863,9 @@ k_flash_attn(const float *__restrict__ q, int q_ld, const float *__restrict__ k,
 }
 typedef _Float16 v16h __attribute__((ext_vector_type(16)));
 
-/* lds_v16 for fp16 operands. */
+/* lds_v16x for fp16 operands. */
 __device__ __forceinline__ v16h lds_v16h(const wf16 *p, int lane) {
-    return __builtin_bit_cast(v16h, lds_v16(reinterpret_cast<const uint16_t *>(p), lane));
+    return __builtin_bit_cast(v16h, lds_v16x(reinterpret_cast<const uint16_t *>(p), lane));
 }
 
 /* __shfl_xor(x, o) for o < 16 as a DPP row_xmask move (VALU, no LDS traffic). */

@@ -533,7 +533,9 @@ static void bench_big(int T, int N, int K) {
             fprintf(stderr, "bench: unsupported\n");
     };
     for (int i = 0; i < 3; ++i) run();
-    const int iters = 20;
+    /* BENCH_ITERS: long runs for sampling clocks / power under sustained load */
+    const char *pi = getenv("BENCH_ITERS");
+    const int iters = pi ? atoi(pi) : 20;
     CK(hipEventRecord(a, 0));
     for (int i = 0; i < iters; ++i) run();
     CK(hipEventRecord(b, 0));
