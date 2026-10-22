@@ -97,10 +97,12 @@ void vk_rope_table(const int32_t *pos, int T, int head_dim, float base, float *c
 /*
  * src rows [q (nq heads) | k (nkv) | v (nkv)]: q and k get NeoX RoPE from cs
  * (bitwise equal to vk_rope_neox_d), v is copied; k / v rows have stride kv_ld.
+ * Optional fp16 copies (NULL to skip): q16 / k16 with the q / k strides, and
+ * V transposed, vt16[(head * head_dim + d) * vt_ld + t].
  */
 void vk_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq, int nkv,
                      int head_dim, float *q, int q_ld, float *k, float *v, int kv_ld,
-                     hipStream_t s);
+                     uint16_t *q16, uint16_t *k16, uint16_t *vt16, int vt_ld, hipStream_t s);
 
 /*
  * Fused split of a [T][q | k | v] projection: NeoX RoPE on q -> q and on k -> k,
@@ -251,6 +253,16 @@ int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld, const
                        int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
                        int head_dim, float scale, int batch, int64_t zq, int64_t zk, int64_t zo,
                        int og, float *ws, size_t ws_floats, hipStream_t s);
+
+/*
+ * vk_flash_attn_wide for head dim 256 and one fp16 KV head with V transposed:
+ * k16 [S][k_ld], vt16 [256][vt_ld], vt_ld >= S rounded up to 64 and columns
+ * past S finite. q [T][q_ld] fp16 (T = rows of all q heads), out / og / ws as
+ * vk_flash_attn_wide (ws_floats >= splits * T * 258).
+ */
+int vk_flash_attn_kvt(const uint16_t *q, int q_ld, const uint16_t *k16, int k_ld,
+                      const uint16_t *vt16, int vt_ld, uint16_t *out, int out_ld, int T, int S,
+                      float scale, int og, float *ws, size_t ws_floats, hipStream_t s);
 
 #ifdef __cplusplus
 }

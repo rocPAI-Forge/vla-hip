@@ -1047,6 +1047,182 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
     }
 }
 
+/*
+ * 16 contiguous fp16 (32 bytes) as a WMMA operand, lanes 16-31 in the same k
+ * order as 0-15. A and B must agree: mixing with lds_v16's swapped upper half
+ * pairs the wrong k values.
+ */
+__device__ __forceinline__ v16h ld_v16h(const uint16_t *p) {
+    const v4u a = reinterpret_cast<const v4u *>(p)[0];
+    const v4u b = reinterpret_cast<const v4u *>(p)[1];
+    return __builtin_bit_cast(v16h, __builtin_shufflevector(a, b, 0, 1, 2, 3, 4, 5, 6, 7));
+}
+
+/*
+ * Head dim 256, one shared fp16 KV head with V stored transposed: q16 [T][q_ld],
+ * k16 [S][k_ld], vt16 [256][vt_ld] (columns >= S finite, normally zero). The
+ * block stages each BK-key K tile and V^T tile in LDS with plain 16-byte
+ * copies, the next tile prefetched into registers during the MMAs. Waves work
+ * in pairs on 16 query rows (Q staged once in LDS): both compute the full
+ * scores and softmax (same result), each accumulates half of the 256 output
+ * columns, so a wave's O is 64 VGPRs. nsplit / ws / og as k_flash_attn_d.
+ */
+template <int BK, int WAVES>
+__global__ void __launch_bounds__(WAVES * 32)
+k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__restrict__ k16,
+                 int k_ld, const uint16_t *__restrict__ vt16, int vt_ld,
+                 uint16_t *__restrict__ out, int out_ld, int T, int S, float scale, int nsplit,
+                 float *__restrict__ ws, int og) {
+    constexpr int D = 256, DH = D / 2, NT = WAVES * 32, LDK = D + 8, LDV = BK + 8, LDP = BK + 8;
+    constexpr int KC = BK * D / 8 / NT, VC = D * BK / 8 / NT; /* 16-byte chunks per thread */
+    static_assert(WAVES % 2 == 0 && KC * NT == BK * D / 8 && VC * NT == D * BK / 8, "staging");
+    constexpr int QR = WAVES / 2 * 16; /* query rows per block */
+    __shared__ __align__(16) uint16_t sq[QR * LDK];
+    __shared__ __align__(16) uint16_t sk[BK * LDK];
+    __shared__ __align__(16) uint16_t sv[D * LDV];
+    __shared__ __align__(16) wf16 sp[WAVES][16 * LDP];
+
+    const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
+    const int col = lane & 15, rowg = lane >> 4, half = wave & 1;
+    const int rb = blockIdx.x / nsplit, sp_i = blockIdx.x % nsplit;
+    const int q0 = (rb * (WAVES / 2) + wave / 2) * 16;
+    const int s_per = ((S + nsplit - 1) / nsplit + BK - 1) / BK * BK;
+    const int s_beg = sp_i * s_per, s_end = min(S, s_beg + s_per);
+
+    for (int idx = tid; idx < QR * D / 8; idx += NT) {
+        const int r = idx / (D / 8), d = idx % (D / 8) * 8;
+        *reinterpret_cast<v4u *>(sq + r * LDK + d) = *reinterpret_cast<const v4u *>(
+            q16 + (size_t)min(rb * QR + r, T - 1) * q_ld + d);
+    }
+    const uint16_t *sqw = sq + (wave / 2 * 16 + col) * LDK;
+
+    v4u rk[KC], rv[VC];
+    auto load = [&](int k0) {
+#pragma unroll
+        for (int c = 0; c < KC; ++c) {
+            const int idx = tid + c * NT, r = idx / (D / 8), d = idx % (D / 8) * 8;
+            rk[c] = *reinterpret_cast<const v4u *>(k16 + (size_t)min(k0 + r, S - 1) * k_ld + d);
+        }
+#pragma unroll
+        for (int c = 0; c < VC; ++c) {
+            const int idx = tid + c * NT, d = idx / (BK / 8), kk = idx % (BK / 8) * 8;
+            rv[c] = *reinterpret_cast<const v4u *>(vt16 + (size_t)d * vt_ld + k0 + kk);
+        }
+    };
+
+    v8f fo[DH / 16];
+#pragma unroll
+    for (int j = 0; j < DH / 16; ++j)
+        fo[j] = (v8f){};
+    float row_max[8], row_sum[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        row_max[i] = -INFINITY;
+        row_sum[i] = 0.0f;
+    }
+
+    if (s_beg < s_end)
+        load(s_beg);
+    for (int k0 = s_beg; k0 < s_end; k0 += BK) {
+        __syncthreads();
+#pragma unroll
+        for (int c = 0; c < KC; ++c) {
+            const int idx = tid + c * NT, r = idx / (D / 8), d = idx % (D / 8) * 8;
+            *reinterpret_cast<v4u *>(sk + r * LDK + d) = rk[c];
+        }
+#pragma unroll
+        for (int c = 0; c < VC; ++c) {
+            const int idx = tid + c * NT, d = idx / (BK / 8), kk = idx % (BK / 8) * 8;
+            *reinterpret_cast<v4u *>(sv + d * LDV + kk) = rv[c];
+        }
+        __syncthreads();
+        if (k0 + BK < s_end)
+            load(k0 + BK);
+
+        v8f fs[BK / 16];
+#pragma unroll
+        for (int t = 0; t < BK / 16; ++t)
+            fs[t] = (v8f){};
+#pragma unroll
+        for (int i = 0; i < D / 16; ++i)
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t)
+                fs[t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                    ld_v16h(sqw + i * 16), ld_v16h(sk + (t * 16 + col) * LDK + i * 16), fs[t]);
+
+        float alpha[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int prow = 2 * i + rowg;
+            float sc[BK / 16];
+            float mx = -INFINITY;
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t) {
+                const int g = k0 + t * 16 + col;
+                sc[t] = g < s_end ? fs[t][i] * scale : -INFINITY;
+                mx = fmaxf(mx, sc[t]);
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                mx = fmaxf(mx, xor16(mx, o));
+            const float nm = fmaxf(row_max[i], mx);
+            const float ref = nm == -INFINITY ? 0.0f : nm;
+            alpha[i] = expf(row_max[i] - ref);
+            float ps = 0.0f;
+#pragma unroll
+            for (int t = 0; t < BK / 16; ++t) {
+                const float p = expf(sc[t] - ref);
+                ps += p;
+                sp[wave][prow * LDP + t * 16 + col] = (wf16)p;
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                ps += xor16(ps, o);
+            row_sum[i] = row_sum[i] * alpha[i] + ps;
+            row_max[i] = nm;
+        }
+#pragma unroll
+        for (int j = 0; j < DH / 16; ++j)
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                fo[j][i] *= alpha[i];
+
+#pragma unroll
+        for (int t = 0; t < BK / 16; ++t) {
+            const v16h fp =
+                ld_v16h(reinterpret_cast<const uint16_t *>(sp[wave] + col * LDP + t * 16));
+#pragma unroll
+            for (int j = 0; j < DH / 16; ++j)
+                fo[j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                    fp, ld_v16h(sv + (half * DH + j * 16 + col) * LDV + t * 16), fo[j]);
+        }
+    }
+
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int qrow = q0 + 2 * i + rowg;
+        if (qrow >= T)
+            continue;
+        if (nsplit > 1) {
+            float *po = ws + ((size_t)sp_i * T + qrow) * D + half * DH;
+#pragma unroll
+            for (int j = 0; j < DH / 16; ++j)
+                po[j * 16 + col] = fo[j][i];
+            if (col == 0 && half == 0) {
+                float *ml = ws + (size_t)nsplit * T * D + ((size_t)sp_i * T + qrow) * 2;
+                ml[0] = row_max[i];
+                ml[1] = row_sum[i];
+            }
+            continue;
+        }
+        const float inv = row_sum[i] > 0.0f ? 1.0f / row_sum[i] : 0.0f;
+        uint16_t *o = out + (size_t)(qrow / og) * out_ld + (qrow % og) * D + half * DH;
+#pragma unroll
+        for (int j = 0; j < DH / 16; ++j)
+            o[j * 16 + col] = f2bf_w(fo[j][i] * inv);
+    }
+}
+
 /* Merges the nsplit partial softmax blocks of k_flash_attn_d; one block per row. */
 __global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restrict__ out,
                                 int out_ld, int og, int T, int DR, int nsplit) {
@@ -1723,6 +1899,50 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
     (void)T; (void)S; (void)Hq; (void)Hkv; (void)head_dim; (void)scale; (void)batch; (void)zq;
     (void)zk; (void)zo; (void)og; (void)ws; (void)ws_floats; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_flash_attn_kvt(const uint16_t *q, int q_ld, const uint16_t *k16, int k_ld,
+                                 const uint16_t *vt16, int vt_ld, uint16_t *out, int out_ld,
+                                 int T, int S, float scale, int og, float *ws, size_t ws_floats,
+                                 hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (T <= 0 || S <= 0 || og < 1 || q_ld % 8 || k_ld % 8 || vt_ld % 8 ||
+        (((uintptr_t)q | (uintptr_t)k16 | (uintptr_t)vt16) & 15))
+        return -1;
+    static int bk = -1, split_env, waves;
+    if (bk < 0) {
+        const char *e = getenv("VLA_HIP_KVT_BK");
+        bk = e ? atoi(e) : 16;
+        e = getenv("VLA_HIP_KVT_SPLIT");
+        split_env = e ? atoi(e) : 0;
+        e = getenv("VLA_HIP_KVT_WAVES");
+        waves = e ? atoi(e) : 4;
+    }
+    if (vt_ld < (S + bk - 1) / bk * bk)
+        return -1;
+    const int rt = (T + 15) / 16;
+    /* split S up to ~36 blocks (measured best for the 400 x 612 denoise shape) */
+    const int nb = (rt + waves / 2 - 1) / (waves / 2);
+    int ns = split_env > 0 ? split_env : (36 + nb - 1) / nb;
+    ns = min(min(ns, 64), max(1, S / (2 * bk)));
+    if (!ws || (size_t)ns * T * 258 > ws_floats)
+        ns = 1;
+#define KVT(BK, W)                                                                          \
+    k_flash_attn_kvt<BK, W><<<dim3((rt + W / 2 - 1) / (W / 2) * ns), W * 32, 0, s>>>(      \
+        q, q_ld, k16, k_ld, vt16, vt_ld, out, out_ld, T, S, scale, ns, ws, og)
+    if (bk == 16 && waves == 8) KVT(16, 8);
+    else if (bk == 16) KVT(16, 4);
+    else if (bk == 32 && waves == 2) KVT(32, 2);
+    else KVT(32, 4);
+#undef KVT
+    if (ns > 1)
+        k_flash_combine<<<T, 64, 0, s>>>(ws, out, out_ld, og, T, 256, ns);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)q; (void)q_ld; (void)k16; (void)k_ld; (void)vt16; (void)vt_ld; (void)out; (void)out_ld;
+    (void)T; (void)S; (void)scale; (void)og; (void)ws; (void)ws_floats; (void)s;
     return -1;
 #endif
 }

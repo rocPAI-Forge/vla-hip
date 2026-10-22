@@ -288,9 +288,15 @@ extern "C" void vk_rope_table(const int32_t *pos, int T, int head_dim, float bas
  * One thread per (token, head slot, rotary pair) of a [q | k | v] row: NeoX
  * RoPE on the nq q heads and nkv k heads from the cos/sin table, v copied.
  */
+__device__ __forceinline__ uint16_t f2h_bits(float f) {
+    const __half h = __float2half_rn(f);
+    return *reinterpret_cast<const uint16_t *>(&h);
+}
+
 __global__ void k_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq,
                                int nkv, int hd, float *q, int q_ld, float *k, float *v,
-                               int kv_ld) {
+                               int kv_ld, uint16_t *q16, uint16_t *k16, uint16_t *vt16,
+                               int vt_ld) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     const int half = hd / 2, slots = nq + 2 * nkv;
     if (i >= (int64_t)T * slots * half)
@@ -301,32 +307,43 @@ __global__ void k_qkv_rope_tab(const float *src, int src_ld, const float *cs, in
     const float *xs = src + (int64_t)t * src_ld + hs * hd;
     const float x0 = xs[ic], x1 = xs[ic + half];
     float *xd;
+    uint16_t *xh = NULL;
     if (hs < nq) {
         xd = q + (int64_t)t * q_ld + hs * hd;
+        if (q16)
+            xh = q16 + (int64_t)t * q_ld + hs * hd;
     } else if (hs < nq + nkv) {
         xd = k + (int64_t)t * kv_ld + (hs - nq) * hd;
+        if (k16)
+            xh = k16 + (int64_t)t * kv_ld + (hs - nq) * hd;
     } else {
         float *vd = v + (int64_t)t * kv_ld + (hs - nq - nkv) * hd;
         vd[ic] = x0;
         vd[ic + half] = x1;
+        if (vt16) {
+            uint16_t *vh = vt16 + (int64_t)(hs - nq - nkv) * hd * vt_ld + t;
+            vh[(int64_t)ic * vt_ld] = f2h_bits(x0);
+            vh[(int64_t)(ic + half) * vt_ld] = f2h_bits(x1);
+        }
         return;
     }
     const float c = cs[((int64_t)t * half + ic) * 2], sn = cs[((int64_t)t * half + ic) * 2 + 1];
-    xd[ic] = x0 * c - x1 * sn;
-    xd[ic + half] = x0 * sn + x1 * c;
+    const float y0 = x0 * c - x1 * sn, y1 = x0 * sn + x1 * c;
+    xd[ic] = y0;
+    xd[ic + half] = y1;
+    if (xh) {
+        xh[ic] = f2h_bits(y0);
+        xh[ic + half] = f2h_bits(y1);
+    }
 }
 
 extern "C" void vk_qkv_rope_tab(const float *src, int src_ld, const float *cs, int T, int nq,
                                 int nkv, int head_dim, float *q, int q_ld, float *k, float *v,
-                                int kv_ld, hipStream_t s) {
+                                int kv_ld, uint16_t *q16, uint16_t *k16, uint16_t *vt16,
+                                int vt_ld, hipStream_t s) {
     const int64_t n = (int64_t)T * (nq + 2 * nkv) * (head_dim / 2);
     k_qkv_rope_tab<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, cs, T, nq, nkv, head_dim, q, q_ld,
-                                                k, v, kv_ld);
-}
-
-__device__ __forceinline__ uint16_t f2h_bits(float f) {
-    const __half h = __float2half_rn(f);
-    return *reinterpret_cast<const uint16_t *>(&h);
+                                                k, v, kv_ld, q16, k16, vt16, vt_ld);
 }
 
 /* One thread per (token, head slot, rotary pair); slots are nq q-heads, nkv k-heads, nkv v-heads. */

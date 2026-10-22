@@ -62,6 +62,7 @@ struct pi05_model {
     int packed;   /* expert bf16 weights are fragment-major (vk_pack_bf16) */
     int expert_i8; /* VLA_HIP_EXPERT_I8=1: expert weights int8 per-row (vk_quant_pack_i8) */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 SGEMM attention instead of fp16 flash */
+    int kvt;      /* LM / expert attention on fp16 K and V^T copies (VLA_HIP_ATTN_KVT=0: off) */
 
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
     int ldh, ldi; /* padded prefix row strides for K = hidden and K = inter */
@@ -94,6 +95,8 @@ struct pi05_model {
     uint16_t *d_xb;  /* prefix bf16 GEMM input [np][ldh] */
     uint16_t *d_act; /* prefix GeGLU output, ffn_down input [np][ldi] */
     float **d_pk, **d_pv;
+    uint16_t *d_q16, **d_k16, **d_vt16; /* fp16 q, K [S][kv], V^T [kv][vt_ld] for kvt */
+    int vt_ld;
     float *d_lang;
     int32_t *d_pos_pre, *d_pos_suf;
     float *d_x, *d_h, *d_hn, *d_vt, *d_mlp; /* d_mlp: [rows][gate|up] or [rows][qkv] */
@@ -310,10 +313,14 @@ static float silu_f(float x) {
  * with rows out_ld apart. With one shared KV head the q rows are [T*Hq][D]
  * contiguous, so every head is one single-head attention over T*Hq rows.
  */
-static void attn_lm(pi05_model *m, const float *q, int T, const float *k, const float *v, int S,
-                    uint16_t *out, int out_ld) {
+static void attn_lm(pi05_model *m, int l, const float *q, int T, const float *k, const float *v,
+                    int S, uint16_t *out, int out_ld) {
     const int D = m->head_dim, Hq = m->n_q, kv = kv_dim(m), qf = qf_dim(m);
     const float scale = 1.0f / sqrtf((float)D);
+    if (m->kvt && !vk_flash_attn_kvt(m->d_q16, D, m->d_k16[l], kv, m->d_vt16[l], m->vt_ld, out,
+                                     out_ld, T * Hq, S, scale, Hq, m->d_scores, m->scores_floats,
+                                     m->stream))
+        return;
     if (m->n_kv == 1 && !m->attn_f32 &&
         !vk_flash_attn_wide(q, D, k, kv, v, kv, out, out_ld, T * Hq, S, 1, 1, D, scale, 1, 0, 0,
                             0, Hq, m->d_scores, m->scores_floats, m->stream))
@@ -647,6 +654,17 @@ static void alloc_activations(pi05_model *m) {
         m->d_pk[i] = dmalloc((size_t)nf * kv * 4);
         m->d_pv[i] = dmalloc((size_t)nf * kv * 4);
     }
+    if (m->kvt) {
+        /* V^T columns past the live keys stay zero: the kernel reads whole key tiles */
+        m->vt_ld = (nf + 63) / 64 * 64 + 64;
+        m->d_q16 = dmalloc((size_t)mlp_r * qf * 2);
+        m->d_k16 = calloc((size_t)m->n_layers, sizeof(uint16_t *));
+        m->d_vt16 = calloc((size_t)m->n_layers, sizeof(uint16_t *));
+        for (int i = 0; i < m->n_layers; ++i) {
+            m->d_k16[i] = dmalloc((size_t)nf * kv * 2);
+            m->d_vt16[i] = dmalloc((size_t)kv * m->vt_ld * 2);
+        }
+    }
     m->d_lang     = dmalloc((size_t)m->n_lang * m->hidden * 4);
     m->d_pos_pre  = dmalloc((size_t)np * 4);
     m->d_pos_suf  = dmalloc((size_t)m->chunk * 4);
@@ -679,6 +697,8 @@ pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts 
     m->expert_i8 = m->packed && ei && *ei && strcmp(ei, "0");
     const char *ea = getenv("VLA_HIP_ATTN_F32");
     m->attn_f32 = m->use_blas || (ea && *ea && strcmp(ea, "0"));
+    const char *ek = getenv("VLA_HIP_ATTN_KVT");
+    m->kvt = !m->attn_f32 && vk_have_wmma() && !(ek && !strcmp(ek, "0"));
     load_config(m);
     load_weights(m);
     alloc_activations(m);
@@ -775,8 +795,9 @@ static void run_prefix(pi05_model *m, int n_views, int n_lang) {
         vk_rmsnorm_ld(m->d_hpre, P->ln_in, NULL, m->d_xb, m->ldh, np, m->hidden, m->rms_eps, s);
         gemm_pl(m, P->wqkv, m->ldh, m->d_xb, m->ldh, m->d_mlp, qkv_w, qkv_w, m->hidden, np, 0.f);
         vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_pre, np, m->n_q, m->n_kv, m->head_dim, m->d_q,
-                        qf, m->d_pk[l], m->d_pv[l], kv, s);
-        attn_lm(m, m->d_q, np, m->d_pk[l], m->d_pv[l], np, m->d_xb, m->ldh);
+                        qf, m->d_pk[l], m->d_pv[l], kv, m->d_q16, m->kvt ? m->d_k16[l] : NULL,
+                        m->kvt ? m->d_vt16[l] : NULL, m->vt_ld, s);
+        attn_lm(m, l, m->d_q, np, m->d_pk[l], m->d_pv[l], np, m->d_xb, m->ldh);
         gemm_pl(m, P->wo, m->ldh, m->d_xb, m->ldh, m->d_hpre, m->hidden, m->hidden, m->hidden, np,
                 1.f);
         vk_rmsnorm_ld(m->d_hpre, P->ln_post, NULL, m->d_xb, m->ldh, np, m->hidden, m->rms_eps, s);
@@ -808,8 +829,10 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             gemm_pk(m, E->wqkv, E->sqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h, m->chunk, 0.f);
             vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_suf, m->chunk, m->n_q, m->n_kv,
                             m->head_dim, m->d_q, qf, m->d_pk[l] + (size_t)np * kv,
-                            m->d_pv[l] + (size_t)np * kv, kv, s);
-            attn_lm(m, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
+                            m->d_pv[l] + (size_t)np * kv, kv, m->d_q16,
+                            m->kvt ? m->d_k16[l] + (size_t)np * kv : NULL,
+                            m->kvt ? m->d_vt16[l] + np : NULL, m->vt_ld, s);
+            attn_lm(m, l, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
             gemm_pk(m, E->wo, E->so, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
             vk_add_adarms(m->d_h, m->d_hn, mod_a + 2 * m->ex_h, mod_f, NULL, m->d_exb, m->chunk,
                           m->ex_h, m->rms_eps, s);

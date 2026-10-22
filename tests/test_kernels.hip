@@ -436,6 +436,76 @@ static void bench_attn_wide(int R, int S, int D, int og) {
     CK(hipFree(dq)); CK(hipFree(dk)); CK(hipFree(dv)); CK(hipFree(dws)); CK(hipFree(dout));
 }
 
+/* vk_flash_attn_kvt vs exact attention on the fp16-rounded q / k / v; bench > 0 times it. */
+static void test_attn_kvt(int R, int S, int og, int bench) {
+    const int D = 256, vt_ld = (S + 63) / 64 * 64 + 64;
+    std::vector<float> q((size_t)R * D), k((size_t)S * D), v((size_t)S * D);
+    for (auto &a : q) a = from_half(frand());
+    for (auto &a : k) a = from_half(frand());
+    for (auto &a : v) a = from_half(frand());
+    std::vector<uint16_t> k16(k.size()), vt((size_t)D * vt_ld, 0), out((size_t)R * D);
+    auto h16 = [](float f) { __half h = __float2half_rn(f); return *reinterpret_cast<uint16_t *>(&h); };
+    for (int j = 0; j < S; ++j)
+        for (int d = 0; d < D; ++d) {
+            k16[(size_t)j * D + d] = h16(k[(size_t)j * D + d]);
+            vt[(size_t)d * vt_ld + j] = h16(v[(size_t)j * D + d]);
+        }
+    std::vector<float> ws((size_t)64 * R * 258);
+    std::vector<uint16_t> q16(q.size());
+    for (size_t i = 0; i < q.size(); ++i) q16[i] = h16(q[i]);
+    uint16_t *dq = dev(q16);
+    float *dws = dev(ws);
+    uint16_t *dk = dev(k16), *dvt = dev(vt), *dout = dev(out);
+    const float scale = 1.0f / 16.0f;
+    auto run = [&] {
+        return vk_flash_attn_kvt(dq, D, dk, D, dvt, vt_ld, dout, D * og, R, S, scale, og, dws,
+                                 ws.size(), 0);
+    };
+    const int rc = run();
+    CK(hipDeviceSynchronize());
+    if (bench) {
+        hipEvent_t a, b;
+        CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+        for (int i = 0; i < 5; ++i) run();
+        CK(hipEventRecord(a, 0));
+        for (int i = 0; i < 50; ++i) run();
+        CK(hipEventRecord(b, 0));
+        CK(hipEventSynchronize(b));
+        float ms;
+        CK(hipEventElapsedTime(&ms, a, b));
+        const double us = ms * 1e3 / 50;
+        printf("bench attn_kvt  R=%-5d S=%-5d D=%d %8.1f us  %5.1f TFLOP/s\n", R, S, D, us,
+               4.0 * R * S * D / us * 1e-6);
+    }
+    CK(hipMemcpy(out.data(), dout, out.size() * 2, hipMemcpyDeviceToHost));
+    CK(hipFree(dq)); CK(hipFree(dws)); CK(hipFree(dk)); CK(hipFree(dvt)); CK(hipFree(dout));
+    if (bench)
+        return;
+    double mr = 0;
+    std::vector<double> sc(S);
+    for (int i = 0; i < R; ++i) {
+        double mx = -INFINITY;
+        for (int j = 0; j < S; ++j) {
+            double s = 0;
+            for (int d = 0; d < D; ++d) s += (double)q[(size_t)i * D + d] * k[(size_t)j * D + d];
+            sc[j] = s * scale;
+            mx = fmax(mx, sc[j]);
+        }
+        double den = 0;
+        for (int j = 0; j < S; ++j) { sc[j] = exp(sc[j] - mx); den += sc[j]; }
+        for (int d = 0; d < D; ++d) {
+            double o = 0;
+            for (int j = 0; j < S; ++j) o += sc[j] * v[(size_t)j * D + d];
+            const double got = from_bf16(out[(size_t)(i / og) * D * og + (i % og) * D + d]);
+            mr = fmax(mr, fabs(got - o / den));
+        }
+    }
+    char what[96];
+    snprintf(what, sizeof what, "flash_attn_kvt R=%d S=%d og=%d%s", R, S, og,
+             rc ? " (unsupported)" : "");
+    report(what, rc ? 1.0 : mr, 6e-3);
+}
+
 static void bench_big(int T, int N, int K) {
     /* BENCH_PADX / BENCH_PADW: extra elements per X / W row */
     const char *px = getenv("BENCH_PADX"), *pw = getenv("BENCH_PADW");
@@ -497,6 +567,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--bench-attn-wide")) {
         bench_attn_wide(400, 612, 256, 8);  /* pi05 denoise: 50 x 8 heads over prefix + chunk */
         bench_attn_wide(4496, 562, 256, 8); /* pi05 prefix: 562 x 8 heads */
+        test_attn_kvt(400, 612, 8, 1);
+        test_attn_kvt(4496, 562, 8, 1);
         return 0;
     }
     if (argc > 4 && !strcmp(argv[1], "--bench-shape")) {
@@ -598,6 +670,8 @@ int main(int argc, char **argv) {
     test_attn(113, 113, 15, 5, 1, 1);
     test_attn(50, 113, 15, 5, 0, 1);
     test_attn(7, 5, 15, 5, 0, 1);
+    test_attn_kvt(400, 612, 8, 0);
+    test_attn_kvt(37, 70, 1, 0);
 
     printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
