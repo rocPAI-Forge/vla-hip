@@ -148,8 +148,9 @@ Getting a fresh observation under 100 ms needs changes outside the kernels:
 - overlapping inference with action execution: with action chunks, latency
   only has to stay below the executed part of the chunk (executing 10 actions
   at 50 Hz takes 200 ms). FlashRT's asynchronous runners do this and drive
-  vla-hip through `python/vla_hip.py` ([python.md](python.md)): at 20 Hz no
-  control step waited for the model after the first chunk;
+  vla-hip through `python/vla_hip.py` ([python.md](python.md)): with
+  10-action chunks at 20 Hz and at 50 Hz, no control step waited for the
+  model after the first chunk;
 - hardware with FP8 or a higher BF16 rate.
 
 ## Other published pi0.5 numbers (shapes differ)
