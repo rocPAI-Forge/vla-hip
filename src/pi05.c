@@ -66,6 +66,7 @@ struct pi05_model {
 
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
     int ldh, ldi; /* padded prefix row strides for K = hidden and K = inter */
+    int ldvi;     /* vision fc2 K = vit_inter zero-padded to a multiple of 64 (tiled GEMM) */
     int ex_h, ex_inter, chunk, steps, max_state, max_action, real_state, real_action;
     int n_lang;
     float norm_eps, rms_eps, rope_base;
@@ -91,6 +92,7 @@ struct pi05_model {
     float *d_chw, *d_cols, *d_hv, *d_big, *d_scores, *d_img_emb;
     size_t scores_floats; /* d_scores also holds split-attention partials */
     uint16_t *d_vb, *d_attn;
+    uint16_t *d_vgelu; /* fc2 input [rows][ldvi], pad columns stay zero */
     float *d_hpre, *d_q, *d_norm;
     uint16_t *d_xb;  /* prefix bf16 GEMM input [np][ldh] */
     uint16_t *d_act; /* prefix GeGLU output, ffn_down input [np][ldi] */
@@ -532,7 +534,8 @@ static void load_weights(pi05_model *m) {
         snprintf(a, sizeof a, "vit.blk.%d.fc1.bias", i);
         L->bfc1 = up_f32(m, a, m->vit_inter);
         snprintf(a, sizeof a, "vit.blk.%d.fc2.weight", i);
-        L->wfc2 = up_bf16(m, a, m->vit_inter);
+        m->ldvi = (m->vit_inter + 63) / 64 * 64;
+        L->wfc2 = up_gemm_bf16(m, a, m->ldvi - m->vit_inter);
         snprintf(a, sizeof a, "vit.blk.%d.fc2.bias", i);
         L->bfc2 = up_f32(m, a, H);
         snprintf(a, sizeof a, "vit.blk.%d.ln1.weight", i);
@@ -641,6 +644,7 @@ static void alloc_activations(pi05_model *m) {
     m->scores_floats = (size_t)sc_heads * sc_side * sc_side;
     m->d_scores  = dmalloc(m->scores_floats * 4);
     m->d_vb      = dmalloc(rows * (size_t)m->vit_inter * 2);
+    m->d_vgelu   = dmalloc(rows * (size_t)m->ldvi * 2);
     m->d_img_emb = dmalloc((size_t)V * m->n_img_tok * m->hidden * 4);
     m->d_hpre    = dmalloc((size_t)np * m->hidden * 4);
     m->d_norm    = dmalloc((size_t)mlp_r * mlp_w * 4);
@@ -765,9 +769,9 @@ static void run_vision(pi05_model *m, int n_views) {
         vk_bias(m->d_hv, L->bo, rows, H, H, s);
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, rows, H, m->vit_eps, s);
         gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows, 0.f);
-        vk_bias_gelu_bf16(m->d_big, L->bfc1, m->d_vb, rows, m->vit_inter, m->opts.gelu_fp16_lut,
-                          s);
-        gemm_bf16(m, L->wfc2, m->d_vb, m->vit_inter, m->d_hv, H, H, m->vit_inter, rows, 1.f);
+        vk_bias_gelu_bf16_ld(m->d_big, L->bfc1, m->d_vgelu, m->ldvi, rows, m->vit_inter,
+                             m->opts.gelu_fp16_lut, s);
+        gemm_pl(m, L->wfc2, m->ldvi, m->d_vgelu, m->ldvi, m->d_hv, H, H, m->ldvi, rows, 1.f);
         vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
     }
     vk_layernorm(m->d_hv, m->post_lnw, m->post_lnb, NULL, m->d_vb, rows, H, m->vit_eps, s);

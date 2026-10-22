@@ -35,6 +35,9 @@ void vk_bias_silu(float *x, const float *b, int rows, int cols, int ld, hipStrea
 /* y = bf16(gelu_tanh(x + b)); fp16_lut mimics ggml-cpu's fp16 GELU table. */
 void vk_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
                        int fp16_lut, hipStream_t s);
+/* Same, y rows ldy apart; columns [cols, ldy) are left untouched. */
+void vk_bias_gelu_bf16_ld(const float *x, const float *b, uint16_t *y, int ldy, int rows,
+                          int cols, int fp16_lut, hipStream_t s);
 
 /* gu row = [gate(inter) | up(inter)]; y = bf16(silu(gate) * up). */
 void vk_silu_mul_bf16(const float *gu, uint16_t *y, int rows, int inter, hipStream_t s);

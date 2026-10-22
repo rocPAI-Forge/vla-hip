@@ -172,8 +172,8 @@ __device__ __forceinline__ float gelu_tanh(float x) {
     return 0.5f * x * (1.0f + tanhf(k * x * (1.0f + 0.044715f * x * x)));
 }
 
-__global__ void k_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
-                                 int fp16_lut) {
+__global__ void k_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int ldy, int rows,
+                                 int cols, int fp16_lut) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (int64_t)rows * cols)
         return;
@@ -186,12 +186,18 @@ __global__ void k_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, in
     } else {
         v = gelu_tanh(v);
     }
-    y[i] = f2bf(v);
+    y[i / cols * ldy + i % cols] = f2bf(v);
 }
 
 extern "C" void vk_bias_gelu_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
                                   int fp16_lut, hipStream_t s) {
-    k_bias_gelu_bf16<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, y, rows, cols,
+    k_bias_gelu_bf16<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, y, cols, rows, cols,
+                                                                    fp16_lut);
+}
+
+extern "C" void vk_bias_gelu_bf16_ld(const float *x, const float *b, uint16_t *y, int ldy,
+                                     int rows, int cols, int fp16_lut, hipStream_t s) {
+    k_bias_gelu_bf16<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, y, ldy, rows, cols,
                                                                     fp16_lut);
 }
 
