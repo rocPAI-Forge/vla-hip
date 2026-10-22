@@ -34,6 +34,10 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 
 CPU times vary by up to ~15% between sessions on this machine.
 
+BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is
+~1.6× BF16's and closed-loop task success (e.g. LIBERO) is not yet
+evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81).
+
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - Measured gfx1151 ceilings and per-op roofline of both models: [docs/roofline.md](docs/roofline.md)
