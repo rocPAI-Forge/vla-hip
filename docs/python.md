@@ -31,8 +31,9 @@ the process on HIP errors.
 
 ## pi0.5 prompt
 
-pi0.5 puts the robot state into the prompt.
-`Pi05Tokenizer` builds it the way vla.cpp's `src/tokenizer.cpp` does:
+The GGUF (`vrfai/pi05-libero-gguf`, converted from `lerobot/pi05_libero_base`)
+takes the robot state in the prompt. `Pi05Tokenizer` builds that prompt the way
+vla.cpp's `src/tokenizer.cpp` and its LIBERO client do:
 
 ```text
 Task: {task, trimmed, "_" and newlines -> spaces}, State: {b0 b1 ... b7};\nAction: 
@@ -44,6 +45,13 @@ NaN). The prompt is encoded with SentencePiece, BOS first, and cut to 200 ids.
 The model file comes from `spm_model`, `VLA_HIP_SPM`, or FlashRT's cache
 (`~/.cache/flash_rt/paligemma_tokenizer.model`). `tests/test_python.py` checks
 the ids against vla.cpp's `tests/test_prompt.cpp` reference.
+
+A LIBERO task gives ~51 ids with the 8 real state dims. Two other conventions
+show up in benchmarks. FlashRT's LeRobot checkpoint pads the state to 32 dims
+before binning, which gives 144 ids. OpenPI's `pi05_libero`, the checkpoint
+behind FlashRT's Thor numbers, leaves the state out, which gives 13 ids (BOS,
+task text, newline). Latency follows the id count only
+([pi05-comparison.md](pi05-comparison.md#which-prompt-length)).
 
 ## FlashRT runners
 
@@ -194,6 +202,16 @@ policy chooses step sizes for the rate its training data was recorded at, so
 `action_hz` should match the robot's control rate (LIBERO: 20 Hz), not be
 raised to go faster. What the rate decides for the engine is the time budget
 per chunk, horizon / rate: 500 ms for 10 actions at 20 Hz, 200 ms at 50 Hz.
+
+### Simulation vs a real robot
+
+A LIBERO evaluation does not run against the clock. vla.cpp's client
+(`eval/client/run_sim_client_direct.py`) calls the policy, then `env.step` with
+the next action, and the simulator only advances when it gets one. Latency
+there sets how long the evaluation takes, not its success rate, and the
+asynchronous runners are not needed. They matter when the robot keeps time on
+its own: a real arm, or a simulator throttled to wall-clock time. In that
+case the runner has to keep up with the control rate.
 
 ### Notes
 

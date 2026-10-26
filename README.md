@@ -36,9 +36,9 @@ SmolVLA replays a HIP graph; pi0.5 launches its kernels eagerly (no graph
 path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action chunk. CPU
 times vary by up to ~15% between sessions on this machine.
 
-On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, 144-token
-prompt) vla-hip is 155 ms BF16, FlashRT on the same gfx1151 265 ms, and
-FlashRT FP8 on Jetson AGX Thor 40.7 ms:
+On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
+13-token prompt) vla-hip is 131 ms BF16, FlashRT on the same gfx1151 219 ms,
+and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 [docs/pi05-comparison.md](docs/pi05-comparison.md).
 
 BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is
