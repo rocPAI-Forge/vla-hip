@@ -674,6 +674,7 @@ int main(int argc, char **argv) {
     test_attn(7, 5, 15, 5, 0, 1);
     test_attn_kvt(400, 612, 8, 0);
     test_attn_kvt(37, 70, 1, 0);
+    test_attn_kvt(4496, 562, 8, 0); /* pi05 prefix: the one-wave-per-16-rows kernel */
 
     printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

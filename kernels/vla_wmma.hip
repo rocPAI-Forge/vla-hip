@@ -1083,30 +1083,33 @@ __device__ __forceinline__ v16h ld_v16h(const uint16_t *p) {
  * Head dim 256, one shared fp16 KV head with V stored transposed: q16 [T][q_ld],
  * k16 [S][k_ld], vt16 [256][vt_ld] (columns >= S finite, normally zero). The
  * block stages each BK-key K tile and V^T tile in LDS with plain 16-byte
- * copies, the next tile prefetched into registers during the MMAs. Waves work
- * in pairs on 16 query rows (Q staged once in LDS): both compute the full
- * scores and softmax (same result), each accumulates half of the 256 output
- * columns, so a wave's O is 64 VGPRs. nsplit / ws / og as k_flash_attn_d.
+ * copies, the next tile prefetched into registers during the MMAs. Q is staged
+ * once in LDS. RG = 2: waves work in pairs on 16 query rows; both compute the
+ * full scores and softmax (same result), each accumulates half of the 256
+ * output columns, so a wave's O is 64 VGPRs. RG = 1: one wave per 16 rows
+ * accumulates all 256 columns (128 VGPRs of O) and computes each score once.
+ * Both give identical sums, so the launcher picks RG by speed alone.
+ * nsplit / ws / og as k_flash_attn_d.
  */
-template <int BK, int WAVES>
+template <int BK, int WAVES, int RG = 2>
 __global__ void __launch_bounds__(WAVES * 32)
 k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__restrict__ k16,
                  int k_ld, const uint16_t *__restrict__ vt16, int vt_ld,
                  uint16_t *__restrict__ out, int out_ld, int T, int S, float scale, int nsplit,
                  float *__restrict__ ws, int og) {
-    constexpr int D = 256, DH = D / 2, NT = WAVES * 32, LDK = D + 8, LDV = BK + 8, LDP = BK + 8;
+    constexpr int D = 256, DW = D / RG, NT = WAVES * 32, LDK = D + 8, LDV = BK + 8, LDP = BK + 8;
     constexpr int KC = BK * D / 8 / NT, VC = D * BK / 8 / NT; /* 16-byte chunks per thread */
-    static_assert(WAVES % 2 == 0 && KC * NT == BK * D / 8 && VC * NT == D * BK / 8, "staging");
-    constexpr int QR = WAVES / 2 * 16; /* query rows per block */
+    static_assert(WAVES % RG == 0 && KC * NT == BK * D / 8 && VC * NT == D * BK / 8, "staging");
+    constexpr int QR = WAVES / RG * 16; /* query rows per block */
     __shared__ __align__(16) uint16_t sq[QR * LDK];
     __shared__ __align__(16) uint16_t sk[BK * LDK];
     __shared__ __align__(16) uint16_t sv[D * LDV];
     __shared__ __align__(16) wf16 sp[WAVES][16 * LDP];
 
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
-    const int col = lane & 15, rowg = lane >> 4, half = wave & 1;
+    const int col = lane & 15, rowg = lane >> 4, half = RG == 2 ? wave & 1 : 0;
     const int rb = blockIdx.x / nsplit, sp_i = blockIdx.x % nsplit;
-    const int q0 = (rb * (WAVES / 2) + wave / 2) * 16;
+    const int q0 = (rb * (WAVES / RG) + wave / RG) * 16;
     const int s_per = ((S + nsplit - 1) / nsplit + BK - 1) / BK * BK;
     const int s_beg = sp_i * s_per, s_end = min(S, s_beg + s_per);
 
@@ -1115,7 +1118,7 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
         *reinterpret_cast<v4u *>(sq + r * LDK + d) = *reinterpret_cast<const v4u *>(
             q16 + (size_t)min(rb * QR + r, T - 1) * q_ld + d);
     }
-    const uint16_t *sqw = sq + (wave / 2 * 16 + col) * LDK;
+    const uint16_t *sqw = sq + (wave / RG * 16 + col) * LDK;
 
     v4u rk[KC], rv[VC];
     auto load = [&](int k0) {
@@ -1131,9 +1134,9 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
         }
     };
 
-    v8f fo[DH / 16];
+    v8f fo[DW / 16];
 #pragma unroll
-    for (int j = 0; j < DH / 16; ++j)
+    for (int j = 0; j < DW / 16; ++j)
         fo[j] = (v8f){};
     float row_max[8], row_sum[8];
 #pragma unroll
@@ -1203,7 +1206,7 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
             row_max[i] = nm;
         }
 #pragma unroll
-        for (int j = 0; j < DH / 16; ++j)
+        for (int j = 0; j < DW / 16; ++j)
 #pragma unroll
             for (int i = 0; i < 8; ++i)
                 fo[j][i] *= alpha[i];
@@ -1213,9 +1216,9 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
             const v16h fp =
                 ld_v16h(reinterpret_cast<const uint16_t *>(sp[wave] + col * LDP + t * 16));
 #pragma unroll
-            for (int j = 0; j < DH / 16; ++j)
+            for (int j = 0; j < DW / 16; ++j)
                 fo[j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-                    fp, ld_v16h(sv + (half * DH + j * 16 + col) * LDV + t * 16), fo[j]);
+                    fp, ld_v16h(sv + (half * DW + j * 16 + col) * LDV + t * 16), fo[j]);
         }
     }
 
@@ -1225,9 +1228,9 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
         if (qrow >= T)
             continue;
         if (nsplit > 1) {
-            float *po = ws + ((size_t)sp_i * T + qrow) * D + half * DH;
+            float *po = ws + ((size_t)sp_i * T + qrow) * D + half * DW;
 #pragma unroll
-            for (int j = 0; j < DH / 16; ++j)
+            for (int j = 0; j < DW / 16; ++j)
                 po[j * 16 + col] = fo[j][i];
             if (col == 0 && half == 0) {
                 float *ml = ws + (size_t)nsplit * T * D + ((size_t)sp_i * T + qrow) * 2;
@@ -1237,9 +1240,9 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
             continue;
         }
         const float inv = row_sum[i] > 0.0f ? 1.0f / row_sum[i] : 0.0f;
-        uint16_t *o = out + (size_t)(qrow / og) * out_ld + (qrow % og) * D + half * DH;
+        uint16_t *o = out + (size_t)(qrow / og) * out_ld + (qrow % og) * D + half * DW;
 #pragma unroll
-        for (int j = 0; j < DH / 16; ++j)
+        for (int j = 0; j < DW / 16; ++j)
             o[j * 16 + col] = f2bf_w(fo[j][i] * inv);
     }
 }
@@ -1965,10 +1968,12 @@ extern "C" int vk_flash_attn_kvt(const uint16_t *q, int q_ld, const uint16_t *k1
     if (T <= 0 || S <= 0 || og < 1 || q_ld % 8 || k_ld % 8 || vt_ld % 8 ||
         (((uintptr_t)q | (uintptr_t)k16 | (uintptr_t)vt16) & 15))
         return -1;
-    static int bk = -1, split_env, waves;
+    static int bk = -1, split_env, waves, pair_env;
     if (bk < 0) {
         const char *e = getenv("VLA_HIP_KVT_BK");
         bk = e ? atoi(e) : 16;
+        e = getenv("VLA_HIP_KVT_PAIR");
+        pair_env = e ? atoi(e) : 0;
         e = getenv("VLA_HIP_KVT_SPLIT");
         split_env = e ? atoi(e) : 0;
         e = getenv("VLA_HIP_KVT_WAVES");
@@ -1983,13 +1988,47 @@ extern "C" int vk_flash_attn_kvt(const uint16_t *q, int q_ld, const uint16_t *k1
     ns = min(min(ns, 64), max(1, S / (2 * bk)));
     if (!ws || (size_t)ns * T * 258 > ws_floats)
         ns = 1;
-#define KVT(BK, W)                                                                          \
-    k_flash_attn_kvt<BK, W><<<dim3((rt + W / 2 - 1) / (W / 2) * ns), W * 32, 0, s>>>(      \
+#define KVT(BK, W, RG)                                                                      \
+    k_flash_attn_kvt<BK, W, RG><<<dim3((rt + W / RG - 1) / (W / RG) * ns), W * 32, 0, s>>>( \
         q, q_ld, k16, k_ld, vt16, vt_ld, out, out_ld, T, S, scale, ns, ws, og)
-    if (bk == 16 && waves == 8) KVT(16, 8);
-    else if (bk == 16) KVT(16, 4);
-    else if (bk == 32 && waves == 2) KVT(32, 2);
-    else KVT(32, 4);
+    /*
+     * Unsplit (prefix): RG = 1 does a third less WMMA work, but its block takes
+     * 57.6 KB of LDS, so a WGP holds two (three for RG = 2). Take it when it
+     * needs fewer rounds of blocks: prefix 190 vs 207 us at 13 prompt tokens,
+     * 205 vs 265 at 50, 648 vs 672 with 3 views at 200; RG = 2 at 144 and 200
+     * tokens (320 / 350 vs 331 / 373 us).
+     */
+    int rg = 2;
+    if (ns == 1 && bk == 16 && waves == 4 && !pair_env) {
+        static int s1 = 0, s2 = 0;
+        if (!s1) {
+            int dev = 0, mp = 0, lds = 0;
+            hipFuncAttributes a1, a2;
+            s1 = -1; /* RG = 2 unless the device query works */
+            if (hipGetDevice(&dev) == hipSuccess &&
+                hipDeviceGetAttribute(&mp, hipDeviceAttributeMultiprocessorCount, dev) ==
+                    hipSuccess &&
+                hipDeviceGetAttribute(&lds, hipDeviceAttributeMaxSharedMemoryPerMultiprocessor,
+                                      dev) == hipSuccess &&
+                hipFuncGetAttributes(&a1, reinterpret_cast<const void *>(
+                                              k_flash_attn_kvt<16, 4, 1>)) == hipSuccess &&
+                hipFuncGetAttributes(&a2, reinterpret_cast<const void *>(
+                                              k_flash_attn_kvt<16, 4, 2>)) == hipSuccess &&
+                mp > 0 && a1.sharedSizeBytes && a2.sharedSizeBytes) {
+                /* RDNA WGP mode: one HIP multiprocessor is a WGP with two CUs' LDS */
+                s1 = mp * max(1, (int)(2 * (size_t)lds / a1.sharedSizeBytes));
+                s2 = mp * max(1, (int)(2 * (size_t)lds / a2.sharedSizeBytes));
+            }
+        }
+        const int b1 = (rt + 3) / 4, b2 = (rt + 1) / 2;
+        if (s1 > 0 && (b1 + s1 - 1) / s1 < (b2 + s2 - 1) / s2)
+            rg = 1;
+    }
+    if (rg == 1) KVT(16, 4, 1);
+    else if (bk == 16 && waves == 8) KVT(16, 8, 2);
+    else if (bk == 16) KVT(16, 4, 2);
+    else if (bk == 32 && waves == 2) KVT(32, 2, 2);
+    else KVT(32, 4, 2);
 #undef KVT
     if (ns > 1)
         k_flash_combine<<<T, 64, 0, s>>>(ws, out, out_ld, og, T, 256, ns);
