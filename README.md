@@ -30,22 +30,22 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 | SmolVLA | 1 | 39.8 ms | 267.7 ms | 6.7x |
 | SmolVLA | 2 | 53.0 ms | 548.4 ms | 10.3x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
-| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 133 ms | 1783 ms | 13.4x |
+| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
 
 SmolVLA replays a HIP graph; pi0.5 launches its kernels eagerly (no graph
 path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action chunk. CPU
 times vary by up to ~15% between sessions on this machine.
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
-13-token prompt) vla-hip is 131 ms BF16, FlashRT on the same gfx1151 219 ms,
+13-token prompt) vla-hip is 134 ms BF16, FlashRT on the same gfx1151 219 ms,
 and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 [docs/pi05-comparison.md](docs/pi05-comparison.md).
 
 [VLA-HWBench](https://arxiv.org/html/2610.34717v2) measured LeRobot's PyTorch
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
 in 165 ms vs the paper's fastest 347 ms (torch.compile, 10 actions, 200-token
-padded prompt). SmolVLA with 3 cameras takes 68.6 ms in vla-hip and 77.7 ms
-with torch.compile: [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
+padded prompt). SmolVLA with 3 cameras and LeRobot's 48-token prompt takes
+69.4 ms in vla-hip and 77.7 ms with torch.compile: [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
 
 BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is

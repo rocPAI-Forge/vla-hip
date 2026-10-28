@@ -90,19 +90,19 @@ observation to the host action chunk.
 
 | configuration | paper AMD | paper Thor | vla-hip, 3 cameras, vs paper AMD |
 |---------------|----------:|-----------:|------------------------------------:|
-| eager (reference) | 140 | 191 | 2.04x |
-| torch.compile reduce-overhead | 109 | 66.4 | 1.59x |
-| torch.compile max-autotune | 77.7 | 71.9 | 1.13x |
-| vla-hip, HIP graph | **68.6** (75.3 before the vision attention / GEMM work) | | |
+| eager (reference) | 140 | 191 | 2.02x |
+| torch.compile reduce-overhead | 109 | 66.4 | 1.57x |
+| torch.compile max-autotune | 77.7 | 71.9 | 1.12x |
+| vla-hip, HIP graph, LeRobot's 48-token prompt | **69.4** (75.3 before the vision attention / GEMM work) | | |
 
 | phase, ms | vision | prefix | denoise | total |
 |-----------|-------:|-------:|--------:|------:|
 | paper AMD, eager | 40.8 | 10.9 | 87.5 | 140 |
-| vla-hip, eager with phase events | 28.2 | 13.9 | 26.5 | 69.6 |
+| vla-hip, eager with phase events | 28.5 | 13.9 | 26.6 | 70.2 |
 
-- On this chip vla-hip is 13% faster than torch.compile; it tied (75.3 ms)
-  before the vision attention and GEMM work. Thor's best (66.4 ms) is 3%
-  faster. Vision is still the weakest phase: for 3 cameras it is only 1.45x
+- On this chip vla-hip is 12% faster than torch.compile; it tied (75.3 ms)
+  before the vision attention and GEMM work. Thor's best (66.4 ms) is 4%
+  faster. Vision is still the weakest phase: for 3 cameras it is only 1.43x
   faster than PyTorch eager. Its tiled GEMMs run at about 27 TFLOP/s against
   the ~46 TFLOP/s that WMMA sustains, with LDS busy for most of each GEMM.
   (pi0.5's vision is 5.5x faster than LeRobot's, but LeRobot runs that tower
@@ -110,13 +110,15 @@ observation to the host action chunk.
 - The prefix / denoise boundary differs between the two: vla-hip reprojects
   the prefix K/V for the cross-attention layers once, in the prefix phase, and
   LeRobot does it in every denoise step. Compare vision and the totals only.
-- vla-hip's prompt here is 11 tokens; LeRobot pads to 48, so vla-hip's prefix
-  does slightly less work. vla-hip's timer leaves out CPU preprocessing
-  (0.7 ms in the paper's AMD run).
+- The prompt is LeRobot's padded length, 48 tokens (the 11 `rand2v` ids
+  tiled): the same time as at 11 tokens (69.4 ms both), since the prefix stays
+  in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
+  in the paper's AMD run).
 
-vla-hip: 2026-10-28, no other process on `/dev/kfd`, p50 of 50 graph replays
-(68.6 and 68.7 ms in two runs; 75.3 ms on `821a2fc`); the third camera is a
-copy of the first `rand2v` image.
+vla-hip: 2026-10-28 on `6dee57a`, no other process on `/dev/kfd`, p50 of 50
+graph replays (69.3 and 69.4 ms in two runs; 68.6–69.4 ms at 11 tokens across
+the day; 75.3 ms on `821a2fc`); phases from 30 eager runs. The third camera is
+a copy of the first `rand2v` image.
 
 ## Latency history (1 view / 2 views)
 
