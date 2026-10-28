@@ -41,6 +41,13 @@ On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
 and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 [docs/pi05-comparison.md](docs/pi05-comparison.md).
 
+[VLA-HWBench](https://arxiv.org/html/2610.34717v2) measured LeRobot's PyTorch
+on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
+in 167 ms vs the paper's fastest 347 ms (torch.compile, 10 actions, 200-token
+padded prompt). SmolVLA with 3 cameras takes 75.3 ms in vla-hip and 77.7 ms
+with torch.compile: [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
+[docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
+
 BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is
 ~1.6× BF16's and closed-loop task success (e.g. LIBERO) is not yet
 evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81).

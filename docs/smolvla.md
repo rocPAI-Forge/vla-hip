@@ -83,6 +83,42 @@ Numeric gate (`tests/run_gate.sh`, 7 real action dims, 50 x 7 chunk, vs CPU
 Graph replay and eager execution are bitwise identical (no atomics, fixed
 reduction orders), and the gate checks that on every case.
 
+### vs LeRobot PyTorch on the same chip (VLA-HWBench)
+
+[VLA-HWBench](https://arxiv.org/html/2610.34717v2) runs LeRobot 0.6.1's
+SmolVLA on a Ryzen AI Max+ PRO 395 (the same gfx1151 chip, ROCm 7.2, PyTorch
+2.14) and on a Jetson AGX Thor, with 3 camera slots, 50 actions and 10 denoise
+steps. The paper reports the median over up to 100 calls, timed from the host
+observation to the host action chunk.
+
+| configuration | paper AMD | paper Thor | vla-hip, 3 cameras, vs paper AMD |
+|---------------|----------:|-----------:|------------------------------------:|
+| eager (reference) | 140 | 191 | 1.86x |
+| torch.compile reduce-overhead | 109 | 66.4 | 1.45x |
+| torch.compile max-autotune | 77.7 | 71.9 | 1.03x |
+| vla-hip, HIP graph | **75.3** | | |
+
+| phase, ms | vision | prefix | denoise | total |
+|-----------|-------:|-------:|--------:|------:|
+| paper AMD, eager | 40.8 | 10.9 | 87.5 | 140 |
+| vla-hip, eager with phase events | 34.6 | 13.7 | 26.4 | 76.1 |
+
+- On this chip vla-hip only ties torch.compile, and Thor's best (66.4 ms) is
+  13% faster. Vision is the weakest phase: for 3 cameras it is only 1.18x
+  faster than PyTorch eager, while the tiled vision GEMMs run at 14-21 TFLOP/s
+  against the ~46 TFLOP/s that WMMA sustains. (pi0.5's vision is 5.5x faster
+  than LeRobot's, but LeRobot runs that tower in FP32.)
+- The prefix / denoise boundary differs between the two: vla-hip reprojects
+  the prefix K/V for the cross-attention layers once, in the prefix phase, and
+  LeRobot does it in every denoise step. Compare vision and the totals only.
+- vla-hip's prompt here is 11 tokens; LeRobot pads to 48, so vla-hip's prefix
+  does slightly less work. vla-hip's timer leaves out CPU preprocessing
+  (0.7 ms in the paper's AMD run).
+
+vla-hip: 2026-10-28 on `821a2fc`, no other process on `/dev/kfd`, p50 of 50
+graph replays; the third camera is a copy of the first `rand2v` image. In the
+same session `rand2v` (2 cameras) gave 58.9 ms.
+
 ## Latency history (1 view / 2 views)
 
 | step | 1 view | 2 views |

@@ -1,11 +1,12 @@
-# pi0.5 latency: vla-hip vs FlashRT vs NVIDIA
+# pi0.5 latency: vla-hip vs FlashRT, NVIDIA and VLA-HWBench
 
 Measured on Strix Halo gfx1151 (Ryzen AI Max+ 395, Radeon 8060S, ROCm 7.2):
 the 50- and 144-token rows on 2026-10-22 with the commit that added this page,
 the 13-token rows the same evening by the FlashRT session on `9da2a93` (no C
-code has changed since). FlashRT gfx1151 numbers are local measurements from
-the FlashRT project; NVIDIA numbers are FlashRT's published results and were
-not remeasured here.
+code has changed since), the VLA-HWBench shapes on 2026-10-28 on `821a2fc`.
+FlashRT gfx1151 numbers are local measurements from the FlashRT project;
+NVIDIA numbers are FlashRT's published results, and VLA-HWBench numbers are
+the paper's. Neither was remeasured here.
 
 ## Summary
 
@@ -26,6 +27,12 @@ Under 100 ms at 10 denoise steps is out of reach with kernel work. At the
 roofline in every phase; vla-hip runs at ~64% today. At 144 tokens the floor
 alone is ~100 ms.
 
+VLA-HWBench ran LeRobot's PyTorch pi0.5 on a Ryzen AI Max+ PRO 395, the same
+gfx1151 chip. Its fastest configuration there (torch.compile, 10 actions, the
+prompt padded to 200 tokens) takes 347 ms. vla-hip runs the same work in
+167 ms BF16 and 156 ms with int8 expert weights, 2.1× and 2.2× faster; see
+[VLA-HWBench](#vla-hwbench-lerobot-pytorch-on-the-same-chip).
+
 ## Which prompt length
 
 Latency depends on the prompt's token count, not its content: the prefix
@@ -36,6 +43,7 @@ covers 2 × 256 image tokens plus the prompt. Three prompt lengths appear below.
 | BOS + task text + newline | 13 | 525 | FlashRT's Thor / RTX numbers. Their OpenPI `pi05_libero` checkpoint does not put the state in the prompt. |
 | `Task: …, State: <8 bins>;\nAction: ` | ~51 | ~563 | vla-hip's GGUF as vla.cpp's LIBERO client and `python/vla_hip.py` tokenize it; the test fixture has 50 |
 | the same template, state padded to 32 dims before binning | 144 | 656 | FlashRT's local LeRobot checkpoint (`lerobot/pi05_libero_finetuned_quantiles_v044`) |
+| LeRobot's prompt padded to its maximum length | 200 | 712 | VLA-HWBench's LeRobot runs; the paper puts a fifth of the 712 prefix rows down to padding |
 
 vla-hip's GGUF is `vrfai/pi05-libero-gguf`, converted from
 `lerobot/pi05_libero_base`. Its model card puts the state in the prompt, so
@@ -89,6 +97,69 @@ actions saves vla-hip 9.3 ms (6%) and FlashRT 52.7 ms (17%). The FlashRT page
 notes that 50 actions fall outside its native small-M (M ≤ 48) GEMM and
 decoder GQA (Q ≤ 16) kernels and fall back to hipBLASLt / SDPA; vla-hip's
 packed expert GEMM covers up to 192 rows natively.
+
+## VLA-HWBench: LeRobot PyTorch on the same chip
+
+[VLA-HWBench](https://arxiv.org/html/2610.34717v2) (NUS and 0G Labs) times
+18 VLA models stage by stage on a Jetson AGX Thor and on a Ryzen AI Max+ PRO
+395 (40 CUs, the same gfx1151 chip; ROCm 7.2, PyTorch 2.14). Every
+configuration sees one LIBERO-10 observation: two 256×256 images, the state and
+the instruction. The timer runs from the host observation to the host action
+chunk, over 20 warmups and up to 100 timed calls, and the paper reports the
+median. pi0.5 runs on LeRobot 0.6.1, which pads the prompt to 200 tokens. On the
+AMD platform only torch.compile is available; the paper runs FlashRT and
+TensorRT on Thor only.
+
+Same work, 10 denoise steps, ms:
+
+| Shape | Paper AMD eager | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | vla-hip vs torch.compile |
+|-------|----------------:|------------------------:|-------------:|--------------------:|-------------------------:|
+| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; the paper's "FlashRT workload") | 631 | 347 | 167 | 156 | 2.1× / 2.2× |
+| 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 235 | 220 | 1.9× / 2.0× |
+
+On Thor the first row goes from 318 ms eager to 128 ms compiled, then 72.8 ms on
+FlashRT FP16, 47.9 ms on FP8 and 44.4 ms on NVFP4. The second row is 405 ms
+eager and 159 ms compiled. vla-hip at its own 50-token prompt (562 rows, no
+padding) takes 134–140 ms BF16 at 10 actions, ~3× Thor's 44.4 ms at FlashRT's
+574 rows.
+
+Stages of the first row (paper Table 15; vla-hip `--phase` means):
+
+| Stage | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | Thor FlashRT NVFP4 | Time / bound: paper AMD, vla-hip BF16, Thor |
+|-------|------------------------:|-------------:|--------------------:|-------------------:|---------------------------------------------|
+| Vision | 123.6 (FP32) | 22.6 | 23.1 | 5.66 (FP8) | 8.4×, 3.1×, 3.7× |
+| Prefix | 115.9 | 103.3 | 103.5 | 15.20 (574 rows) | 2.4×, 2.1×, 3.7× |
+| Denoise, per step | 8.09 | 3.80 | 2.65 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
+| End to end | 347 | 167 | 156 | 44.4 | |
+
+The bound is max(F/P, W/B), with the paper's F and W (vision 439.7 GFLOP;
+prefix 2896.8 GFLOP and 3964 MB; one denoise step 636 MB of BF16 weights) and
+its peaks (59.4 TFLOP/s BF16, derived from the CU count and clock, and
+256 GB/s). Against the measured ~46 TFLOP/s and ~235 GB/s, vla-hip's ratios
+are lower.
+
+- **Vision, 5.5×.** LeRobot runs the SigLIP tower in FP32, which has no WMMA
+  on RDNA 3.5; vla-hip runs it on BF16 WMMA.
+- **Prefix, 1.12×.** Both are compute-bound, at 42% (PyTorch) and 47%
+  (vla-hip) of the 59.4 TFLOP/s peak, and the prefix is 62% of vla-hip's call
+  here. Dropping LeRobot's padding (50 tokens, 562 rows) brings vla-hip's
+  prefix to 76–78 ms.
+- **Denoise, 2.1× (int8: 3.1×).** Each step reads its weights once. vla-hip
+  BF16 runs at 1.5× the weight-read bound, close to FlashRT on Thor (1.6×).
+- **Actions.** The paper finds that torch.compile flips a pi0.5 gripper
+  command on the AMD platform (max|Δ| 2.0 vs eager, worst cosine 0.967), and
+  FlashRT NVFP4 on Thor has a worst cosine of 0.934 vs its FP16 output. vla-hip's
+  gate against the vla.cpp CPU reference, with the same noise, is at worst
+  cosine 0.99994 and max|Δ| 1.75e-2 over 8 inputs in both modes.
+
+vla-hip rows: p50 of 50 consecutive calls, with no other process on
+`/dev/kfd` before or after each row. A 30-call run gives a p50 up to ~8 ms
+lower: more of its calls finish before package power reaches the ~117 W cap.
+The 200-token prompt is 200
+real ids (the fixture tiled) instead of padding plus a mask, which costs the
+same compute. The third image slot is a copy of the first view. vla-hip's
+timer leaves out CPU preprocessing and postprocessing, which the paper measured
+at 0.8 ms on the AMD platform.
 
 ## Where the time goes vs Thor FP8
 
@@ -207,6 +278,8 @@ cp tests/data/pi05_2v/{image0.rgb,image1.rgb,state.f32,noise.f32} "$D"/
 python3 -c "import numpy as n; n.array([2,18075,908,573,2656,14581,578,2040,665,611,573,8811,108], n.int32).tofile('$D/tokens.i32')"
 # or FlashRT gfx1151's 144 tokens: tile the fixture ids
 #   python3 -c "import numpy as n; n.resize(n.fromfile('tests/data/pi05_2v/tokens.i32', n.int32), 144).astype(n.int32).tofile('$D/tokens.i32')"
+# or VLA-HWBench's 200 (LeRobot's padded length): replace 144 with 200;
+# for its 3 image slots add a third view: cp tests/data/pi05_2v/image0.rgb "$D"/image2.rgb
 VLA_HIP_CHUNK=10 ./vla-hip --gguf $G --inputs "$D" --bench 50          # P50 / P95
 VLA_HIP_CHUNK=10 ./vla-hip --gguf $G --inputs "$D" --bench 20 --phase  # per-phase ms
 # VLA_HIP_EXPERT_I8=1: int8 expert weights; VLA_HIP_STEPS=5: 5 denoise steps;
@@ -226,4 +299,5 @@ FlashRT `README.md`, `docs/thor/pi05.md`, `docs/pi05_prefix_nvfp4.md`,
 `examples/blackwell/README.md`, `docs/deployment_orin.md`,
 `docs/optimization-details.md`. GGUF provenance: the
 [vrfai/pi05-libero-gguf](https://huggingface.co/vrfai/pi05-libero-gguf) model
-card.
+card. VLA-HWBench: [arXiv 2610.34717v2](https://arxiv.org/html/2610.34717v2),
+Tables 3, 7, 9, 12, 14 and 15.
