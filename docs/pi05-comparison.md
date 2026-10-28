@@ -334,3 +334,10 @@ FlashRT `README.md`, `docs/thor/pi05.md`, `docs/pi05_prefix_nvfp4.md`,
 [vrfai/pi05-libero-gguf](https://huggingface.co/vrfai/pi05-libero-gguf) model
 card. VLA-HWBench: [arXiv 2610.34717v2](https://arxiv.org/html/2610.34717v2),
 Tables 3, 7, 9, 12, 14 and 15.
+
+The VLA-HWBench and FlashRT tables of this page, with the SmolVLA rows, also
+exist as a Cursor canvas (2026-10-28 data):
+[canvas/vla-hwbench-halo-baseline.canvas.tsx](canvas/vla-hwbench-halo-baseline.canvas.tsx).
+Cursor renders a canvas only from its managed directory: copy the file to
+`~/.cursor/projects/<workspace>/canvases/` on the machine that runs the agent
+(the remote host under Remote SSH) and open it there.
