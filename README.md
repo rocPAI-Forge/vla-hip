@@ -43,7 +43,7 @@ and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 
 [VLA-HWBench](https://arxiv.org/html/2610.34717v2) measured LeRobot's PyTorch
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
-in 167 ms vs the paper's fastest 347 ms (torch.compile, 10 actions, 200-token
+in 165 ms vs the paper's fastest 347 ms (torch.compile, 10 actions, 200-token
 padded prompt). SmolVLA with 3 cameras takes 68.6 ms in vla-hip and 77.7 ms
 with torch.compile: [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).

@@ -30,7 +30,7 @@ alone is ~100 ms.
 VLA-HWBench ran LeRobot's PyTorch pi0.5 on a Ryzen AI Max+ PRO 395, the same
 gfx1151 chip. Its fastest configuration there (torch.compile, 10 actions, the
 prompt padded to 200 tokens) takes 347 ms. vla-hip runs the same work in
-167 ms BF16 and 156 ms with int8 expert weights, 2.1× and 2.2× faster; see
+165 ms BF16 and 154 ms with int8 expert weights, 2.1× and 2.3× faster; see
 [VLA-HWBench](#vla-hwbench-lerobot-pytorch-on-the-same-chip).
 
 ## Which prompt length
@@ -114,8 +114,8 @@ Same work, 10 denoise steps, ms:
 
 | Shape | Paper AMD eager | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | vla-hip vs torch.compile |
 |-------|----------------:|------------------------:|-------------:|--------------------:|-------------------------:|
-| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; the paper's "FlashRT workload") | 631 | 347 | 167 | 156 | 2.1× / 2.2× |
-| 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 235 | 220 | 1.9× / 2.0× |
+| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; the paper's "FlashRT workload") | 631 | 347 | 165 | 154 | 2.1× / 2.3× |
+| 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 229 | 218 | 1.9× / 2.0× |
 
 On Thor the first row goes from 318 ms eager to 128 ms compiled, then 72.8 ms on
 FlashRT FP16, 47.9 ms on FP8 and 44.4 ms on NVFP4. The second row is 405 ms
@@ -127,10 +127,10 @@ Stages of the first row (paper Table 15; vla-hip `--phase` means):
 
 | Stage | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | Thor FlashRT NVFP4 | Time / bound: paper AMD, vla-hip BF16, Thor |
 |-------|------------------------:|-------------:|--------------------:|-------------------:|---------------------------------------------|
-| Vision | 123.6 (FP32) | 22.6 | 23.1 | 5.66 (FP8) | 8.4×, 3.1×, 3.7× |
-| Prefix | 115.9 | 103.3 | 103.5 | 15.20 (574 rows) | 2.4×, 2.1×, 3.7× |
-| Denoise, per step | 8.09 | 3.80 | 2.65 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
-| End to end | 347 | 167 | 156 | 44.4 | |
+| Vision | 123.6 (FP32) | 22.8 | 23.3 | 5.66 (FP8) | 8.4×, 3.1×, 3.7× |
+| Prefix | 115.9 | 100.5 | 100.3 | 15.20 (574 rows) | 2.4×, 2.1×, 3.7× |
+| Denoise, per step | 8.09 | 3.83 | 2.69 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
+| End to end | 347 | 165 | 154 | 44.4 | |
 
 The bound is max(F/P, W/B), with the paper's F and W (vision 439.7 GFLOP;
 prefix 2896.8 GFLOP and 3964 MB; one denoise step 636 MB of BF16 weights) and
@@ -138,12 +138,14 @@ its peaks (59.4 TFLOP/s BF16, derived from the CU count and clock, and
 256 GB/s). Against the measured ~46 TFLOP/s and ~235 GB/s, vla-hip's ratios
 are lower.
 
-- **Vision, 5.5×.** LeRobot runs the SigLIP tower in FP32, which has no WMMA
+- **Vision, 5.4×.** LeRobot runs the SigLIP tower in FP32, which has no WMMA
   on RDNA 3.5; vla-hip runs it on BF16 WMMA.
-- **Prefix, 1.12×.** Both are compute-bound, at 42% (PyTorch) and 47%
-  (vla-hip) of the 59.4 TFLOP/s peak, and the prefix is 62% of vla-hip's call
-  here. Dropping LeRobot's padding (50 tokens, 562 rows) brings vla-hip's
-  prefix to 76–78 ms.
+- **Prefix, 1.15×.** Both are compute-bound, at 42% (PyTorch) and 49%
+  (vla-hip) of the 59.4 TFLOP/s peak, and the prefix is 61% of vla-hip's call
+  here. vla-hip's prefix GEMMs run at 63–79% of the ~46 TFLOP/s that WMMA
+  sustains at the package power cap, which is where the rest of the gap to the
+  59.4 TFLOP/s peak goes. Dropping LeRobot's padding (50 tokens, 562 rows)
+  brings vla-hip's prefix to 72–73 ms.
 - **Denoise, 2.1× (int8: 3.1×).** Each step reads its weights once. vla-hip
   BF16 runs at 1.5× the weight-read bound, close to FlashRT on Thor (1.6×).
 - **Actions.** The paper finds that torch.compile flips a pi0.5 gripper
@@ -153,7 +155,9 @@ are lower.
   cosine 0.99994 and max|Δ| 1.75e-2 over 8 inputs in both modes.
 
 vla-hip rows: p50 of 50 consecutive calls, with no other process on
-`/dev/kfd` before or after each row. A 30-call run gives a p50 up to ~8 ms
+`/dev/kfd` before or after each row; the slower of two runs with the
+one-buffer prefix tiles (`821a2fc` gave 167 / 156 and 235 / 220 ms, prefix
+103.3 ms). A 30-call run gives a p50 up to ~8 ms
 lower: more of its calls finish before package power reaches the ~117 W cap.
 The 200-token prompt is 200
 real ids (the fixture tiled) instead of padding plus a mask, which costs the

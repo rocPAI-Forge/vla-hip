@@ -1664,16 +1664,18 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
         int cfg = tcfg;
         if (epi == VK_EPI_GEGLU_IL16) {
             /* needs wave tiles with gate / up fragment pairs (WN % 32 == 0); 96x256
-             * with 48x64 waves: 2.35 vs 2.55 ms at the pi05 prefix (562 x 32768 x 2048) */
+             * with 48x64 waves and one LDS buffer: 2.06 vs 2.10 ms with two and
+             * 2.55 ms for 128x128 at the pi05 prefix (562 x 32768 x 2048) */
             if (N % 32)
                 return -1;
-            cfg = tcfg >= 15 ? tcfg : 18;
+            cfg = tcfg >= 15 ? tcfg : 30;
         } else if (cfg == 0 && ldw != K) {
-            /* padded rows (pi05 prefix, T=562): 64x64 BK 64 with 32x32 waves for
-             * K=16384 (1.85 -> 1.22 ms), 64x64 BK 64 for N=2048, 64x64 for N=2560,
-             * 128x128 for the wide shapes */
-            cfg = K > 4096 ? (K % 64 == 0 ? 13 : 3)
-                  : N <= 2048 && K % 64 == 0 ? 5 : N <= 4096 ? 11 : 3;
+            /* padded rows (pi05 prefix, T = 525-712): 64x64 BK 64 with 32x32 waves
+             * and one LDS buffer for K=16384 (5-11% faster than two buffers);
+             * N=2048 one buffer, 96x128 up to T=576 and 64x128 BK 64 above (14-28%
+             * faster than 64x64 BK 64); 64x64 for N=2560; 128x128 for the wide shapes */
+            cfg = K > 4096 ? (K % 64 == 0 ? 31 : 3)
+                  : N <= 2048 && K % 64 == 0 ? (T <= 576 ? 29 : 27) : N <= 4096 ? 11 : 3;
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
              * vision shapes (N <= 4352): 64x64 BK 64. SmolVLA's tower (K = 768;
@@ -1755,6 +1757,10 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             TILED(64, 128, 32, 32, 64, 0);
         else if (cfg == 29)
             TILED(96, 128, 32, 32, 32, 0);
+        else if (cfg == 30)
+            TILED(96, 256, 48, 64, 32, 0);
+        else if (cfg == 31 && bk64)
+            TILED(64, 64, 32, 32, 64, 0);
         else
             TILED(128, 128, 64, 32, 32);
 #undef TILED
