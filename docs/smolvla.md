@@ -85,10 +85,10 @@ reduction orders), and the gate checks that on every case.
 [VLA-HWBench](https://arxiv.org/html/2610.34717v2) runs LeRobot 0.6.1's
 SmolVLA on a Ryzen AI Max+ PRO 395 (the same gfx1151 chip, ROCm 7.2, PyTorch
 2.14) and on a Jetson AGX Thor, with 3 camera slots, 50 actions and 10 denoise
-steps. The paper reports the median over up to 100 calls, timed from the host
+steps. VLA-HWBench reports the median over up to 100 calls, timed from the host
 observation to the host action chunk.
 
-| configuration | paper AMD | paper Thor | vla-hip, 3 cameras, vs paper AMD |
+| VLA-HWBench configuration | VLA-HWBench, Halo | VLA-HWBench, Thor | vla-hip, 3 cameras, vs VLA-HWBench Halo |
 |---------------|----------:|-----------:|------------------------------------:|
 | eager (reference) | 140 | 191 | 2.02x |
 | torch.compile reduce-overhead | 109 | 66.4 | 1.57x |
@@ -97,7 +97,7 @@ observation to the host action chunk.
 
 | phase, ms | vision | prefix | denoise | total |
 |-----------|-------:|-------:|--------:|------:|
-| paper AMD, eager | 40.8 | 10.9 | 87.5 | 140 |
+| VLA-HWBench, Halo, eager | 40.8 | 10.9 | 87.5 | 140 |
 | vla-hip, eager with phase events | 28.5 | 13.9 | 26.6 | 70.2 |
 
 - On this chip vla-hip is 12% faster than torch.compile; it tied (75.3 ms)
@@ -113,7 +113,7 @@ observation to the host action chunk.
 - The prompt is LeRobot's padded length, 48 tokens (the 11 `rand2v` ids
   tiled): the same time as at 11 tokens (69.4 ms both), since the prefix stays
   in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
-  in the paper's AMD run).
+  in VLA-HWBench's Halo run).
 
 vla-hip: 2026-10-28 on `6dee57a`, no other process on `/dev/kfd`, p50 of 50
 graph replays (69.3 and 69.4 ms in two runs; 68.6–69.4 ms at 11 tokens across

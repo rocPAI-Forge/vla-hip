@@ -7,8 +7,8 @@ prefix tiles and one-wave prefix attention): each is the mean of two p50s over
 2026-10-22 build `821a2fc` was measured on the shapes that existed before, as a
 reference ([below](#same-shape-10-denoise-steps--10-actions)). FlashRT gfx1151
 numbers are local measurements from the FlashRT project (2026-10-22,
-`baaf5398`); NVIDIA numbers are FlashRT's published results, and VLA-HWBench
-numbers are the paper's. Neither was remeasured here.
+`baaf5398`); NVIDIA numbers are FlashRT's published results, and VLA-HWBench numbers come from
+VLA-HWBench's tables. Neither was remeasured here.
 
 ## Summary
 
@@ -47,9 +47,9 @@ covers 2 × 256 image tokens plus the prompt. These prompt lengths appear below.
 |--------|-------:|------------:|---------|
 | BOS + task text + newline | 13 | 525 | FlashRT's Thor / RTX numbers. Their OpenPI `pi05_libero` checkpoint does not put the state in the prompt. |
 | `Task: …, State: <8 bins>;\nAction: ` | ~51 | ~563 | vla-hip's GGUF as vla.cpp's LIBERO client and `python/vla_hip.py` tokenize it; the test fixture has 50 |
-| FlashRT's own prompt in its VLA-HWBench run on Thor | 62 | 574 | the paper's FlashRT rows (Table 15: 574 prefix tokens); vla-hip tiles the fixture ids |
+| FlashRT's own prompt in VLA-HWBench's FlashRT run on Thor | 62 | 574 | VLA-HWBench's FlashRT rows (its Table 15: 574 prefix tokens); vla-hip tiles the fixture ids |
 | the same template, state padded to 32 dims before binning | 144 | 656 | FlashRT's local LeRobot checkpoint (`lerobot/pi05_libero_finetuned_quantiles_v044`) |
-| LeRobot's prompt padded to its maximum length | 200 | 712 | VLA-HWBench's LeRobot runs; the paper puts a fifth of the 712 prefix rows down to padding |
+| LeRobot's prompt padded to its maximum length | 200 | 712 | VLA-HWBench's LeRobot runs; VLA-HWBench puts a fifth of the 712 prefix rows down to padding |
 
 vla-hip's GGUF is `vrfai/pi05-libero-gguf`, converted from
 `lerobot/pi05_libero_base`. Its model card puts the state in the prompt, so
@@ -78,19 +78,19 @@ the 144-token rows compare equal work with FlashRT's gfx1151 measurement.
 |----------|---------|-----------|-------|--------|-------:|-------:|------------------------------|
 | **gfx1151** | **vla-hip** | **BF16** | no | 13 tok | **134.3** | 136.5 | 1.0× |
 | gfx1151 | vla-hip | BF16 + int8 expert | no | 13 tok | 122.6 | 126.5 | 1.10× faster |
-| gfx1151 | FlashRT | BF16 | no | 13 tok | 218.76 | 220.78 | 1.63× slower |
-| Jetson AGX Thor | FlashRT | FP8 | yes | 13 tok | 40.71 | — | 3.3× faster |
-| Jetson AGX Thor | FlashRT | NVFP4 + FA4 | yes | 13 tok | 20.33 | — | 6.6× faster |
-| RTX 5090 | FlashRT | FP8 | yes | task text | 13.10 | 13.18 | 10× faster |
-| RTX 5090 | FlashRT | NVFP4 | yes | task text | 8.75 | 8.78 | 15× faster |
+| gfx1151 | FlashRT, run here by the FlashRT project | BF16 | no | 13 tok | 218.76 | 220.78 | 1.63× slower |
+| Jetson AGX Thor | FlashRT, published by FlashRT | FP8 | yes | 13 tok | 40.71 | — | 3.3× faster |
+| Jetson AGX Thor | FlashRT, published by FlashRT | NVFP4 + FA4 | yes | 13 tok | 20.33 | — | 6.6× faster |
+| RTX 5090 | FlashRT, published by FlashRT | FP8 | yes | task text | 13.10 | 13.18 | 10× faster |
+| RTX 5090 | FlashRT, published by FlashRT | NVFP4 | yes | task text | 8.75 | 8.78 | 15× faster |
 | gfx1151 | vla-hip | BF16 | no | 50 tok | 135.0 | 137.7 | |
 | gfx1151 | vla-hip | BF16 + int8 expert | no | 50 tok | 124.7 | 127.6 | |
 | **gfx1151** | **vla-hip** | **BF16** | no | 62 tok (574 rows) | **135.9** | 138.1 | 1.0× |
 | gfx1151 | vla-hip | BF16 + int8 expert | no | 62 tok (574 rows) | 124.9 | 128.2 | 1.09× faster |
-| Jetson AGX Thor | FlashRT (VLA-HWBench) | FP16 / FP8 / NVFP4 | yes | 574 rows | 72.8 / 47.9 / 44.4 | — | 1.9× / 2.8× / 3.1× faster |
+| Jetson AGX Thor | FlashRT, run by VLA-HWBench | FP16 / FP8 / NVFP4 | yes | 574 rows | 72.8 / 47.9 / 44.4 | — | 1.9× / 2.8× / 3.1× faster |
 | gfx1151 | vla-hip | BF16 | no | 144 tok | 153.1 | 155.0 | 1.0× |
 | gfx1151 | vla-hip | BF16 + int8 expert | no | 144 tok | 142.4 | 144.8 | 1.08× faster |
-| gfx1151 | FlashRT | BF16 | no | 144 tok | 264.93 | 267.45 | 1.73× slower |
+| gfx1151 | FlashRT, run here by the FlashRT project | BF16 | no | 144 tok | 264.93 | 267.45 | 1.73× slower |
 | Jetson AGX Orin | FlashRT (`pi05_droid`) | BF16 / INT8 W8A8 | — | — | 193 / 124 | — | different checkpoint |
 
 The 574-row rows match the prefix that FlashRT ran on Thor in VLA-HWBench
@@ -112,7 +112,7 @@ higher p50: over 200 consecutive calls at 13 tokens BF16, `6dee57a` gives
 |---------|--------|-------:|-------:|
 | vla-hip BF16 | 144 tok | 163.3 | 164.5 |
 | vla-hip BF16 | 50 tok | 144.7 | 146.2 |
-| FlashRT BF16 | 144 tok | 317.62 | 319.25 |
+| FlashRT BF16, run here by the FlashRT project | 144 tok | 317.62 | 319.25 |
 
 At the matched prompt vla-hip is 1.95× faster here (the 144-token row is one
 run; `821a2fc` gave 165.1 ms in the same session). Going from 50 to 10
@@ -128,16 +128,16 @@ packed expert GEMM covers up to 192 rows natively.
 395 (40 CUs, the same gfx1151 chip; ROCm 7.2, PyTorch 2.14). Every
 configuration sees one LIBERO-10 observation: two 256×256 images, the state and
 the instruction. The timer runs from the host observation to the host action
-chunk, over 20 warmups and up to 100 timed calls, and the paper reports the
+chunk, over 20 warmups and up to 100 timed calls, and VLA-HWBench reports the
 median. pi0.5 runs on LeRobot 0.6.1, which pads the prompt to 200 tokens. On the
-AMD platform only torch.compile is available; the paper runs FlashRT and
+AMD platform only torch.compile is available; VLA-HWBench runs FlashRT and
 TensorRT on Thor only.
 
 Same work, 10 denoise steps, ms:
 
-| Shape | Paper AMD eager | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | vla-hip vs torch.compile |
+| Shape | VLA-HWBench, Halo, eager | VLA-HWBench, Halo, torch.compile | vla-hip BF16 | vla-hip int8 expert | vla-hip vs VLA-HWBench's torch.compile |
 |-------|----------------:|------------------------:|-------------:|--------------------:|-------------------------:|
-| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; the paper's "FlashRT workload") | 631 | 347 | 165 | 154 | 2.1× / 2.3× |
+| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; VLA-HWBench's "FlashRT workload") | 631 | 347 | 165 | 154 | 2.1× / 2.3× |
 | 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 227 | 216 | 1.9× / 2.0× |
 
 On Thor the first row goes from 318 ms eager to 128 ms compiled, then 72.8 ms on
@@ -147,16 +147,16 @@ vla-hip takes 135.9 ms BF16 and 124.9 ms int8: FlashRT on Thor is 1.9×
 faster in FP16, 2.8× in FP8 and 3.1× in NVFP4. The second row is 405 ms
 eager and 159 ms compiled on Thor.
 
-Stages of the first row (paper Table 15; vla-hip `--phase` means):
+Stages of the first row (VLA-HWBench Table 15; vla-hip `--phase` means):
 
-| Stage | Paper AMD torch.compile | vla-hip BF16 | vla-hip int8 expert | Thor FlashRT NVFP4 | Time / bound: paper AMD, vla-hip BF16, Thor |
+| Stage | VLA-HWBench, Halo, torch.compile | vla-hip BF16 | vla-hip int8 expert | VLA-HWBench, Thor, FlashRT NVFP4 | Time / bound: VLA-HWBench Halo, vla-hip BF16, VLA-HWBench Thor |
 |-------|------------------------:|-------------:|--------------------:|-------------------:|---------------------------------------------|
 | Vision | 123.6 (FP32) | 22.8 | 23.3 | 5.66 (FP8) | 8.4×, 3.1×, 3.7× |
 | Prefix | 115.9 | 100.5 | 100.3 | 15.20 (574 rows) | 2.4×, 2.1×, 3.7× |
 | Denoise, per step | 8.09 | 3.83 | 2.69 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
 | End to end | 347 | 165 | 154 | 44.4 | |
 
-The bound is max(F/P, W/B), with the paper's F and W (vision 439.7 GFLOP;
+The bound is max(F/P, W/B), with VLA-HWBench's F and W (vision 439.7 GFLOP;
 prefix 2896.8 GFLOP and 3964 MB; one denoise step 636 MB of BF16 weights) and
 its peaks (59.4 TFLOP/s BF16, derived from the CU count and clock, and
 256 GB/s). Against the measured ~46 TFLOP/s and ~235 GB/s, vla-hip's ratios
@@ -172,9 +172,9 @@ are lower.
   brings vla-hip's prefix to 72–73 ms.
 - **Denoise, 2.1× (int8: 3.1×).** Each step reads its weights once. vla-hip
   BF16 runs at 1.5× the weight-read bound, close to FlashRT on Thor (1.6×).
-- **Actions.** The paper finds that torch.compile flips a pi0.5 gripper
+- **Actions.** VLA-HWBench finds that torch.compile flips a pi0.5 gripper
   command on the AMD platform (max|Δ| 2.0 vs eager, worst cosine 0.967), and
-  FlashRT NVFP4 on Thor has a worst cosine of 0.934 vs its FP16 output. vla-hip's
+  that FlashRT NVFP4 on Thor has a worst cosine of 0.934 vs its FP16 output. vla-hip's
   gate against the vla.cpp CPU reference, with the same noise, is at worst
   cosine 0.99994 and max|Δ| 1.75e-2 over 8 inputs in both modes.
 
@@ -187,8 +187,8 @@ lower: more of its calls finish before package power reaches the ~117 W cap.
 The 200-token prompt is 200
 real ids (the fixture tiled) instead of padding plus a mask, which costs the
 same compute. The third image slot is a copy of the first view. vla-hip's
-timer leaves out CPU preprocessing and postprocessing, which the paper measured
-at 0.8 ms on the AMD platform.
+timer leaves out CPU preprocessing and postprocessing, which VLA-HWBench
+measured at 0.8 ms on the AMD platform.
 
 ## Where the time goes vs Thor FP8
 
