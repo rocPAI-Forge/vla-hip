@@ -168,7 +168,7 @@ __device__ __forceinline__ v16s lds_v16x(const uint16_t *p, int lane) {
     return __builtin_bit_cast(v16s, __builtin_shufflevector(mine, other, 0, 1, 2, 3, 4, 5, 6, 7));
 }
 
-template <int BM, int BN, int WM, int WN, int BK = 32>
+template <int BM, int BN, int WM, int WN, int BK = 32, int DB = 1>
 __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X, int ldx,
                   void *__restrict__ Yv, int ldy, int N, int K, int T, float beta,
@@ -180,8 +180,8 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per row, rows per pass */
     constexpr int AV = (BM + RPP - 1) / RPP, BV = (BN + RPP - 1) / RPP; /* v4u per thread */
 
-    __shared__ __align__(16) uint16_t as[2][BM * LDK];
-    __shared__ __align__(16) uint16_t bs[2][BN * LDK];
+    __shared__ __align__(16) uint16_t as[DB + 1][BM * LDK];
+    __shared__ __align__(16) uint16_t bs[DB + 1][BN * LDK];
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
     const int wr = wave / WCOLS, wc = wave % WCOLS;
     const int r0 = blockIdx.x * BM, n0 = blockIdx.y * BN;
@@ -215,7 +215,9 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
 #pragma unroll
     for (int v = 0; v < BV; ++v) rb[v] = bg[v][k0 * BK / 8];
     for (int kt = 0; kt < nk; ++kt) {
-        const int buf = kt & 1;
+        const int buf = DB ? kt & 1 : 0;
+        if (!DB && kt)
+            __syncthreads();
 #pragma unroll
         for (int v = 0; v < AV; ++v)
             if (in_a(v))
@@ -1278,20 +1280,24 @@ __global__ void k_flash_combine(const float *__restrict__ ws, uint16_t *__restri
 }
 
 /*
- * Unmasked flash attention on fp16 inputs: each wave owns 16 queries of one
- * head, the block stages 64-key K/V tiles in LDS with 16-byte loads, double
- * buffered so the next tile's global reads overlap this tile's MMAs.
+ * Unmasked flash attention on fp16 inputs, head dim 64: each wave owns 16
+ * queries of one head; the block stages 64-key K tiles and transposed V tiles
+ * in LDS, the next tile's global reads in flight during this tile's MMAs. One
+ * LDS buffer (37 KB) lets three blocks share a WGP; double buffering fits two
+ * and was 8% slower. The operands keep rocWMMA's lane order (lds_v16):
+ * ld_v16h's plain order changes the rounding of the odd rows.
  */
 template <int WAVES>
 __global__ void __launch_bounds__(WAVES * 32)
 k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restrict__ k, int k_ld,
                const uint16_t *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
                int T, int S, float scale, int64_t zq, int64_t zk, int64_t zo) {
-    constexpr int D = 64, BK = 64, LD = D + 8, NT = WAVES * 32;
-    constexpr int PER = BK * D / 8 / NT; /* uint4 per thread per matrix */
-    __shared__ __align__(16) uint16_t sk[2][BK * LD];
-    __shared__ __align__(16) uint16_t sv[2][BK * LD];
-    __shared__ __align__(16) wf16 sp[WAVES][16 * BK];
+    constexpr int D = 64, BK = 64, LD = D + 8, LDV = BK + 8, LDP = BK + 8, NT = WAVES * 32;
+    constexpr int KC = BK * D / 8 / NT; /* 16-byte chunks per thread per matrix */
+    static_assert(KC * NT == BK * D / 8, "staging");
+    __shared__ __align__(16) uint16_t sk[BK * LD];
+    __shared__ __align__(16) uint16_t svt[D * LDV]; /* V transposed: [d][key] */
+    __shared__ __align__(16) wf16 sp[WAVES][16 * LDP];
 
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
     const int col = lane & 15, rowg = lane >> 4;
@@ -1303,16 +1309,15 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
     out += blockIdx.z * zo + h * D;
 
     const int qb = min(q0, T - 16);
-    wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fq[D / 16];
+    v16h fq[D / 16];
 #pragma unroll
     for (int i = 0; i < D / 16; ++i)
-        wm::load_matrix_sync(fq[i], reinterpret_cast<const wf16 *>(q) + (size_t)qb * q_ld + i * 16,
-                             q_ld);
+        fq[i] = __builtin_bit_cast(v16h, lds_v16(q + (size_t)(qb + col) * q_ld + i * 16, lane));
 
-    wm::fragment<wm::accumulator, 16, 16, 16, float> fo[D / 16];
+    v8f fo[D / 16];
 #pragma unroll
     for (int j = 0; j < D / 16; ++j)
-        wm::fill_fragment(fo[j], 0.0f);
+        fo[j] = (v8f){};
     float row_max[8], row_sum[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
@@ -1320,42 +1325,52 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
         row_sum[i] = 0.0f;
     }
 
-    uint4 rk[PER], rv[PER];
+    /*
+     * K: 8 lanes per 128-byte key row. V: lanes walk keys fastest, so each of
+     * the 8 transposed 2-byte stores per chunk covers 64 contiguous bytes.
+     */
+    v4u rk[KC], rv[KC];
     auto fetch = [&](int k0) {
 #pragma unroll
-        for (int p = 0; p < PER; ++p) {
-            const int idx = tid + p * NT, r = idx >> 3, c = (idx & 7) * 8;
-            const int g = min(k0 + r, S - 1);
-            rk[p] = *reinterpret_cast<const uint4 *>(k + (size_t)g * k_ld + c);
-            rv[p] = *reinterpret_cast<const uint4 *>(v + (size_t)g * v_ld + c);
+        for (int c = 0; c < KC; ++c) {
+            const int idx = tid + c * NT;
+            rk[c] = *reinterpret_cast<const v4u *>(
+                k + (size_t)min(k0 + (idx >> 3), S - 1) * k_ld + (idx & 7) * 8);
+            rv[c] = *reinterpret_cast<const v4u *>(
+                v + (size_t)min(k0 + idx % BK, S - 1) * v_ld + idx / BK * 8);
         }
     };
     fetch(0);
     const int nt = (S + BK - 1) / BK;
     for (int t = 0; t < nt; ++t) {
-        const int buf = t & 1, k0 = t * BK;
+        const int k0 = t * BK;
+        if (t)
+            __syncthreads();
 #pragma unroll
-        for (int p = 0; p < PER; ++p) {
-            const int idx = tid + p * NT, r = idx >> 3, c = (idx & 7) * 8;
-            *reinterpret_cast<uint4 *>(&sk[buf][r * LD + c]) = rk[p];
-            *reinterpret_cast<uint4 *>(&sv[buf][r * LD + c]) = rv[p];
+        for (int c = 0; c < KC; ++c) {
+            const int idx = tid + c * NT;
+            *reinterpret_cast<v4u *>(&sk[(idx >> 3) * LD + (idx & 7) * 8]) = rk[c];
+            uint16_t *vt = &svt[idx / BK * 8 * LDV + idx % BK];
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                vt[(2 * e) * LDV] = (uint16_t)rv[c][e];
+                vt[(2 * e + 1) * LDV] = (uint16_t)(rv[c][e] >> 16);
+            }
         }
         __syncthreads();
         if (t + 1 < nt)
             fetch(k0 + BK);
-        const wf16 *ks = reinterpret_cast<const wf16 *>(sk[buf]);
-        const wf16 *vs = reinterpret_cast<const wf16 *>(sv[buf]);
 
-        wm::fragment<wm::accumulator, 16, 16, 16, float> fs[BK / 16];
+        v8f fs[BK / 16];
 #pragma unroll
         for (int c = 0; c < BK / 16; ++c) {
-            wm::fill_fragment(fs[c], 0.0f);
+            fs[c] = (v8f){};
 #pragma unroll
-            for (int i = 0; i < D / 16; ++i) {
-                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::col_major> fk;
-                wm::load_matrix_sync(fk, ks + c * 16 * LD + i * 16, LD);
-                wm::mma_sync(fs[c], fq[i], fk, fs[c]);
-            }
+            for (int i = 0; i < D / 16; ++i)
+                fs[c] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                    fq[i],
+                    lds_v16h(reinterpret_cast<const wf16 *>(sk) + (c * 16 + col) * LD + i * 16, lane),
+                    fs[c]);
         }
 
         float alpha[8];
@@ -1367,12 +1382,12 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
 #pragma unroll
             for (int c = 0; c < BK / 16; ++c) {
                 const int g = k0 + c * 16 + col;
-                sc[c] = g < S ? fs[c].x[i] * scale : -INFINITY;
+                sc[c] = g < S ? fs[c][i] * scale : -INFINITY;
                 mx = fmaxf(mx, sc[c]);
             }
 #pragma unroll
             for (int o = 1; o < 16; o <<= 1)
-                mx = fmaxf(mx, __shfl_xor(mx, o));
+                mx = fmaxf(mx, xor16(mx, o));
             const float nm = fmaxf(row_max[i], mx);
             alpha[i] = expf(row_max[i] - nm);
             float ps = 0.0f;
@@ -1380,11 +1395,11 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
             for (int c = 0; c < BK / 16; ++c) {
                 const float p = expf(sc[c] - nm);
                 ps += p;
-                sp[wave][prow * BK + c * 16 + col] = (wf16)p;
+                sp[wave][prow * LDP + c * 16 + col] = (wf16)p;
             }
 #pragma unroll
             for (int o = 1; o < 16; o <<= 1)
-                ps += __shfl_xor(ps, o);
+                ps += xor16(ps, o);
             row_sum[i] = row_sum[i] * alpha[i] + ps;
             row_max[i] = nm;
         }
@@ -1392,18 +1407,17 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
         for (int j = 0; j < D / 16; ++j)
 #pragma unroll
             for (int i = 0; i < 8; ++i)
-                fo[j].x[i] *= alpha[i];
+                fo[j][i] *= alpha[i];
 
 #pragma unroll
         for (int c = 0; c < BK / 16; ++c) {
-            wm::fragment<wm::matrix_a, 16, 16, 16, wf16, wm::row_major> fp;
-            wm::load_matrix_sync(fp, sp[wave] + c * 16, BK);
+            const v16h fp = lds_v16h(sp[wave] + col * LDP + c * 16, lane);
 #pragma unroll
-            for (int j = 0; j < D / 16; ++j) {
-                wm::fragment<wm::matrix_b, 16, 16, 16, wf16, wm::row_major> fv;
-                wm::load_matrix_sync(fv, vs + c * 16 * LD + j * 16, LD);
-                wm::mma_sync(fo[j], fp, fv, fo[j]);
-            }
+            for (int j = 0; j < D / 16; ++j)
+                fo[j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                    fp,
+                    lds_v16h(reinterpret_cast<const wf16 *>(svt) + (j * 16 + col) * LDV + c * 16, lane),
+                    fo[j]);
         }
     }
 
@@ -1415,7 +1429,7 @@ k_flash_attn16(const uint16_t *__restrict__ q, int q_ld, const uint16_t *__restr
         const float inv = 1.0f / row_sum[i];
 #pragma unroll
         for (int j = 0; j < D / 16; ++j)
-            out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j].x[i] * inv);
+            out[(size_t)qrow * out_ld + j * 16 + col] = f2bf_w(fo[j][i] * inv);
     }
 }
 
@@ -1662,16 +1676,23 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
                   : N <= 2048 && K % 64 == 0 ? 5 : N <= 4096 ? 11 : 3;
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
-             * vision shapes (N <= 4352): 64x64 BK 64 */
+             * vision shapes (N <= 4352): 64x64 BK 64. SmolVLA's tower (K = 768;
+             * fc2 K = 3072, N = 768) takes one-LDS-buffer tiles, 13-17% faster
+             * at T = 1024-3072: 96x128 for N >= 2304 from T = 2048, else 64x64;
+             * fc2 128x128 at T <= 1024 (one round of blocks), else 64x128 */
             if (K >= 8192 && K % 64 == 0)
                 cfg = 6;
+            else if (K == 768)
+                cfg = N >= 2304 && T >= 2048 ? 29 : 24;
+            else if (K == 3072 && N <= 1024)
+                cfg = T <= 1024 ? 26 : 27;
             else if (K % 64 == 0 && N <= 4352)
                 cfg = 5;
             else
                 cfg = K >= 2048 || N >= 8192 ? 4 : 3;
         }
-#define TILED(BM, BN, WM, WN, BK)                                                         \
-    k_gemm_bf16_tiled<BM, BN, WM, WN, BK>                                                 \
+#define TILED(BM, BN, WM, WN, BK, ...)                                                    \
+    k_gemm_bf16_tiled<BM, BN, WM, WN, BK, ##__VA_ARGS__>                                  \
         <<<dim3((T + BM - 1) / BM, (N + BN - 1) / BN), (BM / WM) * (BN / WN) * 32, 0, s>>>( \
             W, X, ldx, Yv, ldy, N, K, T, beta, bias, epi, rot, ldw)
         static int krot = -2;
@@ -1726,6 +1747,14 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             TILED(96, 192, 48, 64, 32);
         else if (cfg == 23)
             TILED(96, 256, 96, 32, 32);
+        else if (cfg == 24 && bk64)
+            TILED(64, 64, 32, 16, 64, 0);
+        else if (cfg == 26 && bk64)
+            TILED(128, 128, 64, 32, 64, 0);
+        else if (cfg == 27 && bk64)
+            TILED(64, 128, 32, 32, 64, 0);
+        else if (cfg == 29)
+            TILED(96, 128, 32, 32, 32, 0);
         else
             TILED(128, 128, 64, 32, 32);
 #undef TILED
