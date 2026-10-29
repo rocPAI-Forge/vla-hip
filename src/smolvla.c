@@ -93,8 +93,11 @@ struct smol_model {
     float *state_mean, *state_std, *action_mean, *action_std;
     const uint16_t *tok_emb; /* host mmap, [vocab][hidden] bf16 */
 
-    /* time embedding tiles, [steps][chunk][ex_h] */
-    float *time_tiles;
+    /*
+     * Action-time MLP input per step, [steps][chunk][2 * ex_h]: the action
+     * embedding (written each step) then the step's time embedding (set at load).
+     */
+    float *at_steps;
 
     /* activations */
     uint8_t *d_rgb;
@@ -109,7 +112,7 @@ struct smol_model {
     float *d_lang, *d_state;
     float *d_mask_pre, *d_mask_full, *d_mask_pfx;
     int32_t *d_pos_pre, *d_pos_full, *d_pos_reb;
-    float *d_x, *d_h, *d_hn, *d_vt, *d_at, *d_mlp1;
+    float *d_x, *d_h, *d_hn, *d_vt, *d_mlp1;
     uint16_t *d_exb, *d_ex_attn, *d_exm; /* d_exm: fused SwiGLU output [chunk][ex_inter] */
     float *d_ex_qkv, *d_ex_q, *d_ex_gu;
 
@@ -339,6 +342,19 @@ static void gemm_f32(smol_model *m, const float *W, const float *X, int ldx, flo
                             ldx, &beta, Y, ldy));
 }
 
+/* gemm_f32 (beta 0) then vk_bias / vk_bias_silu, in one kernel when vk_gemm_f32_epi takes it. */
+static void gemm_f32_bias(smol_model *m, const float *W, const float *X, int ldx, float *Y, int ldy,
+                          int out, int in, int T, const float *b, int silu) {
+    if (!m->use_blas && !vk_gemm_f32_epi(W, X, ldx, Y, ldy, out, in, T, b,
+                                         silu ? VK_F32_BIAS_SILU : VK_F32_BIAS, 0.f, m->stream))
+        return;
+    gemm_f32(m, W, X, ldx, Y, ldy, out, in, T, 0.f);
+    if (silu)
+        vk_bias_silu(Y, b, T, out, ldy, m->stream);
+    else
+        vk_bias(Y, b, T, out, ldy, m->stream);
+}
+
 /* LM attention: fp16 K/V cache on WMMA targets, f32 K/V otherwise. */
 static void attention(smol_model *m, const float *q, int q_ld, const float *k, const float *v,
                       const uint16_t *k16, const uint16_t *v16, int kv_ld, const float *mask,
@@ -520,14 +536,14 @@ static void load_weights(smol_model *m) {
     m->vocab   = (int)te->ne[1];
     m->tok_emb = te->data;
 
-    /* Same sinusoid as vla.cpp's sinusoidal_time_emb, tiled over the chunk. */
-    const int half = m->ex_h / 2;
-    const size_t tile = (size_t)m->chunk * m->ex_h;
-    float *tt = malloc(tile * m->steps * sizeof(float));
+    /* Same sinusoid as vla.cpp's sinusoidal_time_emb, in the second half of every chunk row. */
+    const int E = m->ex_h, half = E / 2;
+    const size_t tile = (size_t)m->chunk * 2 * E;
+    float *tt = calloc(tile * m->steps, sizeof(float));
     const float dt = -1.f / (float)m->steps;
     for (int s = 0; s < m->steps; ++s) {
         const double time = 1.0 + (double)s * (double)dt;
-        float *row = tt + (size_t)s * tile;
+        float *row = tt + (size_t)s * tile + E;
         for (int i = 0; i < half; ++i) {
             const double frac = half == 1 ? 0.0 : (double)i / (double)(half - 1);
             const double period = m->min_period * pow(m->max_period / m->min_period, frac);
@@ -536,10 +552,10 @@ static void load_weights(smol_model *m) {
             row[half + i] = (float)cos(ang);
         }
         for (int t = 1; t < m->chunk; ++t)
-            memcpy(row + (size_t)t * m->ex_h, row, (size_t)m->ex_h * sizeof(float));
+            memcpy(row + (size_t)t * 2 * E, row, (size_t)E * sizeof(float));
     }
-    m->time_tiles = dmalloc(tile * m->steps * sizeof(float));
-    CHECK_HIP(hipMemcpy(m->time_tiles, tt, tile * m->steps * sizeof(float), hipMemcpyHostToDevice));
+    m->at_steps = dmalloc(tile * m->steps * sizeof(float));
+    CHECK_HIP(hipMemcpy(m->at_steps, tt, tile * m->steps * sizeof(float), hipMemcpyHostToDevice));
     free(tt);
 }
 
@@ -604,7 +620,6 @@ static void alloc_activations(smol_model *m) {
     m->d_vt     = dmalloc((size_t)ch * m->max_action * 4);
     m->d_h      = dmalloc((size_t)ch * m->ex_h * 4);
     m->d_hn     = dmalloc((size_t)ch * m->ex_h * 4);
-    m->d_at     = dmalloc((size_t)ch * 2 * m->ex_h * 4);
     m->d_mlp1   = dmalloc((size_t)ch * m->ex_h * 4);
     m->d_exb    = dmalloc((size_t)ch * (m->ex_inter > m->ex_h ? m->ex_inter : m->ex_h) * 2);
     m->d_ex_attn= dmalloc((size_t)ch * m->hidden * 2);
@@ -746,8 +761,7 @@ static void run_prefix(smol_model *m, int n_views) {
     vk_scale(m->d_img_emb, m->d_hpre, (int64_t)n_img * D, lscale, s);
     vk_scale(m->d_lang, m->d_hpre + (size_t)n_img * D, (int64_t)m->n_lang * D, lscale, s);
     float *srow = m->d_hpre + (size_t)(np - 1) * D;
-    gemm_f32(m, m->w_state, m->d_state, m->max_state, srow, D, D, m->max_state, 1, 0.f);
-    vk_bias(srow, m->b_state, 1, D, D, s);
+    gemm_f32_bias(m, m->w_state, m->d_state, m->max_state, srow, D, D, m->max_state, 1, m->b_state, 0);
 
     for (int l = 0; l < m->n_layers; ++l) {
         const lm_layer *L = &m->vlm[l];
@@ -795,13 +809,11 @@ static void run_denoise(smol_model *m, int n_views) {
     const float dt = -1.f / (float)m->steps;
 
     for (int step = 0; step < m->steps; ++step) {
-        vk_copy2d(m->time_tiles + (size_t)step * ch * E, E, m->d_at + E, 2 * E, ch, E, s);
-        gemm_f32(m, m->w_ain, m->d_x, m->max_action, m->d_at, 2 * E, E, m->max_action, ch, 0.f);
-        vk_bias(m->d_at, m->b_ain, ch, E, 2 * E, s);
-        gemm_f32(m, m->w_at1, m->d_at, 2 * E, m->d_mlp1, E, E, 2 * E, ch, 0.f);
-        vk_bias_silu(m->d_mlp1, m->b_at1, ch, E, E, s);
-        gemm_f32(m, m->w_at2, m->d_mlp1, E, m->d_h, E, E, E, ch, 0.f);
-        vk_bias(m->d_h, m->b_at2, ch, E, E, s);
+        float *at = m->at_steps + (size_t)step * ch * 2 * E;
+        gemm_f32_bias(m, m->w_ain, m->d_x, m->max_action, at, 2 * E, E, m->max_action, ch,
+                      m->b_ain, 0);
+        gemm_f32_bias(m, m->w_at1, at, 2 * E, m->d_mlp1, E, E, 2 * E, ch, m->b_at1, 1);
+        gemm_f32_bias(m, m->w_at2, m->d_mlp1, E, m->d_h, E, E, E, ch, m->b_at2, 0);
 
         for (int l = 0; l < m->n_layers; ++l) {
             const lm_layer *L = &m->ex[l];
@@ -852,8 +864,11 @@ static void run_denoise(smol_model *m, int n_views) {
             gemm_pk(m, L->wdown, L->sdown, mid, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
         }
         vk_rmsnorm(m->d_h, m->ex_norm, m->d_hn, NULL, ch, E, m->rms_eps, s);
-        gemm_f32(m, m->w_aout, m->d_hn, E, m->d_vt, m->max_action, m->max_action, E, ch, 0.f);
-        vk_euler(m->d_x, m->d_vt, m->b_aout, ch, m->max_action, dt, s);
+        if (m->use_blas || vk_gemm_f32_epi(m->w_aout, m->d_hn, E, m->d_x, m->max_action,
+                                           m->max_action, E, ch, m->b_aout, VK_F32_EULER, dt, s)) {
+            gemm_f32(m, m->w_aout, m->d_hn, E, m->d_vt, m->max_action, m->max_action, E, ch, 0.f);
+            vk_euler(m->d_x, m->d_vt, m->b_aout, ch, m->max_action, dt, s);
+        }
     }
 }
 

@@ -249,6 +249,16 @@ static inline int vk_rope_rows(int r) {
 int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                 float beta, hipStream_t s);
 
+/*
+ * vk_gemm_f32 (beta = 0) with the following elementwise kernel folded in,
+ * bitwise equal to the pair: VK_F32_BIAS is vk_bias, VK_F32_BIAS_SILU
+ * vk_bias_silu, VK_F32_EULER vk_euler with Y as x (Y += dt * (sum + bias)).
+ * T <= 256 and K <= 1024 only; returns -1 otherwise.
+ */
+enum { VK_F32_STORE = 0, VK_F32_BIAS = 1, VK_F32_BIAS_SILU = 2, VK_F32_EULER = 3 };
+int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
+                    const float *bias, int epi, float dt, hipStream_t s);
+
 /* fp16 copy of a strided f32 block (for the K/V caches the attention reads). */
 void vk_f32_to_f16_2d(const float *src, int src_ld, uint16_t *dst, int dst_ld, int rows,
                       int cols, hipStream_t s);

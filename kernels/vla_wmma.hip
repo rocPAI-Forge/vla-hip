@@ -40,6 +40,11 @@ __device__ __forceinline__ float gelu_w(float x, int fp16_lut) {
     return 0.5f * x * (1.0f + tanhf(k * x * (1.0f + 0.044715f * x * x)));
 }
 
+/* Same math as silu in vla_kernels.hip. */
+__device__ __forceinline__ float silu_w(float x) {
+    return x / (1.0f + expf(-x));
+}
+
 #if VLA_HAVE_WMMA
 namespace wm = rocwmma;
 typedef wm::bfloat16_t wbf16;
@@ -552,10 +557,6 @@ template <> struct wfrag<uint8_t> {
  * k_qkv_store_d's RoPE / copies through pk_rope instead of writing Y.
  */
 enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2 };
-
-__device__ __forceinline__ float silu_w(float x) {
-    return x / (1.0f + expf(-x));
-}
 
 __device__ __forceinline__ uint16_t f2h_w(float x) {
     const __half h = __float2half_rn(x);
@@ -2282,47 +2283,57 @@ extern "C" int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, i
 
 /* ------------------------------------------------------------------------ */
 
-/* Y[T][N] (+)= X[T][K] . W[N][K]^T in f32; 64x64 tile, 4x4 per thread. */
+/*
+ * Y[T][N] (+)= X[T][K] . W[N][K]^T in f32; (16 TM) x (16 TN) tile, TM x TN per
+ * thread (rows ty + 16 i: a thread's rows contiguous instead was 1.4x slower).
+ * Every output is one fmaf chain over k = 0..K-1, whatever the tile.
+ */
+template <int TM, int TN>
 __global__ void __launch_bounds__(256)
 k_gemm_f32(const float *__restrict__ W, const float *__restrict__ X, int ldx,
            float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
-    constexpr int BM = 64, BN = 64, BK = 16;
+    constexpr int BM = 16 * TM, BN = 16 * TN, BK = 16;
     __shared__ float xs[BK][BM + 4];
     __shared__ float ws[BK][BN + 4];
     const int tx = threadIdx.x % 16, ty = threadIdx.x / 16;
     const int r0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
-    float acc[4][4] = {};
+    float acc[TM][TN] = {};
     for (int k0 = 0; k0 < K; k0 += BK) {
         for (int idx = threadIdx.x; idx < BM * BK; idx += 256) {
             const int r = idx / BK, kk = idx % BK;
-            const int gr = r0 + r, gk = k0 + kk, gn = n0 + r;
+            const int gr = r0 + r, gk = k0 + kk;
             xs[kk][r] = gr < T && gk < K ? X[(size_t)gr * ldx + gk] : 0.0f;
+        }
+        for (int idx = threadIdx.x; idx < BN * BK; idx += 256) {
+            const int r = idx / BK, kk = idx % BK;
+            const int gn = n0 + r, gk = k0 + kk;
             ws[kk][r] = gn < N && gk < K ? W[(size_t)gn * K + gk] : 0.0f;
         }
         __syncthreads();
 #pragma unroll
         for (int kk = 0; kk < BK; ++kk) {
-            float a[4], b[4];
+            float a[TM], b[TN];
 #pragma unroll
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < TM; ++i)
                 a[i] = xs[kk][ty + 16 * i];
-                b[i] = ws[kk][tx + 16 * i];
-            }
 #pragma unroll
-            for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < TN; ++j)
+                b[j] = ws[kk][tx + 16 * j];
 #pragma unroll
-                for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < TM; ++i)
+#pragma unroll
+                for (int j = 0; j < TN; ++j)
                     acc[i][j] = fmaf(a[i], b[j], acc[i][j]);
         }
         __syncthreads();
     }
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < TM; ++i) {
         const int row = r0 + ty + 16 * i;
         if (row >= T)
             continue;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < TN; ++j) {
             const int n = n0 + tx + 16 * j;
             if (n >= N)
                 continue;
@@ -2341,7 +2352,8 @@ k_gemm_f32(const float *__restrict__ W, const float *__restrict__ X, int ldx,
 template <int RB, int CPW>
 __global__ void __launch_bounds__(256)
 k_gemm_f32_rows(const float *__restrict__ W, const float *__restrict__ X, int ldx,
-                float *__restrict__ Y, int ldy, int N, int K, int T, float beta) {
+                float *__restrict__ Y, int ldy, int N, int K, int T, float beta,
+                const float *__restrict__ bias, int epi, float dt) {
     extern __shared__ float xs[]; /* [RB][K] */
     constexpr int WAVES = 256 / VLA_WAVE;
     const int lane = threadIdx.x % VLA_WAVE, wave = threadIdx.x / VLA_WAVE;
@@ -2385,21 +2397,43 @@ k_gemm_f32_rows(const float *__restrict__ W, const float *__restrict__ X, int ld
                 if (cc == c && rr == r)
                     v = acc[cc][rr];
         float *y = Y + (size_t)(t0 + r) * ldy + nb + c;
-        *y = beta != 0.0f ? *y + v : v;
+        /* same expressions as k_bias, k_bias_silu and k_euler on the stored sum */
+        switch (epi) {
+        case VK_F32_BIAS: *y = v + bias[nb + c]; break;
+        case VK_F32_BIAS_SILU: *y = silu_w(v + bias[nb + c]); break;
+        case VK_F32_EULER: *y = *y + (v + bias[nb + c]) * dt; break;
+        default: *y = beta != 0.0f ? *y + v : v;
+        }
     }
+}
+
+static bool f32_rows_ok(int K, int T) {
+    return T <= 256 && K <= 1024 && 8 * 4 <= VLA_WAVE;
+}
+
+static int gemm_f32_rows(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K,
+                         int T, float beta, const float *bias, int epi, float dt, hipStream_t s) {
+    constexpr int RB = 8, CPW = 4;
+    const int cols_per_block = (256 / VLA_WAVE) * CPW;
+    dim3 grid((T + RB - 1) / RB, (N + cols_per_block - 1) / cols_per_block);
+    k_gemm_f32_rows<RB, CPW><<<grid, 256, RB * K * sizeof(float), s>>>(W, X, ldx, Y, ldy, N, K, T,
+                                                                      beta, bias, epi, dt);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 
 extern "C" int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N,
                            int K, int T, float beta, hipStream_t s) {
-    constexpr int RB = 8, CPW = 4;
-    if (T <= 256 && K <= 1024 && RB * CPW <= VLA_WAVE) {
-        const int cols_per_block = (256 / VLA_WAVE) * CPW;
-        dim3 grid((T + RB - 1) / RB, (N + cols_per_block - 1) / cols_per_block);
-        k_gemm_f32_rows<RB, CPW><<<grid, 256, RB * K * sizeof(float), s>>>(W, X, ldx, Y, ldy, N, K,
-                                                                          T, beta);
-        return hipGetLastError() == hipSuccess ? 0 : -1;
-    }
-    dim3 grid((N + 63) / 64, (T + 63) / 64);
-    k_gemm_f32<<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
+    if (f32_rows_ok(K, T))
+        return gemm_f32_rows(W, X, ldx, Y, ldy, N, K, T, beta, NULL, VK_F32_STORE, 0.0f, s);
+    /* 8x8 per thread: 1.26x the 4x4 tile on the SigLIP patch embedding (3072 x 768 x 768) */
+    dim3 grid((N + 127) / 128, (T + 127) / 128);
+    k_gemm_f32<8, 8><<<grid, 256, 0, s>>>(W, X, ldx, Y, ldy, N, K, T, beta);
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+extern "C" int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, int N,
+                               int K, int T, const float *bias, int epi, float dt, hipStream_t s) {
+    if (!f32_rows_ok(K, T))
+        return -1;
+    return gemm_f32_rows(W, X, ldx, Y, ldy, N, K, T, 0.0f, bias, epi, dt, s);
 }
