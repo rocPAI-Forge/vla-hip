@@ -343,7 +343,8 @@ static void lin_gelu(gr00t_model *m, const uint16_t *W, const uint16_t *X, int l
 /*
  * lin on packed weights: Y = X . W^T + bias (acc: Y += ...), or with
  * epi = gelu_epi() Y (bf16) = gelu_tanh(...). Rows go in even blocks of at
- * most 192, the packed GEMM's limit.
+ * most 192, the packed GEMMs' limit; blocks of more than 64 rows take the
+ * mid-T kernel (bf16 weights).
  */
 static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
                   int N, int K, int T, const float *bias, int acc, int epi) {
@@ -351,9 +352,14 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
     const int nb = (T + 191) / 192, per = ((T + nb - 1) / nb + 15) / 16 * 16;
     for (int r0 = 0; r0 < T; r0 += per) {
         const int t = T - r0 < per ? T - r0 : per;
-        if (vk_gemm_packed_ex(W->p, W->scale, X + (size_t)r0 * ldx, ldx,
-                              (char *)Y + (size_t)r0 * ldy * es, ldy, N, K, t, acc ? 1.f : 0.f,
-                              bias, epi, m->stream)) {
+        const uint16_t *xr = X + (size_t)r0 * ldx;
+        void *yr = (char *)Y + (size_t)r0 * ldy * es;
+        const float beta = acc ? 1.f : 0.f;
+        if (!W->scale && t > 64 &&
+            !vk_gemm_packed_mid(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias, epi, m->stream))
+            continue;
+        if (vk_gemm_packed_ex(W->p, W->scale, xr, ldx, yr, ldy, N, K, t, beta, bias, epi,
+                              m->stream)) {
             fprintf(stderr, "vla-hip(gr00t): packed GEMM %dx%d (T=%d) unsupported\n", N, K, t);
             exit(3);
         }

@@ -68,11 +68,13 @@ static void test_gemm(int T, int N, int K, int ldx, float beta, int f32) {
 
     float *dy = dev(y0);
     int rc;
-    if (f32 == 2) {
+    if (f32 == 2 || f32 == 3) {
         uint16_t *dw = dev(wb), *dp = dev(wb), *dx = dev(xb);
         rc = vk_pack_bf16(dw, dp, N, K, 0);
         if (!rc)
-            rc = vk_gemm_bf16_packed(dp, dx, ldx, dy, N, N, K, T, beta, 0);
+            rc = f32 == 3
+                     ? vk_gemm_packed_mid(dp, dx, ldx, dy, N, N, K, T, beta, NULL, VK_EPI_F32, 0)
+                     : vk_gemm_bf16_packed(dp, dx, ldx, dy, N, N, K, T, beta, 0);
         CK(hipDeviceSynchronize());
         CK(hipFree(dw)); CK(hipFree(dp)); CK(hipFree(dx));
     } else if (f32) {
@@ -101,7 +103,7 @@ static void test_gemm(int T, int N, int K, int ldx, float beta, int f32) {
     for (size_t i = 0; i < y.size(); ++i) mr = fmax(mr, fabs(y[i] - ref[i]) / scale);
     char what[96];
     snprintf(what, sizeof what, "gemm_%s T=%d N=%d K=%d ldx=%d beta=%g%s",
-             f32 == 2 ? "packed" : f32 ? "f32" : "bf16",
+             f32 == 3 ? "mid" : f32 == 2 ? "packed" : f32 ? "f32" : "bf16",
              T, N, K, ldx, beta, rc ? " (unsupported)" : "");
     /* f32 accumulation error grows like sqrt(K) */
     report(what, rc ? 1.0 : mr, 5e-7 * sqrt((double)K));
@@ -388,6 +390,33 @@ static void test_packed_ex(int T, int N, int K, int i8) {
     if (sc) CK(hipFree(sc));
 }
 
+/*
+ * vk_gemm_packed_mid's bias epilogues == its plain sum + vk_residual_add (bias,
+ * beta 1) and + vk_bias_gelu_bf16 (GELU), bitwise.
+ */
+static void test_mid_ex(int T, int N, int K) {
+    std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K), g((size_t)T * N);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> y0((size_t)T * N), b(N);
+    for (auto &v : y0) v = frand();
+    for (auto &v : b) v = frand() * 0.5f;
+    float *sc;
+    uint16_t *p = (uint16_t *)pack_dev(w, N, K, 0, &sc), *dx = dev(xb), *g1 = dev(g), *g2 = dev(g);
+    float *db = dev(b), *tmp = dev(y0), *y1 = dev(y0), *y2 = dev(y0);
+    int rc = vk_gemm_packed_mid(p, dx, K, tmp, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+    vk_residual_add(y2, N, tmp, N, db, T, N, 0);
+    vk_bias_gelu_bf16(tmp, db, g2, T, N, 0, 0);
+    rc |= vk_gemm_packed_mid(p, dx, K, y1, N, N, K, T, 1.f, db, VK_EPI_F32, 0);
+    rc |= vk_gemm_packed_mid(p, dx, K, g1, N, N, K, T, 0.f, db, VK_EPI_GELU_BF16, 0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "mid_ex T=%d N=%d K=%d", T, N, K);
+    report_bitwise(what, ndiff_dev(y1, y2, y0.size()) + ndiff_dev(g1, g2, g.size()), rc);
+    CK(hipFree(p)); CK(hipFree(dx)); CK(hipFree(g1)); CK(hipFree(g2)); CK(hipFree(db));
+    CK(hipFree(tmp)); CK(hipFree(y1)); CK(hipFree(y2));
+}
+
 /* vk_attn_f32 (bf16 out) vs vk_gqa_attn_f32 (+ causal) in f32, per batch copy. */
 static void test_attn_f32(int T, int S, int Hq, int Hkv, int hd, int causal, int batch) {
     const int qw = Hq * hd, kw = Hkv * hd;
@@ -544,9 +573,13 @@ static void bench_wq(int T, int N, int K) {
     }
     hipEvent_t a, b;
     CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
-    for (int q = 0; q < 2 + plain; ++q) {
+    const int mid = T > 64 && T <= 192;
+    for (int q = 0; q < 4; ++q) {
+        if ((q == 2 && !plain) || (q == 3 && !mid))
+            continue;
         auto run = [&](int i) {
-            if (q == 2) vk_gemm_bf16(wu[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
+            if (q == 3) vk_gemm_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+            else if (q == 2) vk_gemm_bf16(wu[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
             else if (q) vk_gemm_i8_packed(qp[i % copies], ds, dx, K, dy, N, N, K, T, 0.f, 0);
             else vk_gemm_bf16_packed(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
         };
@@ -559,9 +592,10 @@ static void bench_wq(int T, int N, int K) {
         float ms;
         CK(hipEventElapsedTime(&ms, a, b));
         const double us = ms * 1e3 / iters;
-        printf("bench %s T=%d N=%-5d K=%-5d %7.2f us  %6.1f GB/s\n",
-               q == 2 ? "plain_bf16 " : q ? "packed_i8  " : "packed_bf16", T, N, K, us,
-               wb.size() * (q == 1 ? 1.0 : 2.0) / us * 1e-3);
+        printf("bench %s T=%d N=%-5d K=%-5d %7.2f us  %6.1f GB/s  %5.1f TFLOP/s\n",
+               q == 3 ? "mid_bf16   " : q == 2 ? "plain_bf16 " : q ? "packed_i8  " : "packed_bf16",
+               T, N, K, us, wb.size() * (q == 1 ? 1.0 : 2.0) / us * 1e-3,
+               2.0 * T * N * K / us * 1e-6);
     }
     for (int c = 0; c < copies; ++c) {
         CK(hipFree(wp[c]));
@@ -938,6 +972,13 @@ int main(int argc, char **argv) {
     test_gemm(177, 1600, 960, 960, 0.f, 2);
     test_gemm(128, 960, 12288, 12288, 0.f, 2);
     test_gemm(65, 48, 64, 64, 1.f, 2);
+    test_gemm(148, 2048, 2048, 2048, 0.f, 3); /* mid: GR00T LM o (K split) */
+    test_gemm(148, 2048, 6144, 6144, 1.f, 3); /* LM down */
+    test_gemm(128, 3072, 2048, 2048, 0.f, 3); /* cross K / V over 128 image rows */
+    test_gemm(100, 10240, 256, 256, 1.f, 3);  /* no K split */
+    test_gemm(192, 1024, 1024, 1024, 0.f, 3);
+    test_gemm(65, 1024, 512, 512, 0.f, 3);
+    test_gemm(130, 12288, 256, 256, 1.f, 3); /* 64 k per chunk */
     test_gemm_i8(50, 2560, 1024, 0.f);
     test_gemm_i8(50, 1024, 4096, 1.f);
     test_gemm_i8(7, 48, 64, 0.f);
@@ -953,6 +994,10 @@ int main(int argc, char **argv) {
         test_packed_ex(128, 3072, 2048, i8); /* cross K / V over the image rows */
         test_packed_ex(148, 2048, 2048, i8); /* LM / VL self-attention at 148 tokens */
     }
+    test_mid_ex(148, 2048, 2048);
+    test_mid_ex(148, 10240, 512);
+    test_mid_ex(80, 1024, 384);
+    test_mid_ex(148, 2048, 8192);
     test_attn_f32(256, 256, 16, 16, 64, 0, 2); /* GR00T vision, 2 views */
     test_attn_f32(148, 148, 16, 8, 128, 1, 1); /* LM */
     test_attn_f32(148, 148, 32, 32, 64, 0, 1); /* VL self-attention */

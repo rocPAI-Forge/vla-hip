@@ -802,6 +802,147 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
     }
 }
 
+/* 16 bf16 of row p in k order, as ld_v16 reads them, from LDS (both lane halves alike). */
+__device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
+    const v4u a = reinterpret_cast<const v4u *>(p)[0];
+    const v4u b = reinterpret_cast<const v4u *>(p)[1];
+    return __builtin_bit_cast(v16s, __builtin_shufflevector(a, b, 0, 1, 2, 3, 4, 5, 6, 7));
+}
+
+/*
+ * Y[T][N] (+)= X[T][K] . W^T from packed bf16 W for 64 < T <= RF * 16 (the
+ * rows between the weight-streaming kernels and the tiled ones). A block of
+ * NTB * KS waves owns NTB adjacent 16-column tiles and all T rows. X goes
+ * through LDS 16 * KS * J columns at a time and feeds every wave, so
+ * activations are read once per block instead of once per column tile; each
+ * wave streams its tile's weights from memory into a ring of PF k16 tiles.
+ * With KS = 2 the two waves of a tile take alternate k16 tiles (wave ks gets
+ * kt = ks, ks + 2, ...) and the odd tiles' sum is added to the even tiles'.
+ * Operands are in k order in both lane halves, as in k_gemm_bf16_packed.
+ * Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
+ */
+template <int RF, int NTB, int KS, int J, int PF, int EPI>
+__global__ void __launch_bounds__(NTB * KS * 32)
+k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
+                void *__restrict__ Yv, int ldy, int K, int T, float beta,
+                const float *__restrict__ bias) {
+    /* J k16 tiles per chunk and wave, PF weight tiles in flight per wave */
+    constexpr int NT = NTB * KS * 32, BK = 16 * KS * J, LDK = BK + 8, BM = RF * 16;
+    constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per X row, rows per pass */
+    constexpr int AV = (BM + RPP - 1) / RPP;
+    constexpr int CU = PF / J; /* chunks per unrolled step */
+    constexpr int PH = RF / 2;         /* fragments per pass of the K-split sum */
+    constexpr int XSF = BM * LDK;      /* floats for the two bf16 X buffers */
+    constexpr int RDF = KS > 1 ? NTB * PH * 256 : 1;
+    __shared__ __align__(16) float smem[XSF > RDF ? XSF : RDF];
+    uint16_t *xs = reinterpret_cast<uint16_t *>(smem);
+
+    const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
+    const int ntl = wave % NTB, ks = wave / NTB, c = lane & 15, rowg = lane >> 4;
+    const int nt = blockIdx.x * NTB + ntl, KT = K / 16, nch = K / BK, ntw = KT / KS;
+    const int nrf = (T + 15) / 16;
+    const uint16_t *pb = P + (size_t)nt * KT * 256 + c * 16 + ks * 256;
+
+    const int lr = tid / TPR, lk = (tid % TPR) * 8;
+    auto in_a = [&](int v) { return BM % RPP == 0 || v < AV - 1 || lr + RPP * v < BM; };
+    const uint16_t *xg[AV];
+#pragma unroll
+    for (int v = 0; v < AV; ++v)
+        xg[v] = X + (size_t)min(lr + RPP * v, T - 1) * ldx + lk;
+    v4u ra[AV];
+#pragma unroll
+    for (int v = 0; v < AV; ++v)
+        ra[v] = *reinterpret_cast<const v4u *>(xg[v]);
+    v16s b[PF];
+#pragma unroll
+    for (int u = 0; u < PF; ++u)
+        b[u] = ld_v16(pb + (size_t)min(u, ntw - 1) * KS * 256);
+
+    v8f acc[RF];
+#pragma unroll
+    for (int f = 0; f < RF; ++f)
+        acc[f] = (v8f){};
+    /*
+     * Per chunk: park X in LDS, then issue the next chunk's X before this
+     * chunk's weight refills, so waiting on X never drains the weight ring.
+     * Every load is unconditional (indices clamped at the end).
+     */
+    for (int ch0 = 0; ch0 < nch; ch0 += CU) {
+#pragma unroll
+        for (int cu = 0; cu < CU; ++cu) {
+            const int ch = ch0 + cu;
+            uint16_t *xb = xs + (cu & 1) * BM * LDK;
+#pragma unroll
+            for (int v = 0; v < AV; ++v)
+                if (in_a(v))
+                    *reinterpret_cast<v4u *>(xb + (lr + RPP * v) * LDK + lk) = ra[v];
+            __syncthreads();
+            const int cn = min(ch + 1, nch - 1);
+#pragma unroll
+            for (int v = 0; v < AV; ++v)
+                ra[v] = *reinterpret_cast<const v4u *>(xg[v] + cn * BK);
+#pragma unroll
+            for (int j = 0; j < J; ++j) {
+                const int u = cu * J + j, kk = (j * KS + ks) * 16;
+#pragma unroll
+                for (int f = 0; f < RF; ++f)
+                    if (f < nrf)
+                        acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
+                            lds_v16n(xb + (f * 16 + c) * LDK + kk), b[u], acc[f]);
+                b[u] = ld_v16(pb + (size_t)min(ch * J + j + PF, ntw - 1) * KS * 256);
+            }
+        }
+    }
+    if constexpr (KS > 1) {
+        /* odd k16 tiles' sums onto the even ones', PH fragments at a time */
+        float *red = smem + (size_t)ntl * PH * 256;
+#pragma unroll
+        for (int p = 0; p < RF; p += PH) {
+            __syncthreads();
+            if (ks == 1) {
+#pragma unroll
+                for (int f = 0; f < PH; ++f)
+#pragma unroll
+                    for (int e = 0; e < 8; ++e)
+                        red[(f * 8 + e) * 32 + lane] = acc[p + f][e];
+            }
+            __syncthreads();
+            if (ks == 0) {
+#pragma unroll
+                for (int f = 0; f < PH; ++f)
+#pragma unroll
+                    for (int e = 0; e < 8; ++e)
+                        acc[p + f][e] += red[(f * 8 + e) * 32 + lane];
+            }
+        }
+        if (ks)
+            return;
+    }
+    const int col = nt * 16 + c;
+    const float bv = bias ? bias[col] : 0.0f;
+#pragma unroll
+    for (int f = 0; f < RF; ++f) {
+        if (f >= nrf)
+            continue;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int row = f * 16 + 2 * e + rowg;
+            if (row >= T)
+                continue;
+            float v = acc[f][e];
+            if (bias)
+                v += bv;
+            if constexpr (EPI == PK_GELU || EPI == PK_GELU_LUT) {
+                static_cast<uint16_t *>(Yv)[(size_t)row * ldy + col] =
+                    f2bf_w(gelu_w(v, EPI == PK_GELU_LUT));
+            } else {
+                float *y = static_cast<float *>(Yv) + (size_t)row * ldy + col;
+                *y = beta != 0.0f ? *y + v : v;
+            }
+        }
+    }
+}
+
 /* Split-K workspace for the streaming GEMM; sized on first use (before any capture). */
 static float *g_ws;
 static unsigned *g_cnt;
@@ -1855,12 +1996,13 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
              * faster than 64x64 BK 64); 64x64 for N=2560; 128x128 for the wide shapes */
             cfg = K > 4096 ? (K % 64 == 0 ? 31 : 3)
                   : N <= 2048 && K % 64 == 0 ? (T <= 576 ? 29 : 27) : N <= 4096 ? 11 : 3;
-        } else if (cfg == 0 && K == 4096 && N <= 1024) {
-            /* GR00T vision fc2: 64x128 BK 64 with one LDS buffer, 143 vs 197 us at T = 512
-             * (84 vs 101 at 256, 293 vs 331 at 1024; even at 768). The K rotation is
-             * off so the sum runs in k order whatever the tile; on cold weights it
-             * would save ~1.6 ms over 24 layers (VLA_HIP_KROT=1). */
-            cfg = 27;
+        } else if (cfg == 0 && T >= 256 && T < 512 && (K == 1024 || K == 1536 || K == 4096)) {
+            /* GR00T vision tower with one view (T = 256): 64x64 BK 64, one LDS buffer for
+             * the 1024-wide outputs; 2.1-2.3x the default 64x128 tiles on qkv / fc1 / the
+             * patch embedding, 38 vs 61 us (o) and 79 vs 99 us (fc2). fc2 (K = 4096) sums in
+             * k order: rotated it is 1.2 ms faster end to end, but the one-view gate set
+             * then sat at cos 0.99996 instead of 0.99999. */
+            cfg = N <= 1024 && K != 1536 ? 31 : 5;
             seq_k = 1;
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
@@ -2071,6 +2213,65 @@ extern "C" int vk_gemm_packed_ex(const void *P, const float *scale, const uint16
 #else
     (void)P; (void)scale; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T;
     (void)beta; (void)bias; (void)epi; (void)s;
+    return -1;
+#endif
+}
+
+#if VLA_HAVE_WMMA
+template <int RF, int EPI>
+static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+                       int K, int T, float beta, const float *bias, int cfg, hipStream_t s) {
+    const int nt = N / 16;
+#define MID(NTB, KS, J, PF) \
+    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
+        P, X, ldx, Y, ldy, K, T, beta, bias)
+    if (cfg == 2) MID(4, 2, 2, 4);
+    else MID(4, 2, 1, 4);
+#undef MID
+}
+
+template <int RF>
+static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+                           int K, int T, float beta, const float *bias, int epi, int cfg,
+                           hipStream_t s) {
+    if (epi == VK_EPI_GELU_BF16)
+        launch_mid<RF, PK_GELU>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else
+        launch_mid<RF, PK_F32>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+}
+#endif
+
+extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
+                                  int N, int K, int T, float beta, const float *bias, int epi,
+                                  hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (T <= 64 || T > 192 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
+        return -1;
+    if (epi != VK_EPI_F32 && (beta != 0.0f || epi != VK_EPI_GELU_BF16))
+        return -1;
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("VLA_HIP_MID_CFG");
+        env = e ? atoi(e) : 0;
+    }
+    /*
+     * 4 column tiles x 2-way K split per block (twice the blocks of 8 x 1:
+     * 335 vs 445 us on 148 x 12288 x 2048); 64 k per chunk (half the barriers)
+     * for the widest and the longest-K shapes: 312 vs 338 us there, 226 vs
+     * 284 us on 148 x 2048 x 8192, 2-6% slower elsewhere. VLA_HIP_MID_CFG 1 / 2
+     * forces either.
+     */
+    const int cfg = env == 1 || env == 2 ? env : N >= 12288 || K >= 8192 ? 2 : 1;
+    if (T <= 128)
+        launch_mid_epi<8>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+    else if (T <= 160)
+        launch_mid_epi<10>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+    else
+        launch_mid_epi<12>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
+    (void)bias; (void)epi; (void)s;
     return -1;
 #endif
 }

@@ -281,6 +281,15 @@ int vk_gemm_packed_ex(const void *P, const float *scale, const uint16_t *X, int 
                       hipStream_t s);
 
 /*
+ * vk_gemm_packed_ex on bf16 packed weights for 64 < T <= 192 (VK_EPI_F32 or
+ * VK_EPI_GELU_BF16): X is staged through LDS and shared by 4-8 column tiles
+ * per block, so weights and activations are each read about once. Not the
+ * packed kernel's k order. Needs N % 128 == 0, K % 128 == 0; -1 otherwise.
+ */
+int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+                       int K, int T, float beta, const float *bias, int epi, hipStream_t s);
+
+/*
  * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or
  * int8 with scale != NULL) a [N][K] weight whose rows are gate and up
  * interleaved by 8 (rows 16t..16t+7 gate 8t.., 16t+8..16t+15 up 8t..), and
