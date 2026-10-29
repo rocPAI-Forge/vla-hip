@@ -22,8 +22,8 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 
 ## Status
 
-SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
-(cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
+SmolVLA, pi0.5 and GR00T N1.7 run end to end on gfx1151 and pass the CPU
+numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
 | model | cameras | HIP p50 | vla.cpp CPU | speedup |
 |-------|---------|---------|-------------|---------|
@@ -32,9 +32,13 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 | SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 46.4 ms | 548.4 ms | 11.8x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
+| GR00T N1.7 | 2 | 92.6 ms | 528 ms | 5.7x |
+| GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 81.4 ms | 528 ms | 6.5x |
 
-SmolVLA replays a HIP graph; pi0.5 launches its kernels eagerly (no graph
-path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action chunk. CPU
+SmolVLA and GR00T N1.7 replay a HIP graph; pi0.5 launches its kernels eagerly
+(no graph path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action
+chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps and 40-action
+chunk with the LIBERO chat-template prompt (148 tokens with 2 views). CPU
 times vary by up to ~15% between sessions on this machine.
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
@@ -50,11 +54,17 @@ in 165 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
 VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
+For GR00T N1.7, VLA-HWBench measured the authors' PyTorch on this chip at
+297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 92.6 ms
+BF16 with the 40-action chunk, against 80.7 ms for FlashRT FP16 on Jetson AGX
+Thor in VLA-HWBench's Thor run:
+[docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-926-ms-measured-814-with-int8-dit-50-ms-floor).
 
-BF16 is the default. Int8 expert weights are opt-in for both models: action
-error vs CPU is ~1.6× BF16's for pi0.5 and 1.5-1.7× for SmolVLA (both inside
-the gate bar), and closed-loop task success (e.g. LIBERO) is not yet
-evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
+BF16 is the default. Int8 expert weights are opt-in for all three models (for
+GR00T N1.7 the DiT GEMM weights): action error vs CPU is ~1.6× BF16's for
+pi0.5, 1.5-1.7× for SmolVLA and ~1.4× for GR00T N1.7 (all inside the gate
+bar), and closed-loop task success (e.g. LIBERO) is not yet evaluated; see
+[docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
 and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
@@ -62,7 +72,7 @@ and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
-- Measured gfx1151 ceilings and per-op roofline of both models: [docs/roofline.md](docs/roofline.md)
+- Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
