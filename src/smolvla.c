@@ -42,6 +42,8 @@
 
 typedef struct {
     uint16_t *wqkv, *wo, *wgu, *wdown; /* bf16 [out][in] */
+    /* expert with VLA_HIP_EXPERT_I8: the w* buffers hold vk_quant_pack_i8 bytes */
+    float *sqkv, *so, *sgu, *sdown;
     float *ln_in, *ln_post;
     float *wk_x, *wv_x;                /* expert cross layers: f32 [kv][kv] */
     int self_attn;
@@ -61,6 +63,14 @@ struct smol_model {
     int use_blas; /* VLA_HIP_BLAS=1: hipBLAS GEMMs and the f32 reference attention */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 reference attention only */
     int packed; /* LM, expert and mm_fc bf16 weights are fragment-major (vk_pack_bf16) */
+    int expert_i8; /* VLA_HIP_EXPERT_I8=1: expert weights int8 per-row (vk_quant_pack_i8) */
+    /*
+     * Expert GEMM epilogues (packed, chunk <= 64): gate / up interleaved by 8
+     * with the SwiGLU in the GEMM (vk_gemm_packed_swiglu), q / k rows in
+     * vk_rope_rows order with RoPE and the K/V stores in the GEMM
+     * (vk_gemm_packed_rope).
+     */
+    int fused;
 
     /* config */
     int hidden, inter, n_q, n_kv, n_layers, vocab;
@@ -100,7 +110,7 @@ struct smol_model {
     float *d_mask_pre, *d_mask_full, *d_mask_pfx;
     int32_t *d_pos_pre, *d_pos_full, *d_pos_reb;
     float *d_x, *d_h, *d_hn, *d_vt, *d_at, *d_mlp1;
-    uint16_t *d_exb, *d_ex_attn;
+    uint16_t *d_exb, *d_ex_attn, *d_exm; /* d_exm: fused SwiGLU output [chunk][ex_inter] */
     float *d_ex_qkv, *d_ex_q, *d_ex_gu;
 
     /* graph cache, keyed by view count */
@@ -187,6 +197,57 @@ static uint16_t *up_bf16(smol_model *m, const char *name, int64_t in) {
     return up_bf16_cat(m, names, 1, in);
 }
 
+/* up_bf16_cat with the first rope_rows rows (q / k heads) in vk_rope_rows order. */
+static uint16_t *up_bf16_cat_rope(smol_model *m, const char **names, int n, int64_t in,
+                                  int rope_rows) {
+    int64_t rows = 0;
+    for (int i = 0; i < n; ++i)
+        rows += need_t(m, names[i])->ne[1];
+    uint16_t *cat = malloc((size_t)(rows * in) * 2), *h = malloc((size_t)(rows * in) * 2);
+    int64_t off = 0;
+    for (int i = 0; i < n; ++i) {
+        const gguf_tensor *t = need_t(m, names[i]);
+        if (t->type != GGUF_T_BF16 || t->ne[0] != in) {
+            fprintf(stderr, "vla-hip: %s: expected bf16 with %lld inputs\n", names[i],
+                    (long long)in);
+            exit(2);
+        }
+        memcpy(cat + off, t->data, t->nbytes);
+        off += t->ne[1] * in;
+    }
+    for (int64_t r = 0; r < rows; ++r) {
+        const int64_t src = r < rope_rows ? vk_rope_rows((int)r) : r;
+        memcpy(h + (size_t)(r * in), cat + (size_t)(src * in), (size_t)in * 2);
+    }
+    uint16_t *d = dmalloc((size_t)(rows * in) * 2);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)(rows * in) * 2, hipMemcpyHostToDevice));
+    free(cat);
+    free(h);
+    return d;
+}
+
+/* bf16 gate and up [inter][in] as one [2 * inter][in] matrix, rows interleaved by 8. */
+static uint16_t *up_bf16_il8(smol_model *m, const char *gate, const char *up, int64_t in) {
+    const gguf_tensor *tg = need_t(m, gate), *tu = need_t(m, up);
+    const int64_t inter = tg->ne[1];
+    if (tg->type != GGUF_T_BF16 || tu->type != GGUF_T_BF16 || tg->ne[0] != in || tu->ne[0] != in ||
+        tu->ne[1] != inter || inter % 8) {
+        fprintf(stderr, "vla-hip: %s / %s: expected matching bf16 [%lld][8k]\n", gate, up,
+                (long long)in);
+        exit(2);
+    }
+    const uint16_t *g = tg->data, *u = tu->data;
+    uint16_t *h = malloc((size_t)(2 * inter * in) * 2);
+    for (int64_t t = 0; t < inter / 8; ++t) {
+        memcpy(h + (size_t)(16 * t) * in, g + (size_t)(8 * t) * in, (size_t)(8 * in) * 2);
+        memcpy(h + (size_t)(16 * t + 8) * in, u + (size_t)(8 * t) * in, (size_t)(8 * in) * 2);
+    }
+    uint16_t *d = dmalloc((size_t)(2 * inter * in) * 2);
+    CHECK_HIP(hipMemcpy(d, h, (size_t)(2 * inter * in) * 2, hipMemcpyHostToDevice));
+    free(h);
+    return d;
+}
+
 /* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
 static uint16_t *pack_bf16(smol_model *m, uint16_t *W, int N, int K) {
     uint16_t *P = dmalloc((size_t)N * K * 2);
@@ -197,6 +258,19 @@ static uint16_t *pack_bf16(smol_model *m, uint16_t *W, int N, int K) {
     CHECK_HIP(hipStreamSynchronize(m->stream));
     CHECK_HIP(hipFree(W));
     return P;
+}
+
+/* Replaces a device bf16 [N][K] matrix with packed int8 + per-row scales. */
+static uint16_t *pack_i8(smol_model *m, uint16_t *W, int N, int K, float **scale) {
+    uint8_t *P = dmalloc((size_t)N * K);
+    *scale = dmalloc((size_t)N * 4);
+    if (vk_quant_pack_i8(W, P, *scale, N, K, m->stream)) {
+        fprintf(stderr, "vla-hip: cannot quantize %dx%d expert weight\n", N, K);
+        exit(2);
+    }
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    CHECK_HIP(hipFree(W));
+    return (uint16_t *)P;
 }
 
 /* Concatenates f32 vectors (biases) into one device vector. */
@@ -231,20 +305,24 @@ static void gemm_bf16(smol_model *m, const uint16_t *W, const uint16_t *X, int l
 }
 
 /*
- * GEMM on a weight that pack_bf16 may have repacked (LM, expert, mm_fc). Rows
- * go in chunks of 128: on gfx1151 two 128-row passes (the second re-reading
- * the weight from the last-level cache) beat one 192-row pass.
+ * GEMM on a weight that pack_bf16 (LM, expert, mm_fc) or pack_i8 (expert,
+ * scale != NULL) may have repacked. Rows go in chunks of 128: on gfx1151 two
+ * 128-row passes (the second re-reading the weight from the last-level cache)
+ * beat one 192-row pass.
  */
-static void gemm_pk(smol_model *m, const uint16_t *W, const uint16_t *X, int ldx, float *Y, int ldy,
-                    int out, int in, int T, float beta) {
+static void gemm_pk(smol_model *m, const uint16_t *W, const float *scale, const uint16_t *X,
+                    int ldx, float *Y, int ldy, int out, int in, int T, float beta) {
     if (!m->packed) {
         gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
         return;
     }
     for (int r = 0; r < T; r += 128) {
         const int t = T - r < 128 ? T - r : 128;
-        if (vk_gemm_bf16_packed(W, X + (size_t)r * ldx, ldx, Y + (size_t)r * ldy, ldy, out, in, t,
-                                beta, m->stream)) {
+        const uint16_t *x = X + (size_t)r * ldx;
+        float *y = Y + (size_t)r * ldy;
+        if (scale ? vk_gemm_i8_packed((const uint8_t *)W, scale, x, ldx, y, ldy, out, in, t, beta,
+                                      m->stream)
+                  : vk_gemm_bf16_packed(W, x, ldx, y, ldy, out, in, t, beta, m->stream)) {
             fprintf(stderr, "vla-hip: packed GEMM %dx%d (T=%d) unsupported\n", out, in, t);
             exit(3);
         }
@@ -322,6 +400,7 @@ static void load_config(smol_model *m) {
 static void load_weights(smol_model *m) {
     char a[160], b[160], c[160];
     const int H = m->vit_h, kv = m->n_kv * HDIM;
+    m->fused = m->packed && m->chunk <= 64 && m->ex_inter % 8 == 0;
 
     m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
     for (int i = 0; i < m->vit_layers; ++i) {
@@ -386,9 +465,13 @@ static void load_weights(smol_model *m) {
             snprintf(b, sizeof b, "aex.blk.%d.attn_k.weight", i);
             snprintf(c, sizeof c, "aex.blk.%d.attn_v.weight", i);
             const char *eqkv[3] = { a, b, c };
-            E->wqkv = up_bf16_cat(m, eqkv, 3, m->ex_h);
+            E->wqkv = m->fused ? up_bf16_cat_rope(m, eqkv, 3, m->ex_h, m->hidden + kv)
+                               : up_bf16_cat(m, eqkv, 3, m->ex_h);
         } else {
-            snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i); E->wqkv = up_bf16(m, a, m->ex_h);
+            snprintf(a, sizeof a, "aex.blk.%d.attn_q.weight", i);
+            const char *eq[1] = { a };
+            E->wqkv = m->fused ? up_bf16_cat_rope(m, eq, 1, m->ex_h, m->hidden)
+                               : up_bf16(m, a, m->ex_h);
             snprintf(a, sizeof a, "aex.blk.%d.attn_k.weight", i); E->wk_x = up_f32(m, a, (int64_t)kv * kv);
             snprintf(a, sizeof a, "aex.blk.%d.attn_v.weight", i); E->wv_x = up_f32(m, a, (int64_t)kv * kv);
         }
@@ -396,12 +479,17 @@ static void load_weights(smol_model *m) {
         snprintf(a, sizeof a, "aex.blk.%d.ffn_gate.weight", i);
         snprintf(b, sizeof b, "aex.blk.%d.ffn_up.weight", i);
         const char *egu[2] = { a, b };
-        E->wgu = up_bf16_cat(m, egu, 2, m->ex_h);
+        E->wgu = m->fused ? up_bf16_il8(m, a, b, m->ex_h) : up_bf16_cat(m, egu, 2, m->ex_h);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_down.weight", i); E->wdown = up_bf16(m, a, m->ex_inter);
         snprintf(a, sizeof a, "aex.blk.%d.attn_norm.weight", i); E->ln_in = up_f32(m, a, m->ex_h);
         snprintf(a, sizeof a, "aex.blk.%d.ffn_norm.weight", i);  E->ln_post = up_f32(m, a, m->ex_h);
-        if (m->packed) {
-            const int qrows = E->self_attn ? m->hidden + 2 * kv : m->hidden;
+        const int qrows = E->self_attn ? m->hidden + 2 * kv : m->hidden;
+        if (m->expert_i8) {
+            E->wqkv  = pack_i8(m, E->wqkv, qrows, m->ex_h, &E->sqkv);
+            E->wo    = pack_i8(m, E->wo, m->ex_h, m->hidden, &E->so);
+            E->wgu   = pack_i8(m, E->wgu, 2 * m->ex_inter, m->ex_h, &E->sgu);
+            E->wdown = pack_i8(m, E->wdown, m->ex_h, m->ex_inter, &E->sdown);
+        } else if (m->packed) {
             E->wqkv  = pack_bf16(m, E->wqkv, qrows, m->ex_h);
             E->wo    = pack_bf16(m, E->wo, m->ex_h, m->hidden);
             E->wgu   = pack_bf16(m, E->wgu, 2 * m->ex_inter, m->ex_h);
@@ -523,6 +611,7 @@ static void alloc_activations(smol_model *m) {
     m->d_ex_qkv = dmalloc((size_t)ch * qkv_w * 4);
     m->d_ex_q   = dmalloc((size_t)ch * m->hidden * 4);
     m->d_ex_gu  = dmalloc((size_t)ch * 2 * m->ex_inter * 4);
+    m->d_exm    = dmalloc((size_t)ch * m->ex_inter * 2);
 }
 
 smol_model *smol_model_load(const char *path, int max_views, const vla_hip_opts *opts) {
@@ -542,6 +631,8 @@ smol_model *smol_model_load(const char *path, int max_views, const vla_hip_opts 
     const char *ea = getenv("VLA_HIP_ATTN_F32");
     m->attn_f32 = m->use_blas || (ea && *ea && strcmp(ea, "0"));
     m->packed = !m->use_blas && vk_have_wmma();
+    const char *ei = getenv("VLA_HIP_EXPERT_I8");
+    m->expert_i8 = m->packed && ei && *ei && strcmp(ei, "0");
     for (int i = 0; i < 4; ++i)
         CHECK_HIP(hipEventCreate(&m->ev[i]));
     load_config(m);
@@ -641,8 +732,8 @@ static void run_vision(smol_model *m, int n_views) {
     for (int v = 0; v < n_views; ++v)
         vk_pixel_shuffle_bf16(m->d_big + (size_t)v * P * H,
                               m->d_shuf + (size_t)v * m->n_img_tok * c4, m->grid, m->shuffle, H, s);
-    gemm_pk(m, m->mm_fc, m->d_shuf, c4, m->d_img_emb, m->hidden, m->hidden, c4,
-              n_views * m->n_img_tok, 0.f);
+    gemm_pk(m, m->mm_fc, NULL, m->d_shuf, c4, m->d_img_emb, m->hidden, m->hidden, c4,
+            n_views * m->n_img_tok, 0.f);
 }
 
 static void run_prefix(smol_model *m, int n_views) {
@@ -665,7 +756,7 @@ static void run_prefix(smol_model *m, int n_views) {
         float *vb = E->self_attn ? m->d_vfull[l] : m->d_tmpv;
 
         vk_rmsnorm(m->d_hpre, L->ln_in, NULL, m->d_xb, np, D, m->rms_eps, s);
-        gemm_pk(m, L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, np, 0.f);
+        gemm_pk(m, L->wqkv, NULL, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, np, 0.f);
         uint16_t *kb16 = E->self_attn ? m->d_k16[l] : m->d_tmpk16;
         uint16_t *vb16 = E->self_attn ? m->d_v16[l] : m->d_tmpv16;
         vk_qkv_store(m->d_qkv, qkv_w, m->d_pos_pre, np, m->n_q, m->n_kv, m->rope_base, m->d_q, D,
@@ -680,11 +771,19 @@ static void run_prefix(smol_model *m, int n_views) {
             break; /* the expert only reads this layer's K/V */
         attention(m, m->d_q, D, kb, vb, kb16, vb16, kv, m->d_mask_pre, m->d_attn, D, np, np,
                   m->n_q, m->n_kv, ascale);
-        gemm_pk(m, L->wo, m->d_attn, D, m->d_hpre, D, D, D, np, 1.f);
+        gemm_pk(m, L->wo, NULL, m->d_attn, D, m->d_hpre, D, D, D, np, 1.f);
         vk_rmsnorm(m->d_hpre, L->ln_post, NULL, m->d_xb, np, D, m->rms_eps, s);
-        gemm_pk(m, L->wgu, m->d_xb, D, m->d_gu, 2 * m->inter, 2 * m->inter, D, np, 0.f);
+        gemm_pk(m, L->wgu, NULL, m->d_xb, D, m->d_gu, 2 * m->inter, 2 * m->inter, D, np, 0.f);
         vk_silu_mul_bf16(m->d_gu, m->d_xb, np, m->inter, s);
-        gemm_pk(m, L->wdown, m->d_xb, m->inter, m->d_hpre, D, D, m->inter, np, 1.f);
+        gemm_pk(m, L->wdown, NULL, m->d_xb, m->inter, m->d_hpre, D, D, m->inter, np, 1.f);
+    }
+}
+
+/* Expert q (cross) or qkv (self) projection of d_exb with RoPE and stores fused (m->fused). */
+static void qkv_rope(smol_model *m, const lm_layer *L, const vk_rope_out *o) {
+    if (vk_gemm_packed_rope(L->wqkv, L->sqkv, m->d_exb, m->ex_h, m->ex_h, m->chunk, o, m->stream)) {
+        fprintf(stderr, "vla-hip: fused RoPE GEMM (T=%d) unsupported\n", m->chunk);
+        exit(3);
     }
 }
 
@@ -709,24 +808,48 @@ static void run_denoise(smol_model *m, int n_views) {
             vk_rmsnorm(m->d_h, L->ln_in, NULL, m->d_exb, ch, E, m->rms_eps, s);
             if (L->self_attn) {
                 float *kf = m->d_kfull[l], *vf = m->d_vfull[l];
-                gemm_pk(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
-                vk_qkv_store(m->d_ex_qkv, qkv_w, m->d_pos_full, ch, m->n_q, m->n_kv,
-                             m->rope_base, m->d_ex_q, D, kf + (size_t)np * kv,
-                             vf + (size_t)np * kv, kv, m->d_k16[l] + (size_t)np * kv,
-                             m->d_v16[l] + (size_t)np * kv, s);
+                float *kn = kf + (size_t)np * kv, *vn = vf + (size_t)np * kv;
+                uint16_t *kn16 = m->d_k16[l] + (size_t)np * kv, *vn16 = m->d_v16[l] + (size_t)np * kv;
+                if (m->fused) {
+                    const vk_rope_out o = { m->d_pos_full, m->rope_base, m->n_q, m->n_kv,
+                                            m->d_ex_q, D, kn, vn, kv, kn16, vn16 };
+                    qkv_rope(m, L, &o);
+                } else {
+                    gemm_pk(m, L->wqkv, L->sqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
+                    vk_qkv_store(m->d_ex_qkv, qkv_w, m->d_pos_full, ch, m->n_q, m->n_kv,
+                                 m->rope_base, m->d_ex_q, D, kn, vn, kv, kn16, vn16, s);
+                }
                 attention(m, m->d_ex_q, D, kf, vf, m->d_k16[l], m->d_v16[l], kv, m->d_mask_full,
                           m->d_ex_attn, D, ch, nf, m->n_q, m->n_kv, ascale);
             } else {
-                gemm_pk(m, L->wqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);
-                vk_rope_neox(m->d_ex_qkv, D, m->d_ex_q, D, m->d_pos_reb, ch, m->n_q, m->rope_base, s);
+                if (m->fused) {
+                    const vk_rope_out o = { m->d_pos_reb, m->rope_base, m->n_q, 0,
+                                            m->d_ex_q, D, NULL, NULL, 0, NULL, NULL };
+                    qkv_rope(m, L, &o);
+                } else {
+                    gemm_pk(m, L->wqkv, L->sqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);
+                    vk_rope_neox(m->d_ex_qkv, D, m->d_ex_q, D, m->d_pos_reb, ch, m->n_q,
+                                 m->rope_base, s);
+                }
                 attention(m, m->d_ex_q, D, m->d_krep[l], m->d_vrep[l], m->d_k16[l], m->d_v16[l],
                           kv, m->d_mask_pfx, m->d_ex_attn, D, ch, np, m->n_q, m->n_kv, ascale);
             }
-            gemm_pk(m, L->wo, m->d_ex_attn, D, m->d_h, E, E, D, ch, 1.f);
+            gemm_pk(m, L->wo, L->so, m->d_ex_attn, D, m->d_h, E, E, D, ch, 1.f);
             vk_rmsnorm(m->d_h, L->ln_post, NULL, m->d_exb, ch, E, m->rms_eps, s);
-            gemm_pk(m, L->wgu, m->d_exb, E, m->d_ex_gu, 2 * m->ex_inter, 2 * m->ex_inter, E, ch, 0.f);
-            vk_silu_mul_bf16(m->d_ex_gu, m->d_exb, ch, m->ex_inter, s);
-            gemm_pk(m, L->wdown, m->d_exb, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
+            uint16_t *mid = m->d_exb;
+            if (m->fused) {
+                mid = m->d_exm;
+                if (vk_gemm_packed_swiglu(L->wgu, L->sgu, m->d_exb, E, mid, m->ex_inter,
+                                          2 * m->ex_inter, E, ch, s)) {
+                    fprintf(stderr, "vla-hip: fused SwiGLU GEMM (T=%d) unsupported\n", ch);
+                    exit(3);
+                }
+            } else {
+                gemm_pk(m, L->wgu, L->sgu, m->d_exb, E, m->d_ex_gu, 2 * m->ex_inter,
+                        2 * m->ex_inter, E, ch, 0.f);
+                vk_silu_mul_bf16(m->d_ex_gu, m->d_exb, ch, m->ex_inter, s);
+            }
+            gemm_pk(m, L->wdown, L->sdown, mid, m->ex_inter, m->d_h, E, E, m->ex_inter, ch, 1.f);
         }
         vk_rmsnorm(m->d_h, m->ex_norm, m->d_hn, NULL, ch, E, m->rms_eps, s);
         gemm_f32(m, m->w_aout, m->d_hn, E, m->d_vt, m->max_action, m->max_action, E, ch, 0.f);

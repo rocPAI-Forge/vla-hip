@@ -118,7 +118,7 @@ void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int n
 
 void vk_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq, int nkv,
                     int head_dim, float base, float *q, int q_ld, float *k, float *v, int kv_ld,
-                    hipStream_t s);
+                    uint16_t *k16, uint16_t *v16, hipStream_t s);
 
 /* Copy a [rows][cols] f32 block between strided buffers. */
 void vk_copy2d(const float *src, int src_ld, float *dst, int dst_ld, int rows, int cols,
@@ -153,7 +153,6 @@ void vk_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H,
 /* x += dt * (v + b), x and v [rows][cols]. */
 void vk_euler(float *x, const float *v, const float *b, int rows, int cols, float dt,
               hipStream_t s);
-
 /*
  * Y[T][N] (+)= X[T][K] . W[N][K]^T with bf16 W/X and f32 accumulate on WMMA.
  * Needs N % 16 == 0 and K % 16 == 0. The last row tile reads up to 15 rows
@@ -209,6 +208,42 @@ int vk_quant_pack_i8(const uint16_t *W, uint8_t *P, float *scale, int N, int K, 
 /* vk_gemm_bf16_packed on vk_quant_pack_i8 weights: Y = scale[n] * (X . Q^T). */
 int vk_gemm_i8_packed(const uint8_t *P, const float *scale, const uint16_t *X, int ldx, float *Y,
                       int ldy, int N, int K, int T, float beta, hipStream_t s);
+
+/*
+ * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or
+ * int8 with scale != NULL) a [N][K] weight whose rows are gate and up
+ * interleaved by 8 (rows 16t..16t+7 gate 8t.., 16t+8..16t+15 up 8t..), and
+ * Y[T][N / 2] = bf16(silu(gate) * up), bitwise equal to the packed GEMM on the
+ * [gate; up] weight followed by vk_silu_mul_bf16.
+ */
+int vk_gemm_packed_swiglu(const void *P, const float *scale, const uint16_t *X, int ldx,
+                          uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s);
+
+/*
+ * q / k / v projection with vk_qkv_store_d's RoPE and stores in the epilogue,
+ * T <= 64, bitwise equal to the packed GEMM followed by vk_qkv_store_d (or by
+ * vk_rope_neox_d when nkv = 0). P packs [nq + 2 nkv heads][K] (64-dim heads)
+ * whose q and k rows are reordered per head by vk_rope_rows: tile g of a head
+ * holds dims 8g..8g+7, then 32+8g..32+8g+7. k16 / v16 may be NULL.
+ */
+typedef struct {
+    const int32_t *pos;
+    float base; /* RoPE base; the launcher turns it into vk_qkv_store_d's theta_scale */
+    int nq, nkv;
+    float *q;
+    int q_ld;
+    float *k, *v;
+    int kv_ld;
+    uint16_t *k16, *v16;
+} vk_rope_out;
+int vk_gemm_packed_rope(const void *P, const float *scale, const uint16_t *X, int ldx, int K, int T,
+                        const vk_rope_out *o, hipStream_t s);
+
+/* Row order vk_gemm_packed_rope expects for row r of a q / k projection (64-dim heads). */
+static inline int vk_rope_rows(int r) {
+    const int h = r / 64, j = r % 16, g = r % 64 / 16;
+    return h * 64 + (j < 8 ? g * 8 + j : 32 + g * 8 + j - 8);
+}
 
 /* Same contract in f32 (no shape limits, no tail reads). */
 int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,

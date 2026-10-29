@@ -1,7 +1,8 @@
 #!/bin/bash
 # Numeric gate: vla-hip actions vs the vla.cpp CPU reference (ref.f32) for
-# every input set under tests/data. Graph and eager runs must also agree
-# bitwise. --regen rebuilds ref.f32 with ./vla-oracle first.
+# every input set under tests/data, with the default BF16 expert and with the
+# opt-in int8 expert (VLA_HIP_EXPERT_I8=1, same bar). Graph and eager runs
+# must also agree bitwise. --regen rebuilds ref.f32 with ./vla-oracle first.
 #
 #   tests/run_gate.sh [--regen] [GGUF]
 set -euo pipefail
@@ -22,13 +23,18 @@ for d in tests/data/*/; do
     if [[ $REGEN == 1 ]]; then
         ./vla-oracle --gguf "$M" --inputs "$d" --out "$d/ref.f32" >/dev/null
     fi
-    ./vla-hip --gguf "$M" --inputs "$d" --out "$TMP/$name.graph.f32" >/dev/null 2>&1
-    ./vla-hip --gguf "$M" --inputs "$d" --out "$TMP/$name.eager.f32" --no-graph >/dev/null 2>&1
-    $PY tests/compare.py "$d/ref.f32" "$TMP/$name.graph.f32" --label "$name" || fail=1
-    if ! cmp -s "$TMP/$name.graph.f32" "$TMP/$name.eager.f32"; then
-        echo "[$name] graph and eager outputs differ -> FAIL"
-        fail=1
-    fi
+    for i8 in 0 1; do
+        tag=$name; [[ $i8 == 1 ]] && tag="$name i8"
+        out="$TMP/$name.i8$i8"
+        VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs "$d" --out "$out.graph.f32" >/dev/null 2>&1
+        VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs "$d" --out "$out.eager.f32" --no-graph \
+            >/dev/null 2>&1
+        $PY tests/compare.py "$d/ref.f32" "$out.graph.f32" --label "$tag" || fail=1
+        if ! cmp -s "$out.graph.f32" "$out.eager.f32"; then
+            echo "[$tag] graph and eager outputs differ -> FAIL"
+            fail=1
+        fi
+    done
 done
 if [[ $fail == 0 ]]; then echo "gate: PASS"; else echo "gate: FAIL"; fi
 exit $fail

@@ -398,19 +398,12 @@ __global__ void k_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, in
 extern "C" void vk_qkv_store(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
                              int nkv, float base, float *q, int q_ld, float *k, float *v,
                              int kv_ld, uint16_t *k16, uint16_t *v16, hipStream_t s) {
-    vk_qkv_store_d(qkv, qkv_ld, pos, T, nq, nkv, HD, base, q, q_ld, k, v, kv_ld, s);
-    if (k16 || v16) {
-        const int kv = nkv * HD;
-        if (k16)
-            vk_f32_to_f16_2d(k, kv_ld, k16, kv_ld, T, kv, s);
-        if (v16)
-            vk_f32_to_f16_2d(v, kv_ld, v16, kv_ld, T, kv, s);
-    }
+    vk_qkv_store_d(qkv, qkv_ld, pos, T, nq, nkv, HD, base, q, q_ld, k, v, kv_ld, k16, v16, s);
 }
 
 __global__ void k_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
                               int nkv, int hd, float theta_scale, float *q, int q_ld, float *k,
-                              float *v, int kv_ld) {
+                              float *v, int kv_ld, uint16_t *k16, uint16_t *v16) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     const int half = hd / 2, slots = nq + 2 * nkv;
     if (i >= (int64_t)T * slots * half)
@@ -424,6 +417,10 @@ __global__ void k_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, 
         const int64_t o = (int64_t)t * kv_ld + (hs - nq - nkv) * hd + ic;
         v[o] = x0;
         v[o + half] = x1;
+        if (v16) {
+            v16[o] = f2h_bits(x0);
+            v16[o + half] = f2h_bits(x1);
+        }
         return;
     }
     float theta = (float)pos[t];
@@ -440,15 +437,19 @@ __global__ void k_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, 
     const int64_t o = (int64_t)t * kv_ld + (hs - nq) * hd + ic;
     k[o] = y0;
     k[o + half] = y1;
+    if (k16) {
+        k16[o] = f2h_bits(y0);
+        k16[o + half] = f2h_bits(y1);
+    }
 }
 
 extern "C" void vk_qkv_store_d(const float *qkv, int qkv_ld, const int32_t *pos, int T, int nq,
                                int nkv, int head_dim, float base, float *q, int q_ld, float *k,
-                               float *v, int kv_ld, hipStream_t s) {
+                               float *v, int kv_ld, uint16_t *k16, uint16_t *v16, hipStream_t s) {
     const float theta_scale = powf(base, -2.0f / (float)head_dim);
     const int64_t n = (int64_t)T * (nq + 2 * nkv) * (head_dim / 2);
     k_qkv_store_d<<<nblk(n, 256), 256, 0, s>>>(qkv, qkv_ld, pos, T, nq, nkv, head_dim, theta_scale,
-                                               q, q_ld, k, v, kv_ld);
+                                               q, q_ld, k, v, kv_ld, k16, v16);
 }
 
 __global__ void k_geglu_bf16(const float *gate, const float *up, uint16_t *y, int rows, int inter) {

@@ -287,6 +287,123 @@ static void test_gemm_i8(int T, int N, int K, float beta) {
     report(what, rc || mq > 0.5001 ? 1.0 : mr / scale, 5e-7 * sqrt((double)K));
 }
 
+static void report_bitwise(const char *what, size_t ndiff, int rc) {
+    const int ok = !rc && !ndiff;
+    fails += !ok;
+    printf("%-44s %zu differ%s %s\n", what, ndiff, rc ? " (unsupported)" : "", ok ? "ok" : "FAIL");
+}
+
+/* Elements of two device arrays whose bits differ. */
+template <class T> static size_t ndiff_dev(const T *a, const T *b, size_t n) {
+    std::vector<T> ha(n), hb(n);
+    CK(hipMemcpy(ha.data(), a, n * sizeof(T), hipMemcpyDeviceToHost));
+    CK(hipMemcpy(hb.data(), b, n * sizeof(T), hipMemcpyDeviceToHost));
+    size_t d = 0;
+    for (size_t i = 0; i < n; ++i)
+        d += memcmp(&ha[i], &hb[i], sizeof(T)) != 0;
+    return d;
+}
+
+/* Device packing of a host bf16 [N][K] matrix: bf16 fragments, or int8 + *scale. */
+static void *pack_dev(const std::vector<uint16_t> &wb, int N, int K, int i8, float **scale) {
+    uint16_t *dw = dev(wb);
+    void *p;
+    *scale = nullptr;
+    if (i8) {
+        uint8_t *q;
+        CK(hipMalloc(&q, (size_t)N * K + (1 << 20)));
+        CK(hipMalloc(scale, N * 4));
+        vk_quant_pack_i8(dw, q, *scale, N, K, 0);
+        p = q;
+    } else {
+        uint16_t *q = dev(wb);
+        vk_pack_bf16(dw, q, N, K, 0);
+        p = q;
+    }
+    CK(hipDeviceSynchronize());
+    CK(hipFree(dw));
+    return p;
+}
+
+static int gemm_pk_dev(const void *P, const float *scale, const uint16_t *X, int ldx, float *Y, int N,
+                       int K, int T) {
+    return scale ? vk_gemm_i8_packed((const uint8_t *)P, scale, X, ldx, Y, N, N, K, T, 0.f, 0)
+                 : vk_gemm_bf16_packed((const uint16_t *)P, X, ldx, Y, N, N, K, T, 0.f, 0);
+}
+
+/* vk_gemm_packed_swiglu == packed GEMM on [gate; up] + vk_silu_mul_bf16, bitwise. */
+static void test_swiglu(int T, int inter, int K, int i8) {
+    std::vector<uint16_t> cat((size_t)2 * inter * K), il(cat.size()), xb((size_t)T * K);
+    for (auto &v : cat) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    for (int t = 0; t < inter / 8; ++t)
+        for (int j = 0; j < 16; ++j) {
+            const int src = j < 8 ? 8 * t + j : inter + 8 * t + j - 8;
+            memcpy(&il[(size_t)(16 * t + j) * K], &cat[(size_t)src * K], (size_t)K * 2);
+        }
+    float *s1, *s2;
+    void *p1 = pack_dev(cat, 2 * inter, K, i8, &s1), *p2 = pack_dev(il, 2 * inter, K, i8, &s2);
+    std::vector<float> y((size_t)T * 2 * inter);
+    std::vector<uint16_t> o((size_t)T * inter);
+    uint16_t *dx = dev(xb), *o1 = dev(o), *o2 = dev(o);
+    float *dy = dev(y);
+    int rc = gemm_pk_dev(p1, s1, dx, K, dy, 2 * inter, K, T);
+    vk_silu_mul_bf16(dy, o1, T, inter, 0);
+    rc |= vk_gemm_packed_swiglu(p2, s2, dx, K, o2, inter, 2 * inter, K, T, 0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "swiglu_%s T=%d inter=%d K=%d", i8 ? "i8" : "bf16", T, inter, K);
+    report_bitwise(what, ndiff_dev(o1, o2, o.size()), rc);
+    CK(hipFree(p1)); CK(hipFree(p2)); CK(hipFree(dx)); CK(hipFree(o1)); CK(hipFree(o2));
+    CK(hipFree(dy));
+    if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
+}
+
+/*
+ * vk_gemm_packed_rope == packed GEMM + vk_qkv_store_d (nkv > 0) or
+ * vk_rope_neox_d (nkv = 0), bitwise on q, k, v and the fp16 copies.
+ */
+static void test_rope_fused(int T, int nq, int nkv, int K, int i8) {
+    const int N = (nq + 2 * nkv) * 64, kv = nkv * 64, nr = (nq + nkv) * 64;
+    std::vector<uint16_t> w((size_t)N * K), wr(w.size()), xb((size_t)T * K);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    for (int r = 0; r < N; ++r)
+        memcpy(&wr[(size_t)r * K], &w[(size_t)(r < nr ? vk_rope_rows(r) : r) * K], (size_t)K * 2);
+    std::vector<int32_t> pos(T);
+    for (int t = 0; t < T; ++t) pos[t] = (t * 37 + 11) % 300;
+    float *s1, *s2;
+    void *p1 = pack_dev(w, N, K, i8, &s1), *p2 = pack_dev(wr, N, K, i8, &s2);
+    std::vector<float> y((size_t)T * N), qf((size_t)T * nq * 64), kvf((size_t)T * (kv ? kv : 1));
+    std::vector<uint16_t> kvh(kvf.size());
+    uint16_t *dx = dev(xb);
+    int32_t *dpos = dev(pos);
+    float *dy = dev(y), *q1 = dev(qf), *q2 = dev(qf), *k1 = dev(kvf), *k2 = dev(kvf), *v1 = dev(kvf),
+          *v2 = dev(kvf);
+    uint16_t *k161 = dev(kvh), *k162 = dev(kvh), *v161 = dev(kvh), *v162 = dev(kvh);
+    int rc = gemm_pk_dev(p1, s1, dx, K, dy, N, K, T);
+    if (nkv)
+        vk_qkv_store_d(dy, N, dpos, T, nq, nkv, 64, 10000.f, q1, nq * 64, k1, v1, kv, k161, v161, 0);
+    else
+        vk_rope_neox_d(dy, N, q1, nq * 64, dpos, T, nq, 64, 10000.f, 0);
+    const vk_rope_out o = { dpos, 10000.f, nq, nkv, q2, nq * 64, k2, v2, kv, k162, v162 };
+    rc |= vk_gemm_packed_rope(p2, s2, dx, K, K, T, &o, 0);
+    CK(hipDeviceSynchronize());
+    size_t nd = ndiff_dev(q1, q2, qf.size());
+    if (nkv)
+        nd += ndiff_dev(k1, k2, kvf.size()) + ndiff_dev(v1, v2, kvf.size()) +
+              ndiff_dev(k161, k162, kvh.size()) + ndiff_dev(v161, v162, kvh.size());
+    char what[96];
+    snprintf(what, sizeof what, "rope_fused_%s T=%d nq=%d nkv=%d K=%d", i8 ? "i8" : "bf16", T, nq,
+             nkv, K);
+    report_bitwise(what, nd, rc);
+    for (void *p : { p1, p2, (void *)dx, (void *)dpos, (void *)dy, (void *)q1, (void *)q2,
+                     (void *)k1, (void *)k2, (void *)v1, (void *)v2, (void *)k161, (void *)k162,
+                     (void *)v161, (void *)v162 })
+        CK(hipFree(p));
+    if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
+}
+
 /* Effective weight bandwidth of the T <= 64 GEMM at the denoise shapes. */
 static int g_packed = 1;
 static void gemm_any(const uint16_t *w, const uint16_t *x, int ldx, float *y, int N, int K, int T) {
@@ -331,7 +448,9 @@ static void bench_wq(int T, int N, int K) {
     uint16_t *dx = dev(xb);
     float *dy = dev(y), *ds;
     CK(hipMalloc(&ds, N * 4));
-    const int copies = (int)(256.0e6 / (wb.size() * 1.0)) + 1;
+    /* BENCH_COPIES=n: rotate over n copies only (1: hot in L2, ~8: within the 32 MB cache) */
+    const char *nc = getenv("BENCH_COPIES");
+    const int copies = nc ? atoi(nc) : (int)(256.0e6 / (wb.size() * 1.0)) + 1;
     std::vector<uint16_t *> wp(copies);
     std::vector<uint8_t *> qp(copies);
     for (int c = 0; c < copies; ++c) {
@@ -350,8 +469,8 @@ static void bench_wq(int T, int N, int K) {
             if (q) vk_gemm_i8_packed(qp[i % copies], ds, dx, K, dy, N, N, K, T, 0.f, 0);
             else vk_gemm_bf16_packed(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
         };
-        for (int i = 0; i < copies; ++i) run(i);
-        const int iters = copies * 8;
+        for (int i = 0; i < copies + 20; ++i) run(i);
+        const int iters = copies * 8 < 200 ? 200 : copies * 8;
         CK(hipEventRecord(a, 0));
         for (int i = 0; i < iters; ++i) run(i);
         CK(hipEventRecord(b, 0));
@@ -506,6 +625,42 @@ static void test_attn_kvt(int R, int S, int og, int bench) {
     report(what, rc ? 1.0 : mr, 6e-3);
 }
 
+/* SmolVLA expert attention timing (T = chunk queries over S fp16 keys). */
+static void bench_attn_kv16(int T, int S, int Hq, int Hkv, int masked) {
+    const int D = 64, qld = Hq * D, kld = Hkv * D;
+    std::vector<float> q((size_t)T * qld), mask((size_t)T * S);
+    std::vector<uint16_t> k16((size_t)(S + 16) * kld), v16((size_t)(S + 16) * kld);
+    uint32_t st = 4242;
+    auto rnd = [&] {
+        st = st * 1664525u + 1013904223u;
+        return ((float)(st >> 8) / 16777216.0f - 0.5f);
+    };
+    auto h16 = [](float f) { __half h = __float2half_rn(f); return *reinterpret_cast<uint16_t *>(&h); };
+    for (auto &a : q) a = rnd() * 4.f;
+    for (auto &a : k16) a = h16(rnd() * 4.f);
+    for (auto &a : v16) a = h16(rnd() * 2.f);
+    for (int i = 0; i < T; ++i)
+        for (int j = 0; j < S; ++j)
+            mask[(size_t)i * S + j] = (j % 11 == 5 || j > S - T + i) ? -INFINITY : 0.f;
+    float *dq = dev(q), *dm = masked ? dev(mask) : nullptr;
+    uint16_t *dk = dev(k16), *dv = dev(v16);
+    std::vector<uint16_t> o((size_t)T * qld);
+    uint16_t *dout = dev(o);
+    hipEvent_t a, b;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+    auto run = [&] { return vk_attn_kv16(dq, qld, dk, dv, kld, dm, dout, qld, T, S, Hq, Hkv, 0.125f, 0); };
+    for (int i = 0; i < 5; ++i) run();
+    CK(hipEventRecord(a, 0));
+    for (int i = 0; i < 200; ++i) run();
+    CK(hipEventRecord(b, 0));
+    CK(hipEventSynchronize(b));
+    float ms;
+    CK(hipEventElapsedTime(&ms, a, b));
+    printf("bench attn_kv16 T=%d S=%-4d Hq=%d mask=%d %7.2f us\n", T, S, Hq, masked, ms * 1e3 / 200);
+    CK(hipFree(dq)); CK(hipFree(dk)); CK(hipFree(dv)); CK(hipFree(dout));
+    if (dm) CK(hipFree(dm));
+}
+
 static void bench_big(int T, int N, int K) {
     /* BENCH_PADX / BENCH_PADW: extra elements per X / W row */
     const char *px = getenv("BENCH_PADX"), *pw = getenv("BENCH_PADW");
@@ -558,6 +713,15 @@ int main(int argc, char **argv) {
         bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--bench-i8-smol")) {
+        /* SmolVLA expert: self qkv, cross q, o, gate|up, down at T = chunk */
+        bench_wq(50, 1600, 480);
+        bench_wq(50, 960, 480);
+        bench_wq(50, 480, 960);
+        bench_wq(50, 2560, 480);
+        bench_wq(50, 480, 1280);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench-i8")) {
         /* pi05 expert: qkv, o, gate|up, down at T = chunk */
         bench_wq(50, 2560, 1024);
@@ -571,6 +735,14 @@ int main(int argc, char **argv) {
         bench_attn_wide(4496, 562, 256, 8); /* pi05 prefix: 562 x 8 heads */
         test_attn_kvt(400, 612, 8, 1);
         test_attn_kvt(4496, 562, 8, 1);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--bench-attn-kv16")) {
+        const int ss[] = { 113, 163, 177, 227, 241, 291 };
+        for (int S : ss) bench_attn_kv16(50, S, 15, 5, 1);
+        bench_attn_kv16(50, 291, 15, 5, 0);
+        bench_attn_kv16(7, 5, 15, 5, 0);
+        bench_attn_kv16(113, 113, 15, 5, 1);
         return 0;
     }
     if (argc > 4 && !strcmp(argv[1], "--bench-shape")) {
@@ -651,6 +823,13 @@ int main(int argc, char **argv) {
     test_gemm_i8(7, 48, 64, 0.f);
     test_gemm_i8(50, 48, 96, 1.f);
     test_gemm_i8(113, 960, 2560, 0.f);
+    for (int i8 = 0; i8 < 2; ++i8) {
+        test_swiglu(50, 1280, 480, i8); /* SmolVLA expert gate / up */
+        test_swiglu(7, 64, 64, i8);
+        test_rope_fused(50, 15, 5, 480, i8); /* self-attention qkv */
+        test_rope_fused(50, 15, 0, 480, i8); /* cross-attention q */
+        test_rope_fused(9, 3, 1, 64, i8);
+    }
     test_gemm(50, 480, 960, 960, 0.f, 1);
     test_gemm(1024, 768, 768, 768, 0.f, 1);
     test_gemm(113, 320, 320, 320, 0.f, 1);
