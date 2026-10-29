@@ -1126,9 +1126,12 @@ extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, c
     if (T <= 0 || S <= 0 || Hq % Hkv || (causal && S != T) || q_ld % 4 || k_ld % 4 ||
         ((uintptr_t)k & 15) || zk % 4 || head_dim % 4)
         return -1;
-    /* short queries in one tile (the DiT's 41 rows), else 16 rows while the scores fit */
+    /*
+     * 16 query rows while the scores fit: on gfx1151 faster than 8, 32 (vision,
+     * 179 vs 199 us) and one 48-row tile for the DiT's 41 queries (9.7 vs 13.8 us)
+     */
     const int Sp = (S + 3) & ~3;
-    const int tq = T <= 48 && Sp <= 256 ? 48 : Sp <= 448 ? 16 : 8;
+    const int tq = Sp <= 448 ? 16 : 8;
     const size_t lds = (size_t)tq * (head_dim + Sp) * sizeof(float);
     if (lds > 60 * 1024)
         return -1;
@@ -1138,7 +1141,7 @@ extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, c
     k_attn_f32<DD, TT><<<grid, 256, lds, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, g, \
                                               scale, causal, zq, zk, zo)
 #define ATT3(DD) \
-    if (tq == 48) ATT(DD, 48); else if (tq == 16) ATT(DD, 16); else ATT(DD, 8)
+    if (tq == 16) ATT(DD, 16); else ATT(DD, 8)
     if (head_dim == 48) ATT3(48);
     else if (head_dim == 64) ATT3(64);
     else if (head_dim == 128) ATT3(128);

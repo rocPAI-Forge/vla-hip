@@ -799,6 +799,34 @@ int main(int argc, char **argv) {
         bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
     }
+    if (argc > 8 && !strcmp(argv[1], "--bench-attn-f32")) {
+        /* T S Hq Hkv head_dim causal batch */
+        const int T = atoi(argv[2]), S = atoi(argv[3]), Hq = atoi(argv[4]), Hkv = atoi(argv[5]);
+        const int hd = atoi(argv[6]), causal = atoi(argv[7]), batch = atoi(argv[8]);
+        std::vector<float> q((size_t)batch * T * Hq * hd), k((size_t)batch * S * Hkv * hd);
+        for (auto &x : q) x = frand();
+        for (auto &x : k) x = frand();
+        std::vector<uint16_t> o(q.size());
+        float *dq = dev(q), *dk = dev(k), *dv = dev(k);
+        uint16_t *dout = dev(o);
+        auto run = [&] {
+            vk_attn_f32(dq, Hq * hd, dk, Hkv * hd, dv, Hkv * hd, dout, Hq * hd, T, S, Hq, Hkv, hd,
+                        0.125f, causal, batch, (int64_t)T * Hq * hd, (int64_t)S * Hkv * hd,
+                        (int64_t)T * Hq * hd, 0);
+        };
+        for (int i = 0; i < 5; ++i) run();
+        hipEvent_t a, b;
+        CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
+        CK(hipEventRecord(a, 0));
+        for (int i = 0; i < 50; ++i) run();
+        CK(hipEventRecord(b, 0));
+        CK(hipEventSynchronize(b));
+        float ms;
+        CK(hipEventElapsedTime(&ms, a, b));
+        printf("bench attn_f32 T=%d S=%d H=%d/%d hd=%d causal=%d x%d %8.1f us\n", T, S, Hq, Hkv, hd,
+               causal, batch, ms * 1e3 / 50);
+        return 0;
+    }
     if (argc > 4 && !strcmp(argv[1], "--bench-wq")) {
         bench_wq(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
@@ -896,6 +924,8 @@ int main(int argc, char **argv) {
     test_gemm(1024, 2304, 768, 768, 0.f, 0);
     test_gemm(2048, 768, 3072, 3072, 1.f, 0);
     test_gemm(128, 960, 12288, 12288, 0.f, 0);
+    test_gemm(512, 1024, 4096, 4096, 1.f, 0); /* GR00T vision fc2 */
+    test_gemm(148, 2048, 2048, 2048, 0.f, 0); /* power-of-two K: rotated k start */
     test_gemm(37, 48, 64, 96, 1.f, 0);
     test_gemm(50, 1600, 480, 480, 0.f, 2);
     test_gemm(50, 480, 1280, 1280, 1.f, 2);

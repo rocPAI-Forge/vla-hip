@@ -1840,7 +1840,7 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
         }
         /* gfx1151 measurements (tests/test_kernels --bench-shape, 3 repeats): the
          * tile config does not change the k order unless rot is set */
-        int cfg = tcfg;
+        int cfg = tcfg, seq_k = 0;
         if (epi == VK_EPI_GEGLU_IL16) {
             /* needs wave tiles with gate / up fragment pairs (WN % 32 == 0); 96x256
              * with 48x64 waves and one LDS buffer: 2.06 vs 2.10 ms with two and
@@ -1855,6 +1855,13 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
              * faster than 64x64 BK 64); 64x64 for N=2560; 128x128 for the wide shapes */
             cfg = K > 4096 ? (K % 64 == 0 ? 31 : 3)
                   : N <= 2048 && K % 64 == 0 ? (T <= 576 ? 29 : 27) : N <= 4096 ? 11 : 3;
+        } else if (cfg == 0 && K == 4096 && N <= 1024) {
+            /* GR00T vision fc2: 64x128 BK 64 with one LDS buffer, 143 vs 197 us at T = 512
+             * (84 vs 101 at 256, 293 vs 331 at 1024; even at 768). The K rotation is
+             * off so the sum runs in k order whatever the tile; on cold weights it
+             * would save ~1.6 ms over 24 layers (VLA_HIP_KROT=1). */
+            cfg = 27;
+            seq_k = 1;
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
              * vision shapes (N <= 4352): 64x64 BK 64. SmolVLA's tower (K = 768;
@@ -1882,7 +1889,8 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             krot = e ? atoi(e) : -1;
         }
         /* power-of-two row strides put concurrent blocks on the same channels */
-        const int rot = krot >= 0 ? krot : ldw == K && K >= 2048 && (K & (K - 1)) == 0;
+        const int rot =
+            krot >= 0 ? krot : !seq_k && ldw == K && K >= 2048 && (K & (K - 1)) == 0;
         const int bk64 = K % 64 == 0;
         if (cfg == 1 || cfg == 0)
             TILED(64, 128, 32, 32, 32);
