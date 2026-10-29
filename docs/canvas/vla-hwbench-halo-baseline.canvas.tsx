@@ -121,16 +121,17 @@ const flashrtPhaseRows = [
 ];
 
 const smolRows = [
-  ["eager 参考配置", "140", "191", "1.86×", "2.02×"],
-  ["torch.compile reduce-overhead", "109", "66.4", "1.45×", "1.57×"],
-  ["torch.compile max-autotune", "77.7", "71.9", "1.03×", "1.12×"],
+  ["eager 参考配置", "140", "191", "2.13×", "2.30×", "2.39×"],
+  ["torch.compile reduce-overhead", "109", "66.4", "1.66×", "1.79×", "1.86×"],
+  ["torch.compile max-autotune", "77.7", "71.9", "1.18×", "1.28×", "1.33×"],
 ];
 
 const smolStageRows = [
   ["VLA-HWBench · Halo · eager", "40.8", "10.9", "87.5", "140"],
-  ["vla-hip 821a2fc（11 token）", "34.6", "13.7", "26.4", "76.1"],
-  ["vla-hip 6dee57a（48 token）", "28.5", "13.9", "26.6", "70.2"],
-  ["vla-hip 6dee57a 对 VLA-HWBench eager", "1.43×", "0.78×", "3.3×", "1.99×"],
+  ["vla-hip 6dee57a（2026-10-29 重测）", "28.2", "12.9", "25.2", "66.3"],
+  ["vla-hip 39332b5 · BF16", "28.1", "12.3", "21.2", "61.6"],
+  ["vla-hip 39332b5 · INT8 专家", "28.1", "12.3", "18.9", "59.3"],
+  ["vla-hip 39332b5 BF16 对 VLA-HWBench eager", "1.45×", "0.89×", "4.1×", "2.27×"],
 ];
 
 const fidelityRows = [
@@ -236,19 +237,19 @@ export default function VlaHwbenchHaloBaseline() {
       <Stack gap={6}>
         <H1>π0.5 / SmolVLA 性能基线：vla-hip 对 VLA-HWBench 与 FlashRT（Strix Halo）</H1>
         <Text tone="secondary" size="small">
-          VLA-HWBench：[Where the Time Goes When VLA Models Run on Edge Hardware](https://arxiv.org/html/2610.34717v2)（NUS 与 0G Labs，v2）。FlashRT：本机实测与官方公布的数据，均摘自 vla-hip 仓库的 docs/pi05-comparison.md。vla-hip：2026-10-28 在本机 gfx1151 上用 6dee57a 测量，每项取两次“连续 50 次调用的中位数”的平均，测量前后都确认没有其他进程占用 GPU。
+          VLA-HWBench：[Where the Time Goes When VLA Models Run on Edge Hardware](https://arxiv.org/html/2610.34717v2)（NUS 与 0G Labs，v2）。FlashRT：本机实测与官方公布的数据，均摘自 vla-hip 仓库的 docs/pi05-comparison.md。vla-hip π0.5：2026-10-28 在本机 gfx1151 上用 6dee57a 测量，每项取两次“连续 50 次调用的中位数”的平均，测量前后都确认没有其他进程占用 GPU。vla-hip SmolVLA：2026-10-29 用 39332b5 测量，每轮测量期间全程没有其他进程打开 /dev/kfd 才采用，取 3 轮“连续 50 次调用的中位数”中的最小值。
         </Text>
       </Stack>
 
       <Row gap={32} wrap>
         <Stat value="2.1×" label="π0.5 比 VLA-HWBench 在 Halo 上的 torch.compile 快（347 → 165 ms，BF16）" tone="success" />
         <Stat value="1.6×" label="π0.5 比 FlashRT 本机实测快（13 token：218.8 → 134.3 ms，BF16）" tone="success" />
-        <Stat value="1.12×" label="SmolVLA 比 VLA-HWBench 在 Halo 上的 torch.compile 快（77.7 → 69.4 ms，48 token）" tone="success" />
+        <Stat value="1.28×" label="SmolVLA 比 VLA-HWBench 在 Halo 上的 torch.compile 快（77.7 → 60.8 ms，48 token，BF16；INT8 专家 58.6 ms）" tone="success" />
         <Stat value="3.1×" label="π0.5 离 VLA-HWBench 在 Thor 上测的 FlashRT NVFP4 还差多少（574 行：44.4 对 135.9 ms）" tone="info" />
       </Row>
 
       <Callout tone="info" title="结论">
-        VLA-HWBench 在 Halo 上的数字全部来自 LeRobot 的 PyTorch：参考配置是 eager，最快的是 torch.compile。相同工作量下，vla-hip 的 π0.5 比 VLA-HWBench 的 torch.compile 快 1.9–2.3 倍，比 eager 快 3.4–4.1 倍。在同一台机器上，FlashRT 本机实测的 π0.5 比 vla-hip 慢 1.6–1.7 倍（13 / 144 token）。和 NVIDIA 平台比：FlashRT 官方公布的 Thor FP8 比 vla-hip 快 3.3 倍；在同样 574 行的工作量下，VLA-HWBench 在 Thor 上测的 FlashRT NVFP4 快 3.1 倍。SmolVLA 原先和 VLA-HWBench 的 torch.compile 打平，视觉编码优化后（输出逐位不变）快 1.12 倍。π0.5 的预填充对 VLA-HWBench 的 torch.compile 只领先 1.15 倍，而且已经顶到功耗墙。
+        VLA-HWBench 在 Halo 上的数字全部来自 LeRobot 的 PyTorch：参考配置是 eager，最快的是 torch.compile。相同工作量下，vla-hip 的 π0.5 比 VLA-HWBench 的 torch.compile 快 1.9–2.3 倍，比 eager 快 3.4–4.1 倍。在同一台机器上，FlashRT 本机实测的 π0.5 比 vla-hip 慢 1.6–1.7 倍（13 / 144 token）。和 NVIDIA 平台比：FlashRT 官方公布的 Thor FP8 比 vla-hip 快 3.3 倍；在同样 574 行的工作量下，VLA-HWBench 在 Thor 上测的 FlashRT NVFP4 快 3.1 倍。SmolVLA 经过视觉编码和去噪两轮优化（BF16 输出逐位不变），比 VLA-HWBench 在 Halo 上的 torch.compile 快 1.28 倍，也比 VLA-HWBench 在 Thor 上的最快值（66.4 ms）快 9%；可选的 INT8 专家再快 2.2 ms。π0.5 的预填充对 VLA-HWBench 的 torch.compile 只领先 1.15 倍，而且已经顶到功耗墙。
       </Callout>
 
       <H2>数据来源</H2>
@@ -373,13 +374,13 @@ export default function VlaHwbenchHaloBaseline() {
         <Stack gap={8}>
           <H3>端到端（3 路相机、50 动作、10 步，ms）</H3>
           <Table
-            headers={["VLA-HWBench 的配置", "VLA-HWBench · Halo", "VLA-HWBench · Thor", "vla-hip 821a2fc（75.3）对 Halo", "vla-hip 6dee57a（69.4）对 Halo"]}
+            headers={["VLA-HWBench 的配置", "VLA-HWBench · Halo", "VLA-HWBench · Thor", "vla-hip 6dee57a（65.6）对 Halo", "vla-hip 39332b5 BF16（60.8）对 Halo", "vla-hip 39332b5 INT8 专家（58.6）对 Halo"]}
             rows={smolRows}
-            columnAlign={["left", "right", "right", "right", "right"]}
+            columnAlign={["left", "right", "right", "right", "right", "right"]}
             rowTone={[undefined, undefined, "success"]}
           />
           <Text tone="tertiary" size="small">
-            vla-hip 为 HIP graph 模式下连续 50 次调用的中位数，用 LeRobot 补齐后的 48 token 测量（两轮 69.3 / 69.4 ms）；11 token 时同样是 69.4 ms。VLA-HWBench 在 Thor 上测得的最快值是 66.4 ms，vla-hip 现在只比它慢 4%，优化前慢 13%。
+            vla-hip 为 HIP graph 模式下连续 50 次调用的中位数，用 LeRobot 补齐后的 48 token 测量；11 token 时同样是 60.8 ms。VLA-HWBench 在 Thor 上测得的最快值是 66.4 ms，vla-hip 现在比它快 9%（INT8 专家快 13%）。6dee57a 在 2026-10-28 记录的是 69.4 ms，当时没有逐轮排除机器上的其他 GPU 任务；用同样的干净测法重测是 65.6 ms，这里按重测值比较。
           </Text>
         </Stack>
         <Stack gap={8}>
@@ -394,9 +395,14 @@ export default function VlaHwbenchHaloBaseline() {
           </Text>
         </Stack>
       </Grid>
-      <Callout tone="success" title="SmolVLA 视觉编码：34.6 → 28.5 ms（输出逐位不变）">
-        原先 3 路相机的视觉编码只比 VLA-HWBench 测的 PyTorch eager 快 1.18 倍。attention 重写后每次调用从 833 µs 降到 470 µs：K 与 Vᵀ 用 16 字节暂存进单个 LDS 缓冲，操作数用 lds_v16x 并保持 rocWMMA 的 lane 顺序，规约换成 DPP。视觉 GEMM 换成按形状挑选的单缓冲 tile，快 13–17%。剩余瓶颈：GEMM 受 LDS 限制（约 27 TFLOP/s）；attention 受精确 expf 的 VALU 开销限制。
-      </Callout>
+      <Grid columns="1fr 1fr" gap={24} align="start">
+        <Callout tone="success" title="SmolVLA 视觉编码：34.6 → 28.1 ms（输出逐位不变）">
+          原先 3 路相机的视觉编码只比 VLA-HWBench 测的 PyTorch eager 快 1.18 倍。attention 重写后每次调用从 833 µs 降到 470 µs：K 与 Vᵀ 用 16 字节暂存进单个 LDS 缓冲，操作数用 lds_v16x 并保持 rocWMMA 的 lane 顺序，规约换成 DPP。视觉 GEMM 换成按形状挑选的单缓冲 tile，快 13–17%。剩余瓶颈：GEMM 受 LDS 限制（约 27 TFLOP/s）；attention 受精确 expf 的 VALU 开销限制。
+        </Callout>
+        <Callout tone="success" title="SmolVLA 去噪：25.2 → 21.2 ms（BF16 输出逐位不变），INT8 专家 18.9 ms">
+          去噪 attention 保持原来的切分和算术，V 改为每个 wave 自己转置进 LDS，下一块的 K、V、mask 提前载入交替的两组寄存器，每次调用从约 10 µs 降到 7.7 µs。专家层的 SwiGLU、RoPE 以及 q/K/V 和 fp16 副本的写入并进 GEMM 的 epilogue：加载时重排权重行，让同一个 16 列 tile 里正好放着需要配对的列。每次推理的 kernel 从 3847 个减到 2772 个（1 路相机）。可选的 INT8 专家（W8A16）把权重读取量减半，但这些 T = 50 的 GEMM 主要受冷权重延迟限制，所以只再快 2.2 ms。
+        </Callout>
+      </Grid>
 
       <Divider />
 
@@ -499,7 +505,7 @@ export default function VlaHwbenchHaloBaseline() {
               columnAlign={["left", "right", "right"]}
             />
             <Text tone="tertiary" size="small">
-              b 是每多一步去噪增加的耗时，a 是其余固定开销。作为对照，vla-hip 的 π0.5 每步 3.83 ms（BF16）/ 2.69 ms（INT8），SmolVLA 每步约 2.7 ms；这几个值是去噪阶段耗时除以 10，不是拟合出的斜率。
+              b 是每多一步去噪增加的耗时，a 是其余固定开销。作为对照，vla-hip 的 π0.5 每步 3.83 ms（BF16）/ 2.69 ms（INT8），SmolVLA 每步约 2.1 ms（BF16）/ 1.9 ms（INT8 专家）；这几个值是去噪阶段耗时除以 10，不是拟合出的斜率。
             </Text>
           </Stack>
         </CardBody>

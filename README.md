@@ -27,8 +27,9 @@ SmolVLA and pi0.5 run end to end on gfx1151 and pass the CPU numeric gate
 
 | model | cameras | HIP p50 | vla.cpp CPU | speedup |
 |-------|---------|---------|-------------|---------|
-| SmolVLA | 1 | 39.8 ms | 267.7 ms | 6.7x |
-| SmolVLA | 2 | 53.0 ms | 548.4 ms | 10.3x |
+| SmolVLA | 1 | 36.2 ms | 267.7 ms | 7.4x |
+| SmolVLA | 2 | 48.8 ms | 548.4 ms | 11.2x |
+| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 46.4 ms | 548.4 ms | 11.8x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
 
@@ -45,12 +46,16 @@ and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
 in 165 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
 200-token padded prompt). SmolVLA with 3 cameras and LeRobot's 48-token prompt takes
-69.4 ms in vla-hip and 77.7 ms with torch.compile: [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
+60.8 ms in vla-hip (58.6 ms with the int8 expert), 77.7 ms with torch.compile in
+VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
+[docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
 
-BF16 is the default. Int8 expert weights are opt-in: action error vs CPU is
-~1.6× BF16's and closed-loop task success (e.g. LIBERO) is not yet
-evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81).
+BF16 is the default. Int8 expert weights are opt-in for both models: action
+error vs CPU is ~1.6× BF16's for pi0.5 and 1.5-1.7× for SmolVLA (both inside
+the gate bar), and closed-loop task success (e.g. LIBERO) is not yet
+evaluated; see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
+and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)

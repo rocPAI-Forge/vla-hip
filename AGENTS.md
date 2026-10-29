@@ -27,11 +27,11 @@ make HIP_ARCH=gfx1151 test   # kernel unit checks + numeric gate vs vla.cpp CPU
 make clean
 ```
 
-Any numeric change must keep `tests/run_gate.sh` (SmolVLA: graph == eager
-bitwise, cos / max|delta| vs `ref.f32`) and `tests/run_gate_pi05.sh` (pi05: 8
-input sets, BF16 and int8 expert, gripper compared by sign; see
-`docs/pi05.md#gate`) passing. Performance ledgers: `docs/smolvla.md`,
-`docs/pi05.md`.
+Any numeric change must keep `tests/run_gate.sh` (SmolVLA: BF16 and int8
+expert, graph == eager bitwise, cos / max|delta| vs `ref.f32`) and
+`tests/run_gate_pi05.sh` (pi05: 8 input sets, BF16 and int8 expert, gripper
+compared by sign; see `docs/pi05.md#gate`) passing. Performance ledgers:
+`docs/smolvla.md`, `docs/pi05.md`.
 
 After changing arch, always `make clean` before rebuilding.
 
@@ -54,9 +54,9 @@ After changing arch, always `make clean` before rebuilding.
   compile time via `HIP_ARCH`.
 - Action outputs are robot-critical. Prefer matching the vla.cpp CPU reference
   within the project's fidelity bar over speculative speed-ups.
-- Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the pi0.5
-  action-expert GEMM weights only (activations stay BF16); see
-  `docs/pi05.md`. That is not FoldQuant or BitVLA.
+- Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the
+  action-expert GEMM weights only (pi0.5 and SmolVLA; activations stay BF16);
+  see `docs/pi05.md`, `docs/smolvla.md`. That is not FoldQuant or BitVLA.
 - FoldQuant integer sites and BitVLA ternary kernels remain out of scope for
   v0.
 
