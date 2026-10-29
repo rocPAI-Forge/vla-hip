@@ -2402,6 +2402,10 @@ k_gemm_f32_rows(const float *__restrict__ W, const float *__restrict__ X, int ld
         case VK_F32_BIAS: *y = v + bias[nb + c]; break;
         case VK_F32_BIAS_SILU: *y = silu_w(v + bias[nb + c]); break;
         case VK_F32_EULER: *y = *y + (v + bias[nb + c]) * dt; break;
+        case VK_F32_BIAS_RELU: {
+            const float a = v + bias[nb + c];
+            *y = a > 0.0f ? a : 0.0f;
+        } break;
         default: *y = beta != 0.0f ? *y + v : v;
         }
     }

@@ -153,6 +153,54 @@ void vk_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H,
 /* x += dt * (v + b), x and v [rows][cols]. */
 void vk_euler(float *x, const float *v, const float *b, int rows, int cols, float dt,
               hipStream_t s);
+
+/* ---- GR00T N1.7 (vla.cpp src/models/gr00tn1d7.cpp) ---- */
+
+/*
+ * Qwen3-VL vision RoPE in place on the q and k thirds of x [S][3H] (rows ld
+ * apart): per head of hd, x * cos + rotate_half(x) * sin with cos / sin
+ * tables [S][hd].
+ */
+void vk_rope2d_qk(float *x, int ld, const float *cs, const float *sn, int S, int H, int hd,
+                  hipStream_t s);
+
+/*
+ * Qwen3 q / k: rows of qkv [T][(nq + 2 nkv) hd] (stride ld) hold q heads then
+ * k heads; each head is rmsnorm'd times wq / wk, then gets ggml's interleaved
+ * M-RoPE (GGML_ROPE_TYPE_IMROPE, sections[0..2], positions pos [4][T], hd / 2
+ * pairs (j, j + hd / 2)). Writes q [T][nq hd] and k [T][nkv hd].
+ */
+void vk_qk_norm_imrope(const float *qkv, int ld, int T, int nq, int nkv, int hd,
+                       const float *wq, const float *wk, float eps, const int32_t *pos,
+                       const int sections[3], float base, float *q, float *k, hipStream_t s);
+
+/* vk_gqa_attn_f32 with a causal mask over S = T keys. */
+void vk_gqa_attn_f32_causal(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                            int v_ld, float *out, int out_ld, float *scratch, int T, int Hq,
+                            int Hkv, int head_dim, float scale, hipStream_t s);
+
+/* y = bf16(gelu_erf(x + b)), x [rows][cols]. */
+void vk_bias_gelu_erf_bf16(const float *x, const float *b, uint16_t *y, int rows, int cols,
+                           hipStream_t s);
+
+/*
+ * y = bf16((xn + xn * scale) + shift), xn = layernorm(x) without affine;
+ * scale / shift [cols] shared by all rows, both NULL for plain xn.
+ */
+void vk_ln_mod_bf16(const float *x, const float *scale, const float *shift, uint16_t *y,
+                    int rows, int cols, float eps, hipStream_t s);
+
+/* y = y + (x + b) (b NULL: y + x) over [rows][cols] at strides ldy / ldx. */
+void vk_residual_add(float *y, int ldy, const float *x, int ldx, const float *b, int rows,
+                     int cols, hipStream_t s);
+
+/* dst[r] = bf16(src[idx[r]]) for r < n. */
+void vk_gather_rows_bf16(const float *src, int src_ld, const int32_t *idx, uint16_t *dst,
+                         int dst_ld, int n, int cols, hipStream_t s);
+
+/* dst[idx[r]] = src[r] (add: +=) for r < n. */
+void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx, float *dst, int dst_ld,
+                     int n, int cols, int add, hipStream_t s);
 /*
  * Y[T][N] (+)= X[T][K] . W[N][K]^T with bf16 W/X and f32 accumulate on WMMA.
  * Needs N % 16 == 0 and K % 16 == 0. The last row tile reads up to 15 rows
@@ -255,7 +303,8 @@ int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int 
  * vk_bias_silu, VK_F32_EULER vk_euler with Y as x (Y += dt * (sum + bias)).
  * T <= 256 and K <= 1024 only; returns -1 otherwise.
  */
-enum { VK_F32_STORE = 0, VK_F32_BIAS = 1, VK_F32_BIAS_SILU = 2, VK_F32_EULER = 3 };
+enum { VK_F32_STORE = 0, VK_F32_BIAS = 1, VK_F32_BIAS_SILU = 2, VK_F32_EULER = 3,
+       VK_F32_BIAS_RELU = 4 /* ggml_relu(sum + bias) */ };
 int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                     const float *bias, int epi, float dt, hipStream_t s);
 

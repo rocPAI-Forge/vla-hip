@@ -812,3 +812,206 @@ extern "C" void vk_euler(float *x, const float *v, const float *b, int rows, int
                          hipStream_t s) {
     k_euler<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, v, b, rows, cols, dt);
 }
+
+/* ---- GR00T N1.7 --------------------------------------------------------- */
+
+/* One thread per (row, head of q or k, pair j < hd/2). */
+__global__ void k_rope2d_qk(float *x, int ld, const float *cs, const float *sn, int S, int heads,
+                            int hd) {
+    const int half = hd / 2;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)S * 2 * heads * half)
+        return;
+    const int j = (int)(i % half);
+    const int hh = (int)((i / half) % (2 * heads));
+    const int s = (int)(i / ((int64_t)half * 2 * heads));
+    float *p = x + (int64_t)s * ld + hh * hd;
+    const float *c = cs + (int64_t)s * hd, *sv = sn + (int64_t)s * hd;
+    const float x0 = p[j], x1 = p[j + half];
+    /* x * cos + rotate_half(x) * sin, each product and the sum rounded on its own (ggml) */
+    p[j] = __fadd_rn(__fmul_rn(x0, c[j]), __fmul_rn(-x1, sv[j]));
+    p[j + half] = __fadd_rn(__fmul_rn(x1, c[j + half]), __fmul_rn(x0, sv[j + half]));
+}
+
+extern "C" void vk_rope2d_qk(float *x, int ld, const float *cs, const float *sn, int S, int H,
+                             int hd, hipStream_t s) {
+    const int heads = H / hd;
+    const int64_t n = (int64_t)S * 2 * heads * (hd / 2);
+    k_rope2d_qk<<<nblk(n, 256), 256, 0, s>>>(x, ld, cs, sn, S, heads, hd);
+}
+
+/*
+ * One block of hd / 2 threads per (token, q or k head): rmsnorm over the head
+ * times w, then ggml's interleaved M-RoPE on pairs (j, j + hd / 2). The four
+ * position streams advance their own theta *= theta_scale per pair as in
+ * ggml_mrope_cache_init; pair j takes t / h / w by j % 3 inside the first
+ * 3 * section, else e.
+ */
+__global__ void k_qk_norm_imrope(const float *qkv, int ld, int T, int nq, int nkv, int hd,
+                                 const float *wq, const float *wk, float eps, const int32_t *pos,
+                                 int s0, int s1, int s2, float theta_scale, float *q, float *k) {
+    const int t = blockIdx.x, h = blockIdx.y, j = threadIdx.x, half = hd / 2;
+    const bool isq = h < nq;
+    const float *x = qkv + (int64_t)t * ld + h * hd;
+    const float *w = isq ? wq : wk;
+    float *y = isq ? q + (int64_t)t * nq * hd + h * hd : k + (int64_t)t * nkv * hd + (h - nq) * hd;
+    const float a = x[j], b = x[j + half];
+    const float ss = block_sum(a * a + b * b);
+    const float scale = 1.0f / sqrtf(ss / (float)hd + eps);
+    const float x0 = (a * scale) * w[j], x1 = (b * scale) * w[j + half];
+
+    const int sect = s0 + s1 + s2;
+    const int sec = j % sect;
+    int stream;
+    if (sec % 3 == 1 && sec < 3 * s1)
+        stream = 1;
+    else if (sec % 3 == 2 && sec < 3 * s2)
+        stream = 2;
+    else if (sec % 3 == 0 && sec < 3 * s0)
+        stream = 0;
+    else
+        stream = 3;
+    float theta = (float)pos[stream * T + t];
+    for (int i = 0; i < j; ++i)
+        theta *= theta_scale;
+    const float c = cosf(theta), sn = sinf(theta);
+    y[j] = x0 * c - x1 * sn;
+    y[j + half] = x0 * sn + x1 * c;
+}
+
+extern "C" void vk_qk_norm_imrope(const float *qkv, int ld, int T, int nq, int nkv, int hd,
+                                  const float *wq, const float *wk, float eps, const int32_t *pos,
+                                  const int sections[3], float base, float *q, float *k,
+                                  hipStream_t s) {
+    const float theta_scale = powf(base, -2.0f / (float)hd);
+    dim3 grid((unsigned)T, (unsigned)(nq + nkv));
+    k_qk_norm_imrope<<<grid, hd / 2, 0, s>>>(qkv, ld, T, nq, nkv, hd, wq, wk, eps, pos,
+                                            sections[0], sections[1], sections[2], theta_scale,
+                                            q, k);
+}
+
+__global__ void k_gqa_scores_causal(const float *q, int q_ld, const float *k, int k_ld, float *sc,
+                                    int T, int S, int Hq, int g, int hd) {
+    const int h = blockIdx.z, t = blockIdx.y, s = blockIdx.x * blockDim.x + threadIdx.x;
+    if (h >= Hq || t >= T || s >= S)
+        return;
+    float acc = -INFINITY;
+    if (s <= t) {
+        const float *qr = q + (int64_t)t * q_ld + h * hd;
+        const float *kr = k + (int64_t)s * k_ld + (h / g) * hd;
+        acc = 0.f;
+        for (int d = 0; d < hd; ++d)
+            acc += qr[d] * kr[d];
+    }
+    sc[(int64_t)h * T * S + (int64_t)t * S + s] = acc;
+}
+
+extern "C" void vk_gqa_attn_f32_causal(const float *q, int q_ld, const float *k, int k_ld,
+                                       const float *v, int v_ld, float *out, int out_ld,
+                                       float *scratch, int T, int Hq, int Hkv, int head_dim,
+                                       float scale, hipStream_t s) {
+    const int g = Hq / Hkv;
+    dim3 grid((unsigned)((T + 255) / 256), (unsigned)T, (unsigned)Hq);
+    k_gqa_scores_causal<<<grid, 256, 0, s>>>(q, q_ld, k, k_ld, scratch, T, T, Hq, g, head_dim);
+    vk_softmax_rows(scratch, Hq * T, T, scale, s);
+    dim3 grid2((unsigned)((head_dim + 255) / 256), (unsigned)T, (unsigned)Hq);
+    k_gqa_out<<<grid2, 256, 0, s>>>(v, v_ld, scratch, out, out_ld, T, T, Hq, g, head_dim);
+}
+
+/* ggml_gelu_erf on f32 inputs. */
+__device__ __forceinline__ float gelu_erf(float x) {
+    return 0.5f * x * (1.0f + erff(x * 0.70710678118654752440084436210484f));
+}
+
+__global__ void k_bias_gelu_erf_bf16(const float *x, const float *b, uint16_t *y, int rows,
+                                     int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    y[i] = f2bf(gelu_erf(x[i] + b[i % cols]));
+}
+
+extern "C" void vk_bias_gelu_erf_bf16(const float *x, const float *b, uint16_t *y, int rows,
+                                      int cols, hipStream_t s) {
+    k_bias_gelu_erf_bf16<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, b, y, rows, cols);
+}
+
+/*
+ * k_layernorm without the affine part, then the DiT modulation
+ * (xn + xn * scale) + shift (scale / shift NULL: xn), to bf16. The product
+ * and the two sums are rounded separately, as ggml's separate ops are.
+ */
+__global__ void k_ln_mod_bf16(const float *x, const float *scale_v, const float *shift_v,
+                              uint16_t *y, int cols, float eps) {
+    const float *xr = x + (int64_t)blockIdx.x * cols;
+    float sum = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x)
+        sum += xr[c];
+    const float mean = block_sum(sum) / (float)cols;
+    float var = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float d = xr[c] - mean;
+        var += d * d;
+    }
+    var = block_sum(var) / (float)cols;
+    const float sc = 1.0f / sqrtf(var + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        float v = __fmul_rn(xr[c] - mean, sc);
+        if (scale_v)
+            v = __fadd_rn(__fadd_rn(v, __fmul_rn(v, scale_v[c])), shift_v[c]);
+        y[(int64_t)blockIdx.x * cols + c] = f2bf(v);
+    }
+}
+
+extern "C" void vk_ln_mod_bf16(const float *x, const float *scale, const float *shift, uint16_t *y,
+                               int rows, int cols, float eps, hipStream_t s) {
+    k_ln_mod_bf16<<<rows, 256, 0, s>>>(x, scale, shift, y, cols, eps);
+}
+
+__global__ void k_residual_add(float *y, int ldy, const float *x, int ldx, const float *b, int rows,
+                               int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    const float v = x[(int64_t)r * ldx + c];
+    float *d = y + (int64_t)r * ldy + c;
+    *d = *d + (b ? v + b[c] : v);
+}
+
+extern "C" void vk_residual_add(float *y, int ldy, const float *x, int ldx, const float *b,
+                                int rows, int cols, hipStream_t s) {
+    k_residual_add<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(y, ldy, x, ldx, b, rows, cols);
+}
+
+__global__ void k_gather_rows_bf16(const float *src, int src_ld, const int32_t *idx, uint16_t *dst,
+                                   int dst_ld, int n, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)n * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    dst[(int64_t)r * dst_ld + c] = f2bf(src[(int64_t)idx[r] * src_ld + c]);
+}
+
+extern "C" void vk_gather_rows_bf16(const float *src, int src_ld, const int32_t *idx,
+                                    uint16_t *dst, int dst_ld, int n, int cols, hipStream_t s) {
+    k_gather_rows_bf16<<<nblk((int64_t)n * cols, 256), 256, 0, s>>>(src, src_ld, idx, dst, dst_ld,
+                                                                   n, cols);
+}
+
+__global__ void k_scatter_rows(const float *src, int src_ld, const int32_t *idx, float *dst,
+                               int dst_ld, int n, int cols, int add) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)n * cols)
+        return;
+    const int r = (int)(i / cols), c = (int)(i % cols);
+    float *d = dst + (int64_t)idx[r] * dst_ld + c;
+    const float v = src[(int64_t)r * src_ld + c];
+    *d = add ? *d + v : v;
+}
+
+extern "C" void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx, float *dst,
+                                int dst_ld, int n, int cols, int add, hipStream_t s) {
+    k_scatter_rows<<<nblk((int64_t)n * cols, 256), 256, 0, s>>>(src, src_ld, idx, dst, dst_ld, n,
+                                                               cols, add);
+}

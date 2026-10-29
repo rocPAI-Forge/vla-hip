@@ -29,8 +29,8 @@ HIPFLAGS := -std=c++17 -O3 -fPIC -MMD -MP -Wall -Isrc -Ikernels \
 	-DVLA_WAVE=$(VLA_WAVE) --offload-arch=$(HIP_ARCH)
 LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 
-LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o kernels/vla_kernels.o \
-	kernels/vla_wmma.o
+LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o \
+	kernels/vla_kernels.o kernels/vla_wmma.o
 
 .PHONY: all clean oracle test bench
 
@@ -63,8 +63,9 @@ tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.
 test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/test_kernels
 	./tests/run_gate.sh
-	chmod +x tests/run_gate_pi05.sh
+	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh
 	./tests/run_gate_pi05.sh
+	./tests/run_gate_gr00t.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh
