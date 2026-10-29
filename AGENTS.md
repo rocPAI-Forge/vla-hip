@@ -10,6 +10,8 @@ ggml or chase a multi-backend runtime here.
 ## Scope
 
 - **Models:** SmolVLA and pi0.5 (`pi05` GGUF arch). Same `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
+  GR00T N1.7 (`gr00t_n1_7`, `vrfai/gr00tn1d7-libero-gguf`) is the next port:
+  roofline and plan in `docs/roofline.md`, oracle `src/models/gr00tn1d7.cpp`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
 - **Weights:** consume vla.cpp / `vrfai` GGUF; do not invent a parallel format.
 - **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the

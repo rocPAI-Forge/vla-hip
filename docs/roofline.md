@@ -1,7 +1,8 @@
 # Roofline model for gfx1151 (Strix Halo)
 
 Measured ceilings, the per-model roofline tool, and what they say about the
-current SmolVLA and pi05 graphs. Use this before optimizing a new model: it
+current SmolVLA and pi05 graphs and the planned GR00T N1.7 port. Use this
+before optimizing a new model: it
 tells you which ops are compute-bound, which are bandwidth-bound, and how far
 each is from its floor.
 
@@ -139,6 +140,53 @@ the figure was drawn at 53.0 ms with 4,189 kernels per inference × 1.75 µs ≈
 The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
+
+## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): port planned, 50 ms floor
+
+![gr00t n1.7 roofline](img/gr00tn1d7_roofline.svg)
+
+Model: `vrfai/gr00tn1d7-libero-gguf` (`libero_object`, BF16, 5.86 GiB, arch
+`gr00t_n1_7`), run as vla.cpp's `src/models/gr00tn1d7.cpp` does: a Qwen3-VL
+vision tower (24 layers, 1024 wide, 256 px views, 64 tokens per view after the
+2x2 merge, deepstack taps at layers 5 / 11 / 17), 16 Qwen3-VL LM layers (2048
+wide, 16 q / 8 kv heads x 128, interleaved multi-section RoPE, per-head q / k
+RMSNorm), 4 VL self-attention layers, then a 32-layer AlternateVLDiT (1536
+wide, 32 heads x 48) for each of 4 flow steps over 1 state + 40 action
+tokens. The adaLN modulation of every (step, layer) and the cross-attention
+K/V are computed once per inference. 148 tokens is the LIBERO chat template
+with 2 images and a task string.
+
+| part | weights (BF16) | floor | GEMMs, current kernels | bound |
+|------|---------------:|------:|------------------------:|-------|
+| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | compute (ViT GEMMs at 34-57% of WMMA) |
+| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | weights at T = 148 (62-93% of roof) |
+| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | DRAM (87-95% of roof) |
+| **total** | | **50.3 ms** | **62.6 ms** | |
+
+`python3 bench/roofline/roofline.py <gguf> --views 2 --measure tests/test_kernels`
+(GEMMs only; attention and elementwise ops add a few ms). With these kernels
+a straight port would land near 70 ms in BF16; int8 DiT weights (W8A16, as
+the other two models) would take about 16 ms off the denoise phase.
+
+For reference, on the same work: VLA-HWBench measured the authors' PyTorch on
+this chip at 297 ms eager and 258 ms with torch.compile (vision 99.5 ms,
+prefill 49.8 ms, 24.2 ms per step, horizon 16), and FlashRT on a Jetson AGX
+Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4). vla.cpp on this CPU (16
+threads) takes 528 ms (vision 213 ms).
+
+What the port needs beyond the kernels SmolVLA and pi0.5 already use:
+2D RoPE for the vision tower and a GELU-erf GEMM epilogue for the mergers;
+the LM's interleaved multi-section RoPE fused with the per-head q / k RMSNorm,
+causal GQA attention at head dim 128, and the deepstack adds after LM layers
+0-2; DiT attention at head dim 48 (41 queries over 20 text, 128 image or 41
+action keys) and the adaLN modulate (`LN(x) * (1 + scale) + shift`); the
+embodiment state / action encoders and decoder as short f32 GEMMs (vla.cpp
+widens those weights to f32). The DiT GEMMs are T = 41, so the packed
+weight-streaming path and its fused epilogues carry over from SmolVLA.
+
+Gate plan: `vla-oracle` (vla.cpp CPU) on the same images, tokens, state and
+noise; compare the 40 x 7 LIBERO action dims (cos, max|delta|), the gripper
+by sign as for pi0.5, and graph == eager bitwise.
 
 ## Reading the numbers
 

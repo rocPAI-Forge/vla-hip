@@ -172,7 +172,72 @@ def build_smolvla(m, a):
     return ops, f'smolvla views={V} lang={lang} T={T} chunk={ch} steps={steps}'
 
 
-BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla}
+def build_gr00t_n1_7(m, a):
+    """GR00T N1.7 as vla.cpp runs it: Qwen3-VL tower + deepstack mergers, 16 LM
+    layers, 4 VL self-attention layers, then 32 AlternateVLDiT layers per flow
+    step. adaLN modulation and the cross-attention K/V are computed once per
+    inference (as vla.cpp does), not per step."""
+    g = lambda k, d=None: m.get('gr00t_n1_7.' + k, d)
+    vh, vl, vheads, vi = g('vit_hidden'), g('vit_layers'), g('vit_heads'), g('vit_inter')
+    patch, side, merge = g('patch_size'), g('image_target_size'), g('spatial_merge_size')
+    pflat, vmerged, ntok = g('vit_patch_flat'), g('vit_merged_dim'), g('n_img_tokens_per_view')
+    H, L, I = g('lm_hidden'), g('lm_layers_used'), g('lm_inter')
+    hq, hkv, hd = g('lm_q_heads'), g('lm_kv_heads'), g('lm_head_dim')
+    sl, sh, shd, sff = g('vlsa_layers'), g('vlsa_heads'), g('vlsa_head_dim'), g('vlsa_ff_inner')
+    dh, dl, dheads, dhd = g('dit_hidden'), g('dit_layers'), g('dit_heads'), g('dit_head_dim')
+    every2 = 2 * g('attend_text_every_n_blocks', 2)
+    ah, ad, emb = g('action_horizon'), g('action_dim'), g('input_embedding_dim')
+    steps = a.steps or g('num_inference_timesteps')
+    P = (side // patch) ** 2
+    V, lang = a.views, a.lang or 20          # lang: chat template + task text (148 tokens with 2 views)
+    vt, nimg = V * P, V * ntok
+    T = nimg + lang
+    Td = 1 + ah                              # state token + action tokens
+    cross = [i for i in range(dl) if i % 2 == 0]
+    n_txt = sum(1 for i in cross if i % every2 == 0)
+    n_img = len(cross) - n_txt
+    n_self = dl - len(cross)
+    f32w = dict(wbytes=4)                    # embodiment MLPs are converted to f32 at load
+    ops = [
+        gemm('vision', 'patch_embed', 1, vt, vh, pflat),
+        gemm('vision', 'vit_qkv', vl, vt, 3 * vh, vh),
+        attn('vision', 'vit_attn', vl, P, P, vh // vheads, vheads * V, vheads * V),
+        gemm('vision', 'vit_o', vl, vt, vh, vh),
+        gemm('vision', 'vit_fc1', vl, vt, vi, vh),
+        gemm('vision', 'vit_fc2', vl, vt, vh, vi),
+        gemm('vision', 'merger_fc1', 4, nimg, vmerged, vmerged),
+        gemm('vision', 'merger_fc2', 4, nimg, H, vmerged),
+        gemm('prefix', 'lm_qkv', L, T, (hq + 2 * hkv) * hd, H),
+        attn('prefix', 'lm_attn', L, T, T, hd, hq, hkv),
+        gemm('prefix', 'lm_o', L, T, H, hq * hd),
+        gemm('prefix', 'lm_gate_up', L, T, 2 * I, H),
+        gemm('prefix', 'lm_down', L, T, H, I),
+        gemm('prefix', 'vlsa_qkv', sl, T, 3 * sh * shd, H),
+        attn('prefix', 'vlsa_attn', sl, T, T, shd, sh, sh),
+        gemm('prefix', 'vlsa_o', sl, T, H, sh * shd),
+        gemm('prefix', 'vlsa_ff0', sl, T, sff, H),
+        gemm('prefix', 'vlsa_ff2', sl, T, H, sff),
+        gemm('prefix', 'dit_kv_txt', n_txt, lang, 2 * dh, H),
+        gemm('prefix', 'dit_kv_img', n_img, nimg, 2 * dh, H),
+        gemm('denoise', 'act_enc_w1', steps, ah, emb, ad, **f32w),
+        gemm('denoise', 'act_enc_w2', steps, ah, emb, 2 * emb, **f32w),
+        gemm('denoise', 'act_enc_w3', steps, ah, emb, emb, **f32w),
+        gemm('denoise', 'dit_q_cross', len(cross) * steps, Td, dh, dh),
+        attn('denoise', 'dit_attn_txt', n_txt * steps, Td, lang, dhd, dheads, dheads),
+        attn('denoise', 'dit_attn_img', n_img * steps, Td, nimg, dhd, dheads, dheads),
+        gemm('denoise', 'dit_qkv_self', n_self * steps, Td, 3 * dh, dh),
+        attn('denoise', 'dit_attn_self', n_self * steps, Td, Td, dhd, dheads, dheads),
+        gemm('denoise', 'dit_o', dl * steps, Td, dh, dh),
+        gemm('denoise', 'dit_ff0', dl * steps, Td, 4 * dh, dh),
+        gemm('denoise', 'dit_ff2', dl * steps, Td, dh, 4 * dh),
+        gemm('denoise', 'proj_out2', steps, Td, 1024, dh),
+        gemm('denoise', 'act_dec_l1', steps, ah, 1024, 1024, **f32w),
+        gemm('denoise', 'act_dec_l2', steps, ah, ad, 1024, **f32w),
+    ]
+    return ops, f'gr00t_n1_7 views={V} lang={lang} T={T} horizon={ah} steps={steps}'
+
+
+BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7}
 
 
 # --------------------------------------------------------------------------- model
