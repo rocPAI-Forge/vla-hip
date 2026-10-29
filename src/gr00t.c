@@ -30,8 +30,15 @@
         }                                                                              \
     } while (0)
 
-/* Tail slack covers the WMMA GEMMs reading a partial last row tile. */
+/* Tail slack covers the WMMA GEMMs reading a partial last row tile of X. */
 #define DM_SLACK ((size_t)512 << 10)
+#define DM_SLACK_W ((size_t)64 << 10)
+
+/* Weights for the packed GEMM: vk_pack_bf16, or vk_quant_pack_i8 when scale is set. */
+typedef struct {
+    void *p;
+    float *scale;
+} pw;
 
 typedef struct {
     uint16_t *wqkv, *wo, *wfc1, *wfc2;
@@ -41,27 +48,27 @@ typedef struct {
 /* Patch merger: layer norm, fc1 (merged -> merged), GELU-erf, fc2 (merged -> lm_h). */
 typedef struct {
     float *nw, *nb, *b1, *b2;
-    uint16_t *w1, *w2;
+    pw w1, w2;
 } merger;
 
 typedef struct {
-    uint16_t *wqkv, *wo, *wgu, *wdown; /* wqkv = [q|k|v] rows, wgu = [gate|up] rows */
+    pw wqkv, wo, wgu, wdown; /* wqkv = [q|k|v] rows, wgu = [gate|up] rows */
     float *attn_norm, *q_norm, *k_norm, *ffn_norm;
 } lm_layer;
 
 typedef struct {
-    uint16_t *wqkv, *wo, *wff0, *wff2;
+    pw wqkv, wo, wff0, wff2;
     float *bqkv, *bo, *bff0, *bff2, *ln1w, *ln1b, *ln2w, *ln2b;
 } vlsa_layer;
 
 typedef struct {
-    int self;      /* self-attention on [q|k|v] rows; else cross-attention on precomputed K/V */
-    int enc_txt;   /* cross: keys are the text rows of the VL embeddings, else the image rows */
-    uint16_t *wq;  /* self: [q|k|v] rows, cross: q rows */
-    uint16_t *wkv; /* cross: [k|v] rows over the VL embedding width */
-    uint16_t *wo, *wff0, *wff2;
+    int self;    /* self-attention on [q|k|v] rows; else cross-attention on precomputed K/V */
+    int enc_txt; /* cross: keys are the text rows of the VL embeddings, else the image rows */
+    pw wq;       /* self: [q|k|v] rows, cross: q rows */
+    pw wkv;      /* cross: [k|v] rows over the VL embedding width */
+    pw wo, wff0, wff2;
     float *bq, *bkv, *bo, *bff0, *bff2;
-    float *kv;     /* cross: f32 [rows][2 * dit_h] for the current inputs */
+    float *kv;   /* cross: f32 [rows][2 * dit_h] for the current inputs */
 } dit_layer;
 
 /* f32 linear [out][in] (an embodiment slice of vla.cpp's stacked MLPs). */
@@ -75,6 +82,8 @@ struct gr00t_model {
     gguf_file g;
     hipStream_t stream;
     hipEvent_t ev[4];
+    hipGraphExec_t graph; /* forward for the geometry in gkey */
+    int gkey[4];
 
     /* config */
     int vit_h, vit_layers, vit_heads, vit_hd, vit_inter, patch, temporal, merge, side, grid;
@@ -86,6 +95,7 @@ struct gr00t_model {
     float vlln_eps, vlsa_eps;
     int dit_h, dit_layers, dit_heads, dit_hd, dit_ff, interleave, every2, ah, ad, max_state;
     int steps, buckets, emb_dim, emb_id, max_seq, max_views;
+    int expert_i8; /* VLA_HIP_EXPERT_I8=1: DiT GEMM weights in int8 (W8A16) */
     float ln_eps, out_eps;
 
     /* vision weights and per-view tables tiled max_views times */
@@ -101,7 +111,7 @@ struct gr00t_model {
     vlsa_layer *vlsa;
 
     dit_layer *dit;
-    uint16_t *po2w;
+    pw po2w;
     float *po2b;
     float *d_mods;   /* [steps][dit_layers + 1][2 * dit_h] adaLN scale|shift (proj_out: shift|scale) */
     float *d_cat;    /* [steps][ah][2 * emb_dim]: action embedding (per step) | tau (set at load) */
@@ -113,29 +123,31 @@ struct gr00t_model {
 
     /* activations */
     uint16_t *d_patch, *d_vb, *d_vgelu, *d_mx, *d_mmid;
-    float *d_hv, *d_vqkv, *d_vatt, *d_stash[3], *d_mf, *d_img_emb, *d_ds[3];
-    float *d_h, *d_qkv, *d_q, *d_k, *d_att, *d_gu, *d_vl, *d_tmp, *d_scores;
+    float *d_hv, *d_vqkv, *d_stash[3], *d_mf, *d_img_emb, *d_ds[3];
+    float *d_h, *d_qkv, *d_q, *d_k, *d_gu, *d_vl, *d_tmp, *d_scores;
     uint16_t *d_xb, *d_act, *d_vlimg, *d_vltxt;
     int32_t *d_pos, *d_img_idx, *d_txt_idx;
     size_t scores_floats, tmp_floats;
-    float *d_hh, *d_dqkv, *d_datt, *d_xw2, *d_po, *d_dec1, *d_x, *d_state, *d_sh1, *d_sfeat;
+    float *d_hh, *d_dqkv, *d_xw2, *d_po, *d_dec1, *d_x, *d_state, *d_sh1, *d_sfeat;
     uint16_t *d_nb, *d_dattb, *d_dffb;
     float *h_emb; /* host [max_seq][lm_h] prompt embeddings */
 };
 
 /* ---------------------------------------------------------------------------- */
 
-static void *dmalloc(size_t n) {
+static void *dmalloc_s(size_t n, size_t slack) {
     void *p = NULL;
-    CHECK_HIP(hipMalloc(&p, n + DM_SLACK));
+    CHECK_HIP(hipMalloc(&p, n + slack));
     /* hipMemset is async on the null stream, which our non-blocking stream does not wait on */
-    CHECK_HIP(hipMemset(p, 0, n + DM_SLACK));
+    CHECK_HIP(hipMemset(p, 0, n + slack));
     CHECK_HIP(hipDeviceSynchronize());
     return p;
 }
 
+static void *dmalloc(size_t n) { return dmalloc_s(n, DM_SLACK); }
+
 static void *upload(const void *h, size_t n) {
-    void *d = dmalloc(n);
+    void *d = dmalloc_s(n, DM_SLACK_W);
     CHECK_HIP(hipMemcpy(d, h, n, hipMemcpyHostToDevice));
     return d;
 }
@@ -181,7 +193,7 @@ static uint16_t *up_bf16_cat(gr00t_model *m, const char *const *names, int n, in
         }
         rows += t->ne[1];
     }
-    uint16_t *d = dmalloc((size_t)(rows * in) * 2);
+    uint16_t *d = dmalloc_s((size_t)(rows * in) * 2, DM_SLACK_W);
     int64_t off = 0;
     for (int i = 0; i < n; ++i) {
         const gguf_tensor *t = need_t(m, names[i]);
@@ -193,6 +205,36 @@ static uint16_t *up_bf16_cat(gr00t_model *m, const char *const *names, int n, in
 
 static uint16_t *up_bf16(gr00t_model *m, const char *name, int64_t in) {
     return up_bf16_cat(m, &name, 1, in);
+}
+
+/* up_bf16_cat repacked for the packed GEMM, in int8 when i8. */
+static pw up_packed(gr00t_model *m, const char *const *names, int n, int64_t in, int i8) {
+    int64_t rows = 0;
+    for (int i = 0; i < n; ++i)
+        rows += need_t(m, names[i])->ne[1];
+    uint16_t *w = up_bf16_cat(m, names, n, in);
+    pw r = { NULL, NULL };
+    int err;
+    if (i8) {
+        r.p = dmalloc_s((size_t)(rows * in), DM_SLACK_W);
+        r.scale = dmalloc_s((size_t)rows * 4, DM_SLACK_W);
+        err = vk_quant_pack_i8(w, r.p, r.scale, (int)rows, (int)in, m->stream);
+    } else {
+        r.p = dmalloc_s((size_t)(rows * in) * 2, DM_SLACK_W);
+        err = vk_pack_bf16(w, r.p, (int)rows, (int)in, m->stream);
+    }
+    if (err) {
+        fprintf(stderr, "vla-hip(gr00t): cannot pack %s (%lld x %lld)\n", names[0],
+                (long long)rows, (long long)in);
+        exit(3);
+    }
+    CHECK_HIP(hipStreamSynchronize(m->stream));
+    CHECK_HIP(hipFree(w));
+    return r;
+}
+
+static pw up_packed1(gr00t_model *m, const char *name, int64_t in, int i8) {
+    return up_packed(m, &name, 1, in, i8);
 }
 
 /* f32 biases concatenated into one device vector. */
@@ -285,21 +327,44 @@ static void lin(gr00t_model *m, const uint16_t *W, const uint16_t *X, int ldx, f
         vk_bias(Y, bias, T, N, ldy, s);
 }
 
+static int gelu_epi(const gr00t_model *m) {
+    return m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16;
+}
+
 /* Y (bf16) = gelu_tanh(X . W^T + bias), ggml_gelu. */
 static void lin_gelu(gr00t_model *m, const uint16_t *W, const uint16_t *X, int ldx, uint16_t *Y,
                      int N, int K, int T, const float *bias) {
-    const int epi = m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16;
-    if (!vk_gemm_bf16_ex(W, X, ldx, Y, N, N, K, T, 0.f, bias, epi, m->stream))
+    if (!vk_gemm_bf16_ex(W, X, ldx, Y, N, N, K, T, 0.f, bias, gelu_epi(m), m->stream))
         return;
     lin(m, W, X, ldx, m->d_tmp, N, N, K, T, NULL, 0);
     vk_bias_gelu_bf16(m->d_tmp, bias, Y, T, N, m->opts.gelu_fp16_lut, m->stream);
+}
+
+/*
+ * lin on packed weights: Y = X . W^T + bias (acc: Y += ...), or with
+ * epi = gelu_epi() Y (bf16) = gelu_tanh(...). Rows go in even blocks of at
+ * most 192, the packed GEMM's limit.
+ */
+static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
+                  int N, int K, int T, const float *bias, int acc, int epi) {
+    const size_t es = epi == VK_EPI_F32 ? 4 : 2;
+    const int nb = (T + 191) / 192, per = ((T + nb - 1) / nb + 15) / 16 * 16;
+    for (int r0 = 0; r0 < T; r0 += per) {
+        const int t = T - r0 < per ? T - r0 : per;
+        if (vk_gemm_packed_ex(W->p, W->scale, X + (size_t)r0 * ldx, ldx,
+                              (char *)Y + (size_t)r0 * ldy * es, ldy, N, K, t, acc ? 1.f : 0.f,
+                              bias, epi, m->stream)) {
+            fprintf(stderr, "vla-hip(gr00t): packed GEMM %dx%d (T=%d) unsupported\n", N, K, t);
+            exit(3);
+        }
+    }
 }
 
 /* f32 embodiment linear with an epilogue (vk_gemm_f32_epi), falling back to the plain GEMM. */
 static void lin_f32(gr00t_model *m, const f32_lin *L, const float *X, int ldx, float *Y, int ldy,
                     int T, int epi, float dt) {
     hipStream_t s = m->stream;
-    if (!vk_gemm_f32_epi(L->w, X, ldx, Y, ldy, L->out, L->in, T, L->b, epi, dt, s))
+    if (!vk_gemm_f32_epi_wide(L->w, X, ldx, Y, ldy, L->out, L->in, T, L->b, epi, dt, s))
         return;
     if (epi == VK_F32_EULER) {
         vk_gemm_f32(L->w, X, ldx, m->d_tmp, L->out, L->out, L->in, T, 0.f, s);
@@ -317,20 +382,32 @@ static void lin_f32(gr00t_model *m, const f32_lin *L, const float *X, int ldx, f
         vk_bias(Y, L->b, T, L->out, ldy, s);
 }
 
+/*
+ * out (bf16 [T][Hq * hd] per batch copy) = softmax(q k^T / sqrt(hd)) v, f32
+ * inside; vk_attn_f32, or the generic kernels for shapes it does not take.
+ */
 static void attn(gr00t_model *m, const float *q, int q_ld, const float *k, int k_ld,
-                 const float *v, int v_ld, float *out, int out_ld, int T, int S, int Hq, int Hkv,
-                 int hd, int causal) {
-    if ((size_t)Hq * T * S > m->scores_floats) {
+                 const float *v, int v_ld, uint16_t *out, int T, int S, int Hq, int Hkv, int hd,
+                 int causal, int batch, int64_t zq, int64_t zk) {
+    const int ow = Hq * hd;
+    const float scale = 1.0f / sqrtf((float)hd);
+    if (!vk_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, causal, batch,
+                     zq, zk, (int64_t)T * ow, m->stream))
+        return;
+    if ((size_t)Hq * T * S > m->scores_floats || (size_t)T * ow > m->tmp_floats) {
         fprintf(stderr, "vla-hip(gr00t): attention scratch too small (%d x %d x %d)\n", Hq, T, S);
         exit(3);
     }
-    const float scale = 1.0f / sqrtf((float)hd);
-    if (causal)
-        vk_gqa_attn_f32_causal(q, q_ld, k, k_ld, v, v_ld, out, out_ld, m->d_scores, T, Hq, Hkv, hd,
-                               scale, m->stream);
-    else
-        vk_gqa_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, out_ld, m->d_scores, T, S, Hq, Hkv, hd,
-                        scale, m->stream);
+    for (int b = 0; b < batch; ++b) {
+        const float *qb = q + b * zq, *kb = k + b * zk, *vb = v + b * zk;
+        if (causal)
+            vk_gqa_attn_f32_causal(qb, q_ld, kb, k_ld, vb, v_ld, m->d_tmp, ow, m->d_scores, T, Hq,
+                                   Hkv, hd, scale, m->stream);
+        else
+            vk_gqa_attn_f32(qb, q_ld, kb, k_ld, vb, v_ld, m->d_tmp, ow, m->d_scores, T, S, Hq, Hkv,
+                            hd, scale, m->stream);
+        vk_f32_to_bf16(m->d_tmp, out + (size_t)b * T * ow, (int64_t)T * ow, m->stream);
+    }
 }
 
 /* ---------------------------------------------------------------------------- */
@@ -477,6 +554,8 @@ static void load_config(gr00t_model *m) {
     const int cap = ms && *ms ? atoi(ms) : 512;
     if (cap > 0 && cap < m->max_seq)
         m->max_seq = cap;
+    const char *q8 = getenv("VLA_HIP_EXPERT_I8");
+    m->expert_i8 = q8 && *q8 && *q8 != '0';
 
     m->emb_id = find_embodiment(m, "libero_sim");
     if (m->emb_id < 0)
@@ -530,9 +609,9 @@ static void load_vision(gr00t_model *m) {
         const int nn = j < 3 ? m->merged : H; /* deepstack norms after the merge, the merger before */
         snprintf(a, sizeof a, "%s.norm.weight", b); M->nw = up_f32(m, a, nn);
         snprintf(a, sizeof a, "%s.norm.bias", b);   M->nb = up_f32(m, a, nn);
-        snprintf(a, sizeof a, "%s.fc1.weight", b);  M->w1 = up_bf16(m, a, m->merged);
+        snprintf(a, sizeof a, "%s.fc1.weight", b);  M->w1 = up_packed1(m, a, m->merged, 0);
         snprintf(a, sizeof a, "%s.fc1.bias", b);    M->b1 = up_f32(m, a, m->merged);
-        snprintf(a, sizeof a, "%s.fc2.weight", b);  M->w2 = up_bf16(m, a, m->merged);
+        snprintf(a, sizeof a, "%s.fc2.weight", b);  M->w2 = up_packed1(m, a, m->merged, 0);
         snprintf(a, sizeof a, "%s.fc2.bias", b);    M->b2 = up_f32(m, a, m->lm_h);
     }
 
@@ -576,13 +655,15 @@ static void load_lm(gr00t_model *m) {
         snprintf(k, sizeof k, "vlm.blk.%d.attn_k.weight", i);
         snprintf(v, sizeof v, "vlm.blk.%d.attn_v.weight", i);
         const char *qkv[3] = { q, k, v };
-        L->wqkv = up_bf16_cat(m, qkv, 3, D);
-        snprintf(q, sizeof q, "vlm.blk.%d.attn_o.weight", i);   L->wo = up_bf16(m, q, (int64_t)m->n_q * m->hd);
+        L->wqkv = up_packed(m, qkv, 3, D, 0);
+        snprintf(q, sizeof q, "vlm.blk.%d.attn_o.weight", i);
+        L->wo = up_packed1(m, q, (int64_t)m->n_q * m->hd, 0);
         snprintf(q, sizeof q, "vlm.blk.%d.ffn_gate.weight", i);
         snprintf(k, sizeof k, "vlm.blk.%d.ffn_up.weight", i);
         const char *gu[2] = { q, k };
-        L->wgu = up_bf16_cat(m, gu, 2, D);
-        snprintf(q, sizeof q, "vlm.blk.%d.ffn_down.weight", i); L->wdown = up_bf16(m, q, m->lm_inter);
+        L->wgu = up_packed(m, gu, 2, D, 0);
+        snprintf(q, sizeof q, "vlm.blk.%d.ffn_down.weight", i);
+        L->wdown = up_packed1(m, q, m->lm_inter, 0);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_norm.weight", i);   L->attn_norm = up_f32(m, q, D);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_q_norm.weight", i); L->q_norm = up_f32(m, q, m->hd);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_k_norm.weight", i); L->k_norm = up_f32(m, q, m->hd);
@@ -605,16 +686,17 @@ static void load_lm(gr00t_model *m) {
         snprintf(k, sizeof k, "aex.vlsa.%d.attn_k.weight", i);
         snprintf(v, sizeof v, "aex.vlsa.%d.attn_v.weight", i);
         const char *qkv[3] = { q, k, v };
-        L->wqkv = up_bf16_cat(m, qkv, 3, D);
+        L->wqkv = up_packed(m, qkv, 3, D, 0);
         snprintf(q, sizeof q, "aex.vlsa.%d.attn_q.bias", i);
         snprintf(k, sizeof k, "aex.vlsa.%d.attn_k.bias", i);
         snprintf(v, sizeof v, "aex.vlsa.%d.attn_v.bias", i);
         L->bqkv = up_f32_cat(m, qkv, 3);
-        snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.weight", i); L->wo = up_bf16(m, q, D);
+        snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.weight", i); L->wo = up_packed1(m, q, D, 0);
         snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.bias", i);   L->bo = up_f32(m, q, D);
-        snprintf(q, sizeof q, "aex.vlsa.%d.ff0.weight", i);    L->wff0 = up_bf16(m, q, D);
+        snprintf(q, sizeof q, "aex.vlsa.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, D, 0);
         snprintf(q, sizeof q, "aex.vlsa.%d.ff0.bias", i);      L->bff0 = up_f32(m, q, m->vlsa_ff);
-        snprintf(q, sizeof q, "aex.vlsa.%d.ff2.weight", i);    L->wff2 = up_bf16(m, q, m->vlsa_ff);
+        snprintf(q, sizeof q, "aex.vlsa.%d.ff2.weight", i);
+        L->wff2 = up_packed1(m, q, m->vlsa_ff, 0);
         snprintf(q, sizeof q, "aex.vlsa.%d.ff2.bias", i);      L->bff2 = up_f32(m, q, D);
         snprintf(q, sizeof q, "aex.vlsa.%d.norm1.weight", i);  L->ln1w = up_f32(m, q, D);
         snprintf(q, sizeof q, "aex.vlsa.%d.norm1.bias", i);    L->ln1b = up_f32(m, q, D);
@@ -672,6 +754,7 @@ static void load_dit(gr00t_model *m) {
     m->dit = calloc((size_t)nl, sizeof(dit_layer));
     uint16_t **adaln_w = calloc((size_t)nl, sizeof(uint16_t *));
     float **adaln_b = calloc((size_t)nl, sizeof(float *));
+    const int i8 = m->expert_i8;
     for (int i = 0; i < nl; ++i) {
         dit_layer *L = &m->dit[i];
         L->self = m->interleave && i % 2 == 1;
@@ -681,11 +764,11 @@ static void load_dit(gr00t_model *m) {
         snprintf(v, sizeof v, "aex.dit.%d.attn_v.weight", i);
         if (L->self) {
             const char *qkv[3] = { q, k, v };
-            L->wq = up_bf16_cat(m, qkv, 3, Dh);
+            L->wq = up_packed(m, qkv, 3, Dh, i8);
         } else {
             const char *kv[2] = { k, v };
-            L->wq = up_bf16(m, q, Dh);
-            L->wkv = up_bf16_cat(m, kv, 2, Dv);
+            L->wq = up_packed1(m, q, Dh, i8);
+            L->wkv = up_packed(m, kv, 2, Dv, i8);
         }
         snprintf(q, sizeof q, "aex.dit.%d.attn_q.bias", i);
         snprintf(k, sizeof k, "aex.dit.%d.attn_k.bias", i);
@@ -698,20 +781,21 @@ static void load_dit(gr00t_model *m) {
             L->bq = up_f32(m, q, Dh);
             L->bkv = up_f32_cat(m, kv, 2);
         }
-        snprintf(q, sizeof q, "aex.dit.%d.attn_o.weight", i); L->wo = up_bf16(m, q, Dh);
+        snprintf(q, sizeof q, "aex.dit.%d.attn_o.weight", i); L->wo = up_packed1(m, q, Dh, i8);
         snprintf(q, sizeof q, "aex.dit.%d.attn_o.bias", i);   L->bo = up_f32(m, q, Dh);
-        snprintf(q, sizeof q, "aex.dit.%d.ff0.weight", i);    L->wff0 = up_bf16(m, q, Dh);
+        snprintf(q, sizeof q, "aex.dit.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, Dh, i8);
         snprintf(q, sizeof q, "aex.dit.%d.ff0.bias", i);
         m->dit_ff = (int)need_t(m, q)->ne[0];
         L->bff0 = up_f32(m, q, m->dit_ff);
-        snprintf(q, sizeof q, "aex.dit.%d.ff2.weight", i);    L->wff2 = up_bf16(m, q, m->dit_ff);
+        snprintf(q, sizeof q, "aex.dit.%d.ff2.weight", i);
+        L->wff2 = up_packed1(m, q, m->dit_ff, i8);
         snprintf(q, sizeof q, "aex.dit.%d.ff2.bias", i);      L->bff2 = up_f32(m, q, Dh);
         snprintf(q, sizeof q, "aex.dit.%d.adaln.weight", i);  adaln_w[i] = up_bf16(m, q, Dh);
         snprintf(q, sizeof q, "aex.dit.%d.adaln.bias", i);    adaln_b[i] = up_f32(m, q, 2 * Dh);
     }
     uint16_t *po1w = up_bf16(m, "aex.dit.proj_out1.weight", Dh);
     float *po1b = up_f32(m, "aex.dit.proj_out1.bias", 2 * Dh);
-    m->po2w = up_bf16(m, "aex.dit.proj_out2.weight", Dh);
+    m->po2w = up_packed1(m, "aex.dit.proj_out2.weight", Dh, i8);
     m->po2b = up_f32(m, "aex.dit.proj_out2.bias", 0);
     bake_mods(m, adaln_w, adaln_b, po1w, po1b);
     for (int i = 0; i < nl; ++i) {
@@ -758,7 +842,6 @@ static void alloc_activations(gr00t_model *m) {
     m->d_hv    = dmalloc((size_t)R * H * 4);
     m->d_vb    = dmalloc((size_t)R * H * 2);
     m->d_vqkv  = dmalloc((size_t)R * 3 * H * 4);
-    m->d_vatt  = dmalloc((size_t)R * H * 4);
     m->d_vgelu = dmalloc((size_t)R * m->vit_inter * 2);
     for (int j = 0; j < 3; ++j) {
         m->d_stash[j] = dmalloc((size_t)R * H * 4);
@@ -776,7 +859,6 @@ static void alloc_activations(gr00t_model *m) {
     m->d_qkv = dmalloc((size_t)S * qkv_w * 4);
     m->d_q   = dmalloc((size_t)S * m->n_q * m->hd * 4);
     m->d_k   = dmalloc((size_t)S * m->n_kv * m->hd * 4);
-    m->d_att = dmalloc((size_t)S * D * 4);
     m->d_gu  = dmalloc((size_t)S * wide * 4);
     m->d_act = dmalloc((size_t)S * wide * 2);
     m->d_vl  = dmalloc((size_t)S * D * 4);
@@ -807,7 +889,6 @@ static void alloc_activations(gr00t_model *m) {
     m->d_hh    = dmalloc((size_t)T * Dh * 4);
     m->d_nb    = dmalloc((size_t)T * Dh * 2);
     m->d_dqkv  = dmalloc((size_t)T * 3 * Dh * 4);
-    m->d_datt  = dmalloc((size_t)T * Dh * 4);
     m->d_dattb = dmalloc((size_t)T * Dh * 2);
     m->d_dffb  = dmalloc((size_t)T * ff * 2);
     m->d_xw2   = dmalloc((size_t)m->ah * m->emb_dim * 4);
@@ -863,9 +944,11 @@ static void run_merger(gr00t_model *m, const merger *M, const float *x, int pre,
         vk_layernorm(x, M->nw, M->nb, NULL, m->d_mx, 4 * n, m->vit_h, m->conn_eps, s);
     else
         vk_layernorm(x, M->nw, M->nb, NULL, m->d_mx, n, m->merged, m->conn_eps, s);
-    lin(m, M->w1, m->d_mx, m->merged, m->d_mf, m->merged, m->merged, m->merged, n, NULL, 0);
+    lin_p(m, &M->w1, m->d_mx, m->merged, m->d_mf, m->merged, m->merged, m->merged, n, NULL, 0,
+          VK_EPI_F32);
     vk_bias_gelu_erf_bf16(m->d_mf, M->b1, m->d_mmid, n, m->merged, s);
-    lin(m, M->w2, m->d_mmid, m->merged, out, m->lm_h, m->lm_h, m->merged, n, M->b2, 0);
+    lin_p(m, &M->w2, m->d_mmid, m->merged, out, m->lm_h, m->lm_h, m->merged, n, M->b2, 0,
+          VK_EPI_F32);
 }
 
 static void run_vision(gr00t_model *m) {
@@ -878,12 +961,9 @@ static void run_vision(gr00t_model *m) {
         vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, R, H, m->vit_eps, s);
         lin(m, L->wqkv, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R, L->bqkv, 0);
         vk_rope2d_qk(m->d_vqkv, 3 * H, m->cos_rep, m->sin_rep, R, H, hd, s);
-        for (int v = 0; v < V; ++v) {
-            const float *x = m->d_vqkv + (size_t)v * P * 3 * H;
-            attn(m, x, 3 * H, x + H, 3 * H, x + 2 * H, 3 * H, m->d_vatt + (size_t)v * P * H, H, P,
-                 P, m->vit_heads, m->vit_heads, hd, 0);
-        }
-        vk_f32_to_bf16(m->d_vatt, m->d_vb, (int64_t)R * H, s);
+        const float *x = m->d_vqkv;
+        attn(m, x, 3 * H, x + H, 3 * H, x + 2 * H, 3 * H, m->d_vb, P, P, m->vit_heads,
+             m->vit_heads, hd, 0, V, (int64_t)P * 3 * H, (int64_t)P * 3 * H);
         lin(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, R, L->bo, 1);
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, R, H, m->vit_eps, s);
         lin_gelu(m, L->wfc1, m->d_vb, H, m->d_vgelu, m->vit_inter, H, R, L->bfc1);
@@ -908,17 +988,18 @@ static void run_prefix(gr00t_model *m) {
     for (int l = 0; l < m->lm_layers; ++l) {
         const lm_layer *L = &m->lm[l];
         vk_rmsnorm(m->d_h, L->attn_norm, NULL, m->d_xb, T, D, m->rms_eps, s);
-        lin(m, L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, T, NULL, 0);
+        lin_p(m, &L->wqkv, m->d_xb, D, m->d_qkv, qkv_w, qkv_w, D, T, NULL, 0, VK_EPI_F32);
         vk_qk_norm_imrope(m->d_qkv, qkv_w, T, m->n_q, m->n_kv, m->hd, L->q_norm, L->k_norm,
                           m->rms_eps, m->d_pos, m->sections, m->rope_base, m->d_q, m->d_k, s);
-        attn(m, m->d_q, qf, m->d_k, kv, m->d_qkv + qf + kv, qkv_w, m->d_att, qf, T, T, m->n_q,
-             m->n_kv, m->hd, 1);
-        vk_f32_to_bf16(m->d_att, m->d_xb, (int64_t)T * qf, s);
-        lin(m, L->wo, m->d_xb, qf, m->d_h, D, D, qf, T, NULL, 1);
+        attn(m, m->d_q, qf, m->d_k, kv, m->d_qkv + qf + kv, qkv_w, m->d_xb, T, T, m->n_q,
+             m->n_kv, m->hd, 1, 1, 0, 0);
+        lin_p(m, &L->wo, m->d_xb, qf, m->d_h, D, D, qf, T, NULL, 1, VK_EPI_F32);
         vk_rmsnorm(m->d_h, L->ffn_norm, NULL, m->d_xb, T, D, m->rms_eps, s);
-        lin(m, L->wgu, m->d_xb, D, m->d_gu, 2 * m->lm_inter, 2 * m->lm_inter, D, T, NULL, 0);
+        lin_p(m, &L->wgu, m->d_xb, D, m->d_gu, 2 * m->lm_inter, 2 * m->lm_inter, D, T, NULL, 0,
+              VK_EPI_F32);
         vk_silu_mul_bf16(m->d_gu, m->d_act, T, m->lm_inter, s);
-        lin(m, L->wdown, m->d_act, m->lm_inter, m->d_h, D, D, m->lm_inter, T, NULL, 1);
+        lin_p(m, &L->wdown, m->d_act, m->lm_inter, m->d_h, D, D, m->lm_inter, T, NULL, 1,
+              VK_EPI_F32);
         if (l < 3)
             vk_scatter_rows(m->d_ds[l], D, m->d_img_idx, m->d_h, D, m->n_img, D, 1, s);
     }
@@ -928,14 +1009,15 @@ static void run_prefix(gr00t_model *m) {
     for (int l = 0; l < m->vlsa_layers; ++l) {
         const vlsa_layer *L = &m->vlsa[l];
         vk_layernorm(m->d_vl, L->ln1w, L->ln1b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
-        lin(m, L->wqkv, m->d_xb, D, m->d_qkv, 3 * hv, 3 * hv, D, T, L->bqkv, 0);
-        attn(m, m->d_qkv, 3 * hv, m->d_qkv + hv, 3 * hv, m->d_qkv + 2 * hv, 3 * hv, m->d_att, hv,
-             T, T, m->vlsa_heads, m->vlsa_heads, m->vlsa_hd, 0);
-        vk_f32_to_bf16(m->d_att, m->d_xb, (int64_t)T * hv, s);
-        lin(m, L->wo, m->d_xb, hv, m->d_vl, D, D, hv, T, L->bo, 1);
+        lin_p(m, &L->wqkv, m->d_xb, D, m->d_qkv, 3 * hv, 3 * hv, D, T, L->bqkv, 0, VK_EPI_F32);
+        attn(m, m->d_qkv, 3 * hv, m->d_qkv + hv, 3 * hv, m->d_qkv + 2 * hv, 3 * hv, m->d_xb, T,
+             T, m->vlsa_heads, m->vlsa_heads, m->vlsa_hd, 0, 1, 0, 0);
+        lin_p(m, &L->wo, m->d_xb, hv, m->d_vl, D, D, hv, T, L->bo, 1, VK_EPI_F32);
         vk_layernorm(m->d_vl, L->ln2w, L->ln2b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
-        lin_gelu(m, L->wff0, m->d_xb, D, m->d_act, m->vlsa_ff, D, T, L->bff0);
-        lin(m, L->wff2, m->d_act, m->vlsa_ff, m->d_vl, D, D, m->vlsa_ff, T, L->bff2, 1);
+        lin_p(m, &L->wff0, m->d_xb, D, m->d_act, m->vlsa_ff, m->vlsa_ff, D, T, L->bff0, 0,
+              gelu_epi(m));
+        lin_p(m, &L->wff2, m->d_act, m->vlsa_ff, m->d_vl, D, D, m->vlsa_ff, T, L->bff2, 1,
+              VK_EPI_F32);
     }
     vk_gather_rows_bf16(m->d_vl, D, m->d_img_idx, m->d_vlimg, D, m->n_img, D, s);
     if (m->n_txt)
@@ -946,8 +1028,8 @@ static void run_prefix(gr00t_model *m) {
         if (L->self)
             continue;
         const int txt = L->enc_txt && m->n_txt;
-        lin(m, L->wkv, txt ? m->d_vltxt : m->d_vlimg, D, L->kv, 2 * m->dit_h, 2 * m->dit_h, D,
-            txt ? m->n_txt : m->n_img, L->bkv, 0);
+        lin_p(m, &L->wkv, txt ? m->d_vltxt : m->d_vlimg, D, L->kv, 2 * m->dit_h, 2 * m->dit_h, D,
+              txt ? m->n_txt : m->n_img, L->bkv, 0, VK_EPI_F32);
     }
 }
 
@@ -961,7 +1043,7 @@ static void run_denoise(gr00t_model *m) {
         float *cat = m->d_cat + (size_t)st * m->ah * 2 * E;
         lin_f32(m, &m->ae1, m->d_x, m->ad, cat, 2 * E, m->ah, VK_F32_BIAS, 0.f);
         lin_f32(m, &m->ae2, cat, 2 * E, m->d_xw2, E, m->ah, VK_F32_BIAS_SILU, 0.f);
-        vk_gemm_f32(m->ae3.w, m->d_xw2, E, m->d_hh + Dh, Dh, Dh, E, m->ah, 0.f, s);
+        lin_f32(m, &m->ae3, m->d_xw2, E, m->d_hh + Dh, Dh, m->ah, VK_F32_STORE, 0.f);
         vk_bias_pos(m->d_hh + Dh, m->ae3.b, m->pos_embd, m->ah, Dh, s);
         vk_copy2d(m->d_sfeat, Dh, m->d_hh, Dh, 1, Dh, s);
         for (int i = 0; i < nl; ++i) {
@@ -969,30 +1051,62 @@ static void run_denoise(gr00t_model *m) {
             const float *mod = m->d_mods + ((size_t)st * (nl + 1) + i) * mw;
             vk_ln_mod_bf16(m->d_hh, mod, mod + Dh, m->d_nb, T, Dh, m->ln_eps, s);
             if (L->self) {
-                lin(m, L->wq, m->d_nb, Dh, m->d_dqkv, 3 * Dh, 3 * Dh, Dh, T, L->bq, 0);
+                lin_p(m, &L->wq, m->d_nb, Dh, m->d_dqkv, 3 * Dh, 3 * Dh, Dh, T, L->bq, 0,
+                      VK_EPI_F32);
                 attn(m, m->d_dqkv, 3 * Dh, m->d_dqkv + Dh, 3 * Dh, m->d_dqkv + 2 * Dh, 3 * Dh,
-                     m->d_datt, Dh, T, T, m->dit_heads, m->dit_heads, m->dit_hd, 0);
+                     m->d_dattb, T, T, m->dit_heads, m->dit_heads, m->dit_hd, 0, 1, 0, 0);
             } else {
                 const int S = L->enc_txt && m->n_txt ? m->n_txt : m->n_img;
-                lin(m, L->wq, m->d_nb, Dh, m->d_dqkv, Dh, Dh, Dh, T, L->bq, 0);
-                attn(m, m->d_dqkv, Dh, L->kv, mw, L->kv + Dh, mw, m->d_datt, Dh, T, S,
-                     m->dit_heads, m->dit_heads, m->dit_hd, 0);
+                lin_p(m, &L->wq, m->d_nb, Dh, m->d_dqkv, Dh, Dh, Dh, T, L->bq, 0, VK_EPI_F32);
+                attn(m, m->d_dqkv, Dh, L->kv, mw, L->kv + Dh, mw, m->d_dattb, T, S, m->dit_heads,
+                     m->dit_heads, m->dit_hd, 0, 1, 0, 0);
             }
-            vk_f32_to_bf16(m->d_datt, m->d_dattb, (int64_t)T * Dh, s);
-            lin(m, L->wo, m->d_dattb, Dh, m->d_hh, Dh, Dh, Dh, T, L->bo, 1);
+            lin_p(m, &L->wo, m->d_dattb, Dh, m->d_hh, Dh, Dh, Dh, T, L->bo, 1, VK_EPI_F32);
             vk_ln_mod_bf16(m->d_hh, NULL, NULL, m->d_nb, T, Dh, m->ln_eps, s);
-            lin_gelu(m, L->wff0, m->d_nb, Dh, m->d_dffb, m->dit_ff, Dh, T, L->bff0);
-            lin(m, L->wff2, m->d_dffb, m->dit_ff, m->d_hh, Dh, Dh, m->dit_ff, T, L->bff2, 1);
+            lin_p(m, &L->wff0, m->d_nb, Dh, m->d_dffb, m->dit_ff, m->dit_ff, Dh, T, L->bff0, 0,
+                  gelu_epi(m));
+            lin_p(m, &L->wff2, m->d_dffb, m->dit_ff, m->d_hh, Dh, Dh, m->dit_ff, T, L->bff2, 1,
+                  VK_EPI_F32);
         }
         /* proj_out's modulation is shift | scale */
         const float *mod = m->d_mods + ((size_t)st * (nl + 1) + nl) * mw;
         vk_ln_mod_bf16(m->d_hh, mod + Dh, mod, m->d_nb, T, Dh, m->out_eps, s);
-        lin(m, m->po2w, m->d_nb, Dh, m->d_po, m->ad1.in, m->ad1.in, Dh, T, m->po2b, 0);
+        lin_p(m, &m->po2w, m->d_nb, Dh, m->d_po, m->ad1.in, m->ad1.in, Dh, T, m->po2b, 0,
+              VK_EPI_F32);
         /* decode the action rows (the state row's prediction is dropped) */
         lin_f32(m, &m->ad1, m->d_po + m->ad1.in, m->ad1.in, m->d_dec1, m->ad1.out, m->ah,
                 VK_F32_BIAS_RELU, 0.f);
         lin_f32(m, &m->ad2, m->d_dec1, m->ad1.out, m->d_x, m->ad, m->ah, VK_F32_EULER, dt);
     }
+}
+
+static void run_forward(gr00t_model *m, int timing) {
+    hipStream_t s = m->stream;
+    if (timing)
+        CHECK_HIP(hipEventRecord(m->ev[0], s));
+    run_vision(m);
+    if (timing)
+        CHECK_HIP(hipEventRecord(m->ev[1], s));
+    run_prefix(m);
+    if (timing)
+        CHECK_HIP(hipEventRecord(m->ev[2], s));
+    run_denoise(m);
+    if (timing)
+        CHECK_HIP(hipEventRecord(m->ev[3], s));
+}
+
+static hipGraphExec_t capture_graph(gr00t_model *m) {
+    hipGraph_t g;
+    hipGraphExec_t ge = NULL;
+    if (hipStreamBeginCapture(m->stream, hipStreamCaptureModeThreadLocal) != hipSuccess)
+        return NULL;
+    run_forward(m, 0);
+    if (hipStreamEndCapture(m->stream, &g) != hipSuccess)
+        return NULL;
+    if (hipGraphInstantiate(&ge, g, NULL, NULL, 0) != hipSuccess)
+        ge = NULL;
+    hipGraphDestroy(g);
+    return ge;
 }
 
 /* ---------------------------------------------------------------------------- */
@@ -1036,13 +1150,13 @@ static void image_patches(const gr00t_model *m, const uint8_t *rgb, uint16_t *ou
     const int ps = m->patch, tps = m->temporal, pf = m->patch_flat, side = m->side;
     for (int s = 0; s < m->n_patch; ++s)
         for (int ch = 0; ch < 3; ++ch)
-            for (int ph = 0; ph < ps; ++ph)
-                for (int pw = 0; pw < ps; ++pw) {
-                    const int r = m->row[s] * ps + ph, c = m->col[s] * ps + pw;
+            for (int dy = 0; dy < ps; ++dy)
+                for (int dx = 0; dx < ps; ++dx) {
+                    const int r = m->row[s] * ps + dy, c = m->col[s] * ps + dx;
                     const float px = (float)rgb[((size_t)r * side + c) * 3 + ch] / 255.0f;
                     const uint16_t v = f32_to_bf16((px - 0.5f) / 0.5f);
                     for (int t = 0; t < tps; ++t)
-                        out[(size_t)s * pf + ch * tps * ps * ps + t * ps * ps + ph * ps + pw] = v;
+                        out[(size_t)s * pf + ch * tps * ps * ps + t * ps * ps + dy * ps + dx] = v;
                 }
 }
 
@@ -1167,22 +1281,42 @@ int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *action
         return -1;
     memset(st, 0, sizeof(*st));
     hipStream_t s = m->stream;
-    CHECK_HIP(hipEventRecord(m->ev[0], s));
-    run_vision(m);
-    CHECK_HIP(hipEventRecord(m->ev[1], s));
-    run_prefix(m);
-    CHECK_HIP(hipEventRecord(m->ev[2], s));
-    run_denoise(m);
-    CHECK_HIP(hipEventRecord(m->ev[3], s));
+    const int key[4] = { m->n_views, m->seq, m->n_img, m->n_txt };
+    const int graph = m->opts.use_graph && !m->opts.phase_timing;
+    if (graph && (!m->graph || memcmp(key, m->gkey, sizeof key))) {
+        if (m->graph)
+            CHECK_HIP(hipGraphExecDestroy(m->graph));
+        /* eager pass first so first-use setup stays out of the capture; it consumed the inputs */
+        run_forward(m, 0);
+        CHECK_HIP(hipStreamSynchronize(s));
+        if (upload_inputs(m, in))
+            return -1;
+        m->graph = capture_graph(m);
+        if (m->graph) {
+            memcpy(m->gkey, key, sizeof key);
+        } else {
+            fprintf(stderr, "vla-hip(gr00t): graph capture failed; running eagerly\n");
+            (void)hipGetLastError();
+            m->opts.use_graph = 0;
+        }
+    }
+    if (graph && m->graph) {
+        CHECK_HIP(hipGraphLaunch(m->graph, s));
+        st->used_graph = 1;
+    } else {
+        run_forward(m, m->opts.phase_timing);
+    }
     CHECK_HIP(hipMemcpyAsync(actions, m->d_x, (size_t)m->ah * m->ad * 4, hipMemcpyDeviceToHost, s));
     CHECK_HIP(hipStreamSynchronize(s));
-    float a, b, c;
-    CHECK_HIP(hipEventElapsedTime(&a, m->ev[0], m->ev[1]));
-    CHECK_HIP(hipEventElapsedTime(&b, m->ev[1], m->ev[2]));
-    CHECK_HIP(hipEventElapsedTime(&c, m->ev[2], m->ev[3]));
-    st->ms_vision = a;
-    st->ms_prefix = b;
-    st->ms_denoise = c;
+    if (m->opts.phase_timing && !st->used_graph) {
+        float a, b, c;
+        CHECK_HIP(hipEventElapsedTime(&a, m->ev[0], m->ev[1]));
+        CHECK_HIP(hipEventElapsedTime(&b, m->ev[1], m->ev[2]));
+        CHECK_HIP(hipEventElapsedTime(&c, m->ev[2], m->ev[3]));
+        st->ms_vision = a;
+        st->ms_prefix = b;
+        st->ms_denoise = c;
+    }
     const char *dump = getenv("VLA_HIP_GR00T_DUMP");
     if (dump && *dump)
         dump_stages(m, dump);
@@ -1193,6 +1327,8 @@ int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *action
 void gr00t_model_free(gr00t_model *m) {
     if (!m)
         return;
+    if (m->graph)
+        hipGraphExecDestroy(m->graph);
     hipStreamDestroy(m->stream);
     for (int i = 0; i < 4; ++i)
         hipEventDestroy(m->ev[i]);

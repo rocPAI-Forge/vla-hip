@@ -1,6 +1,7 @@
 #!/bin/bash
 # Numeric gate for GR00T N1.7 vs the vla.cpp CPU reference: every input set in
-# tests/data/gr00t_gate/* (tests/gen_gr00t_gate.py).
+# tests/data/gr00t_gate/* (tests/gen_gr00t_gate.py), with BF16 and with the
+# opt-in int8 DiT weights (VLA_HIP_EXPERT_I8=1, same bar).
 #
 # The chunk is GR00T's raw normalized [40][132] output; LIBERO reads dims 0-6.
 # Arm dims 0-5 are checked on every step: cosine >= 0.9999, max|delta| <= 3e-2.
@@ -9,8 +10,7 @@
 # steps between its two gripper modes, so those steps are not capped as in
 # the pi05 gate. See tests/compare.py and the GR00T section of docs/roofline.md.
 #
-# No HIP graph path yet: the first set is run twice to check run-to-run
-# determinism.
+# Graph and eager runs of the front set must agree bitwise.
 #
 #   tests/run_gate_gr00t.sh [GGUF]     REGEN=1 rebuilds every ref.f32 with ./vla-oracle
 set -euo pipefail
@@ -31,15 +31,21 @@ for d in tests/data/gr00t_gate/*/; do
     if [[ "$REGEN" == 1 ]]; then
         ./vla-oracle --gguf "$M" --inputs "$d" --out "$d/ref.f32" >/dev/null
     fi
-    out=$TMP/$name.f32
-    ./vla-hip --gguf "$M" --inputs "$d" --out "$out" >/dev/null 2>&1
-    $PY tests/compare.py "$d/ref.f32" "$out" --label "$name arm" "${ARM[@]}" || fail=1
-    $PY tests/compare.py "$d/ref.f32" "$out" --label "$name gripper" "${GRIP[@]}" || fail=1
+    for i8 in 0 1; do
+        tag=$name$([[ $i8 == 1 ]] && echo /expert_i8 || true)
+        out=$TMP/$name.$i8.f32
+        VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs "$d" --out "$out" >/dev/null 2>&1
+        $PY tests/compare.py "$d/ref.f32" "$out" --label "$tag arm" "${ARM[@]}" || fail=1
+        $PY tests/compare.py "$d/ref.f32" "$out" --label "$tag gripper" "${GRIP[@]}" || fail=1
+    done
 done
-./vla-hip --gguf "$M" --inputs tests/data/gr00t_gate/front --out "$TMP/rerun.f32" >/dev/null 2>&1
-if ! cmp -s "$TMP/front.f32" "$TMP/rerun.f32"; then
-    echo "[front] two runs differ -> FAIL"
-    fail=1
-fi
+for i8 in 0 1; do
+    VLA_HIP_EXPERT_I8=$i8 ./vla-hip --gguf "$M" --inputs tests/data/gr00t_gate/front --no-graph \
+        --out "$TMP/eager.$i8.f32" >/dev/null 2>&1
+    if ! cmp -s "$TMP/front.$i8.f32" "$TMP/eager.$i8.f32"; then
+        echo "[front$([[ $i8 == 1 ]] && echo /expert_i8 || true)] graph and eager outputs differ -> FAIL"
+        fail=1
+    fi
+done
 if [[ $fail == 0 ]]; then echo "gate(gr00t): PASS"; else echo "gate(gr00t): FAIL"; fi
 exit $fail

@@ -1015,3 +1015,135 @@ extern "C" void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx
     k_scatter_rows<<<nblk((int64_t)n * cols, 256), 256, 0, s>>>(src, src_ld, idx, dst, dst_ld, n,
                                                                cols, add);
 }
+
+/*
+ * One block per (TQ query rows, head, batch copy), 256 threads. The q tile
+ * and the TQ x S score rows (Sp = S rounded up to 4, zero past S) sit in
+ * LDS. Scores: work item (key s, group of 8 q rows), so short tiles still
+ * use the whole block. A wave normalizes one row at a time (softmax(scale *
+ * scores) as k_softmax_rows). Then thread (d, row group) sums p . v down the
+ * keys, four at a time.
+ */
+template <int D, int TQ>
+__global__ void __launch_bounds__(256)
+k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
+           const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld, int T,
+           int S, int g, float scale, int causal, int64_t zq, int64_t zk, int64_t zo) {
+    extern __shared__ float sm[];
+    constexpr int RQ = 8, NRG = TQ / RQ;
+    const int Sp = (S + 3) & ~3;
+    float *qs = sm, *sc = sm + TQ * D;
+    const int t0 = blockIdx.x * TQ, h = blockIdx.y, tid = threadIdx.x;
+    const int hk = h / g, nr = min(TQ, T - t0);
+    q += blockIdx.z * zq + (int64_t)h * D;
+    k += blockIdx.z * zk + (int64_t)hk * D;
+    v += blockIdx.z * zk + (int64_t)hk * D;
+    out += blockIdx.z * zo + (int64_t)h * D;
+    for (int i = tid; i < TQ * D; i += 256) {
+        const int r = i / D;
+        qs[i] = r < nr ? q[(int64_t)(t0 + r) * q_ld + i % D] : 0.f;
+    }
+    __syncthreads();
+    const int s_end = causal ? min(S, t0 + nr) : S, s_pad = (s_end + 3) & ~3;
+    for (int w = tid; w < s_pad * NRG; w += 256) {
+        const int s = w % s_pad, rg = w / s_pad;
+        float acc[RQ];
+#pragma unroll
+        for (int r = 0; r < RQ; ++r)
+            acc[r] = 0.f;
+        if (s < s_end) {
+            const float *kr = k + (int64_t)s * k_ld;
+            const float *qg = qs + rg * RQ * D;
+#pragma unroll 4
+            for (int d = 0; d < D; d += 4) {
+                const float4 kv = *reinterpret_cast<const float4 *>(kr + d);
+#pragma unroll
+                for (int r = 0; r < RQ; ++r) {
+                    const float4 qv = *reinterpret_cast<const float4 *>(qg + r * D + d);
+                    acc[r] += qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w;
+                }
+            }
+        }
+#pragma unroll
+        for (int r = 0; r < RQ; ++r)
+            sc[(rg * RQ + r) * Sp + s] = acc[r];
+    }
+    __syncthreads();
+    const int wave = tid / VLA_WAVE, lane = tid % VLA_WAVE, nw = 256 / VLA_WAVE;
+    for (int r = wave; r < nr; r += nw) {
+        float *row = sc + r * Sp;
+        const int lim = causal ? min(S, t0 + r + 1) : S;
+        float mx = -INFINITY;
+        for (int s = lane; s < lim; s += VLA_WAVE)
+            mx = fmaxf(mx, row[s] * scale);
+        mx = wave_max(mx);
+        float sum = 0.f;
+        for (int s = lane; s < lim; s += VLA_WAVE) {
+            const float e = expf(row[s] * scale - mx);
+            row[s] = e;
+            sum += e;
+        }
+        const float inv = 1.0f / wave_sum(sum);
+        for (int s = lane; s < lim; s += VLA_WAVE)
+            row[s] *= inv;
+        for (int s = lim + lane; s < s_pad; s += VLA_WAVE)
+            row[s] = 0.f;
+    }
+    __syncthreads();
+    constexpr int NG = 256 / D, RPG = (TQ + NG - 1) / NG;
+    const int d = tid % D, rg = tid / D, r0 = rg * RPG;
+    if (rg >= NG || r0 >= nr)
+        return;
+    float acc[RPG];
+#pragma unroll
+    for (int i = 0; i < RPG; ++i)
+        acc[i] = 0.f;
+    const float *vc = v + d;
+    const int last = s_end - 1;
+#pragma unroll 2
+    for (int s = 0; s < s_pad; s += 4) {
+        /* rows past s_end have p = 0; clamp so they read a valid (finite) v */
+        const float v0 = vc[(int64_t)s * v_ld], v1 = vc[(int64_t)min(s + 1, last) * v_ld];
+        const float v2 = vc[(int64_t)min(s + 2, last) * v_ld];
+        const float v3 = vc[(int64_t)min(s + 3, last) * v_ld];
+#pragma unroll
+        for (int i = 0; i < RPG; ++i)
+            if (r0 + i < TQ) {
+                const float4 p = *reinterpret_cast<const float4 *>(sc + (r0 + i) * Sp + s);
+                acc[i] += p.x * v0 + p.y * v1 + p.z * v2 + p.w * v3;
+            }
+    }
+#pragma unroll
+    for (int i = 0; i < RPG; ++i)
+        if (r0 + i < nr)
+            out[(int64_t)(t0 + r0 + i) * out_ld + d] = f2bf(acc[i]);
+}
+
+extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                           int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                           int head_dim, float scale, int causal, int batch, int64_t zq,
+                           int64_t zk, int64_t zo, hipStream_t s) {
+    if (T <= 0 || S <= 0 || Hq % Hkv || (causal && S != T) || q_ld % 4 || k_ld % 4 ||
+        ((uintptr_t)k & 15) || zk % 4 || head_dim % 4)
+        return -1;
+    /* short queries in one tile (the DiT's 41 rows), else 16 rows while the scores fit */
+    const int Sp = (S + 3) & ~3;
+    const int tq = T <= 48 && Sp <= 256 ? 48 : Sp <= 448 ? 16 : 8;
+    const size_t lds = (size_t)tq * (head_dim + Sp) * sizeof(float);
+    if (lds > 60 * 1024)
+        return -1;
+    const dim3 grid((unsigned)((T + tq - 1) / tq), (unsigned)Hq, (unsigned)batch);
+    const int g = Hq / Hkv;
+#define ATT(DD, TT)                                                                           \
+    k_attn_f32<DD, TT><<<grid, 256, lds, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, g, \
+                                              scale, causal, zq, zk, zo)
+#define ATT3(DD) \
+    if (tq == 48) ATT(DD, 48); else if (tq == 16) ATT(DD, 16); else ATT(DD, 8)
+    if (head_dim == 48) ATT3(48);
+    else if (head_dim == 64) ATT3(64);
+    else if (head_dim == 128) ATT3(128);
+    else return -1;
+#undef ATT3
+#undef ATT
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}

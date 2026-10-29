@@ -201,6 +201,19 @@ void vk_gather_rows_bf16(const float *src, int src_ld, const int32_t *idx, uint1
 /* dst[idx[r]] = src[r] (add: +=) for r < n. */
 void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx, float *dst, int dst_ld,
                      int n, int cols, int add, hipStream_t s);
+
+/*
+ * f32 attention with the exact (two-pass) softmax for short sequences:
+ * p = softmax(scale * q . k) over the S keys (causal: s <= t, needs S == T),
+ * out (bf16, rows out_ld apart) = p . v. Heads as vk_gqa_attn_f32; batch
+ * copies are zq (q), zk (k, v) and zo (out) elements apart. Head dim 48, 64
+ * or 128; q_ld / k_ld multiples of 4 with k 16-byte aligned; -1 otherwise
+ * or when the score rows do not fit in LDS (S up to ~1700).
+ */
+int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+                uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv, int head_dim,
+                float scale, int causal, int batch, int64_t zq, int64_t zk, int64_t zo,
+                hipStream_t s);
 /*
  * Y[T][N] (+)= X[T][K] . W[N][K]^T with bf16 W/X and f32 accumulate on WMMA.
  * Needs N % 16 == 0 and K % 16 == 0. The last row tile reads up to 15 rows
@@ -258,6 +271,16 @@ int vk_gemm_i8_packed(const uint8_t *P, const float *scale, const uint16_t *X, i
                       int ldy, int N, int K, int T, float beta, hipStream_t s);
 
 /*
+ * vk_gemm_bf16_packed (scale NULL) or vk_gemm_i8_packed with a = sum + bias[n]
+ * (bias may be NULL) and the vk_gemm_bf16_ex epilogues: VK_EPI_F32
+ * Y = beta ? Y + a : a; VK_EPI_GELU_BF16(_LUT) Y (bf16) = gelu_tanh(a) with
+ * beta 0. T <= 192.
+ */
+int vk_gemm_packed_ex(const void *P, const float *scale, const uint16_t *X, int ldx, void *Y,
+                      int ldy, int N, int K, int T, float beta, const float *bias, int epi,
+                      hipStream_t s);
+
+/*
  * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or
  * int8 with scale != NULL) a [N][K] weight whose rows are gate and up
  * interleaved by 8 (rows 16t..16t+7 gate 8t.., 16t+8..16t+15 up 8t..), and
@@ -307,6 +330,9 @@ enum { VK_F32_STORE = 0, VK_F32_BIAS = 1, VK_F32_BIAS_SILU = 2, VK_F32_EULER = 3
        VK_F32_BIAS_RELU = 4 /* ggml_relu(sum + bias) */ };
 int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                     const float *bias, int epi, float dt, hipStream_t s);
+/* vk_gemm_f32_epi for any K (T <= 256); the same kernel, so K <= 1024 gives the same bits. */
+int vk_gemm_f32_epi_wide(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K,
+                         int T, const float *bias, int epi, float dt, hipStream_t s);
 
 /* fp16 copy of a strided f32 block (for the K/V caches the attention reads). */
 void vk_f32_to_f16_2d(const float *src, int src_ld, uint16_t *dst, int dst_ld, int rows,
