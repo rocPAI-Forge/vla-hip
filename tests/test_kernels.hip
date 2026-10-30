@@ -823,6 +823,33 @@ static void bench_big(int T, int N, int K) {
     CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
 }
 
+/* vk_flash_attn_kvt must ignore V^T columns >= S: pi05 leaves the previous call's suffix
+ * values there, which used to move a few outputs by one fp16 step (S = 555: 3 of 1.1M). */
+static void test_attn_kvt_tail(int R, int S, int og) {
+    const int D = 256, vt_ld = (S + 63) / 64 * 64 + 64;
+    std::vector<uint16_t> q16((size_t)R * D), k16((size_t)S * D), vt((size_t)D * vt_ld, 0);
+    auto h16 = [](float f) { __half h = __float2half_rn(f); return *reinterpret_cast<uint16_t *>(&h); };
+    for (auto &a : q16) a = h16(frand());
+    for (auto &a : k16) a = h16(frand());
+    for (int d = 0; d < D; ++d)
+        for (int j = 0; j < S; ++j) vt[(size_t)d * vt_ld + j] = h16(frand());
+    std::vector<uint16_t> vt_stale = vt;
+    for (int d = 0; d < D; ++d)
+        for (int j = S; j < vt_ld; ++j) vt_stale[(size_t)d * vt_ld + j] = h16(5.f * frand());
+    std::vector<float> ws((size_t)64 * R * 258);
+    uint16_t *dq = dev(q16), *dk = dev(k16), *dv = dev(vt), *dvs = dev(vt_stale);
+    uint16_t *o0 = dev(std::vector<uint16_t>((size_t)R * D)), *o1 = dev(std::vector<uint16_t>((size_t)R * D));
+    float *dws = dev(ws);
+    int rc = vk_flash_attn_kvt(dq, D, dk, D, dv, vt_ld, o0, D * og, R, S, 1.0f / 16.0f, og, dws, ws.size(), 0);
+    rc |= vk_flash_attn_kvt(dq, D, dk, D, dvs, vt_ld, o1, D * og, R, S, 1.0f / 16.0f, og, dws, ws.size(), 0);
+    CK(hipDeviceSynchronize());
+    char what[64];
+    snprintf(what, sizeof what, "attn_kvt S=%d stale V^T tail == zero tail", S);
+    report_bitwise(what, ndiff_dev(o0, o1, (size_t)R * D), rc);
+    for (void *p : {(void *)dq, (void *)dk, (void *)dv, (void *)dvs, (void *)o0, (void *)o1, (void *)dws})
+        CK(hipFree(p));
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--bench-bw")) {
         bench_read_bw();
@@ -1028,6 +1055,8 @@ int main(int argc, char **argv) {
     test_attn_kvt(400, 612, 8, 0);
     test_attn_kvt(37, 70, 1, 0);
     test_attn_kvt(4496, 562, 8, 0); /* pi05 prefix: the one-wave-per-16-rows kernel */
+    test_attn_kvt_tail(4440, 555, 8); /* pi05 prefix, 43 prompt tokens */
+    test_attn_kvt_tail(400, 605, 8);  /* pi05 denoise over that prefix (split S) */
 
     printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

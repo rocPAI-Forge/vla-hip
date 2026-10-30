@@ -1345,9 +1345,19 @@ __device__ __forceinline__ v16h ld_v16h(const uint16_t *p) {
     return __builtin_bit_cast(v16h, __builtin_shufflevector(a, b, 0, 1, 2, 3, 4, 5, 6, 7));
 }
 
+/* The first keep halves of an 8-half chunk, the rest zeroed. */
+__device__ __forceinline__ v4u keep_halves(v4u v, int keep) {
+#pragma unroll
+    for (int w = 0; w < 4; ++w)
+        v[w] &= 2 * w + 1 < keep ? 0xffffffffu : 2 * w < keep ? 0x0000ffffu : 0u;
+    return v;
+}
+
 /*
  * Head dim 256, one shared fp16 KV head with V stored transposed: q16 [T][q_ld],
- * k16 [S][k_ld], vt16 [256][vt_ld] (columns >= S finite, normally zero). The
+ * k16 [S][k_ld], vt16 [256][vt_ld]. Columns S..vt_ld of vt16 are zeroed when
+ * staged: masked keys have p = 0, but the WMMA sum still changes in the last
+ * bit with the V values they meet, so stale columns would leak in. The
  * block stages each BK-key K tile and V^T tile in LDS with plain 16-byte
  * copies, the next tile prefetched into registers during the MMAs. Q is staged
  * once in LDS. RG = 2: waves work in pairs on 16 query rows; both compute the
@@ -1397,6 +1407,8 @@ k_flash_attn_kvt(const uint16_t *__restrict__ q16, int q_ld, const uint16_t *__r
         for (int c = 0; c < VC; ++c) {
             const int idx = tid + c * NT, d = idx / (BK / 8), kk = idx % (BK / 8) * 8;
             rv[c] = *reinterpret_cast<const v4u *>(vt16 + (size_t)d * vt_ld + k0 + kk);
+            if (k0 + kk + 8 > s_end)
+                rv[c] = keep_halves(rv[c], s_end - k0 - kk);
         }
     };
 
