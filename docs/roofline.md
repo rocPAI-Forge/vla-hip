@@ -141,7 +141,7 @@ The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
 
-## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 80.2 ms measured (69.0 with int8 DiT), 50 ms floor
+## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 78.5 ms measured (67.4 with int8 DiT), 50 ms floor
 
 ![gr00t n1.7 roofline](img/gr00tn1d7_roofline.svg)
 
@@ -158,10 +158,10 @@ with 2 images and a task string.
 
 | part | weights (BF16) | floor | GEMMs, plan | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|------------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 23.1 ms | compute (ViT GEMMs at 27-29 TFLOP/s, 58-62% of WMMA) |
-| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 17.2 ms | weights (mid-T GEMMs at 145-180 GB/s) |
-| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.6 / 28.7 ms | DRAM (packed GEMMs at 191-209 GB/s) |
-| **total** | | **50.3 ms** | **62.6 ms** | **80.2 / 69.0 ms** | |
+| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 21.6 ms | compute (ViT GEMMs ~60% of WMMA; f32 attention 4.2 ms) |
+| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 17.6 ms | weights (mid-T GEMMs at 145-180 GB/s) |
+| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.7 / 29.1 ms | DRAM (packed GEMMs at 191-209 GB/s) |
+| **total** | | **50.3 ms** | **62.6 ms** | **78.5 / 67.4 ms** | |
 
 Floor and plan: `python3 bench/roofline/roofline.py <gguf> --views 2 --measure
 tests/test_kernels` (GEMMs only; the plan column timed the prefix shapes on
@@ -171,10 +171,11 @@ iterations, median of 3 runs). With 1 view (82 tokens): 68.9 / 57.4 ms.
 
 ### How it runs
 
-- Vision: tiled WMMA GEMMs with the bias / GELU epilogues (with one view,
-  T = 256, 64x64 BK 64 tiles); 2D RoPE in place on q / k; attention in f32
-  (`vk_attn_f32`, below); the four mergers on packed weights with a GELU-erf
-  kernel.
+- Vision: tiled WMMA GEMMs with the bias / GELU epilogues, tiles picked per
+  shape on cold weights (64x64 BK 64; 128x64 BK 64 for fc2; with one view,
+  T = 256, 64x64 BK 64 throughout) and the K rotation for K = 1024 as well;
+  2D RoPE in place on q / k; attention in f32 (`vk_attn_f32`, below); the
+  four mergers on packed weights with a GELU-erf kernel.
 - Prefix: LM, VL self-attention, merger and DiT cross K/V weights are packed
   at load. Blocks of 65-192 rows run on the mid-T GEMM (`vk_gemm_packed_mid`,
   below), fewer on the weight-streaming GEMM; longer prompts split into even
@@ -236,7 +237,8 @@ Totals are eager up to the HIP graph row; phases are eager (`--phase`).
 | `vk_gemm_packed_mid` for the prefix | 82.4 ms | 24.5 | 18.1 | 39.6 |
 | fc2 back on the default tiles (see below) | 81.3 ms | 23.3 | 18.1 | 39.7 |
 | mid-T GEMM starts each block at its own chunk for power-of-two K | 80.2 ms | 23.1 | 17.2 | 39.6 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 69.0 ms | 23.4 | 17.3 | 28.7 |
+| vision tower tiles picked on cold weights, K rotation also for K = 1024 | 78.5 ms | 21.6 | 17.6 | 39.7 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 67.4 ms | 21.9 | 17.4 | 29.1 |
 
 With one view the vision tower ran on the default 64x128 tiles (T = 256 is
 below the T >= 512 rule), 25.3 ms for half the rows of two views; 64x64 BK
@@ -255,6 +257,19 @@ Measured and not adopted:
   two separate builds (mean arm max|delta| 5.7e-3 vs 3.8e-3 BF16). For the
   one-view tower's fc2 the rotation is off: 1.2 ms slower, cos 0.99999
   instead of 0.99996 on the one-view gate set.
+- Vision attention in fp16 (`vk_flash_attn`, WMMA, as SmolVLA's tower):
+  2.2 ms faster and the actions pass the gate, but the stage outputs move
+  ~6x past the noise floor (1 - cos to vla.cpp 1.8e-4 vs 3.2e-5 after the
+  merger, 2.9e-4 vs 4.9e-5 after the VL self-attention).
+- Vision attention on WMMA with every f32 operand split into hi + lo fp16
+  (hi.hi + hi.lo + lo.hi in f32; p scaled by 2^15 first so its lo parts stay
+  normal): 1.5x faster (1.4 ms), 2-4x the error of an f32 FMA chain per dot
+  product, 0.12% of the bf16 outputs differ from the f32 kernel's against
+  0.027% between two f32 kernels. Enough to matter: on the one-view set its
+  hidden states leave the f32 kernel's from layer 12 on (1 - cos 1.1e-3 at
+  layer 15, against 2.2e-5 between two f32 attention kernels).
+- V staged in LDS for the f32 kernel's p . v (bitwise identical): 220 vs
+  172 us a call; the L1 already served the strided V reads.
 - `vk_attn_f32` query tiles: 16 rows beat 8 and 32 for the vision tower
   (179 vs 181 / 199 us a layer) and a single 48-row tile for the DiT's 41
   queries (9.7 vs 13.8 us).
@@ -290,15 +305,16 @@ permuting only GEMM summation orders moves its arm max|delta| between
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (vision 99.5 ms, prefill 49.8 ms,
-24.2 ms per step, horizon 16), against vla-hip's 23.1 / 17.2 / 9.9 ms (7.2
+24.2 ms per step, horizon 16), against vla-hip's 21.6 / 17.6 / 9.9 ms (7.3
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
 vla.cpp on this CPU (16 threads) takes 528 ms (vision 213 ms).
 
-Left to the floor: the prefix (17.2 ms against 11.1) streams its weights at
+Left to the floor: the prefix (17.6 ms against 11.1) streams its weights at
 145-180 GB/s instead of ~230 and overlaps them only partly with the WMMAs; the ViT GEMMs (~16 ms against 8) are
-compute-bound at ~60% of WMMA; the BF16 denoise is at the DRAM roof, so
-only narrower weights move it.
+compute-bound at ~60% of WMMA, and the f32 vision attention (4.2 ms) runs
+on SIMT FMAs; the BF16 denoise is at the DRAM roof, so only narrower
+weights move it.
 
 ## Reading the numbers
 
