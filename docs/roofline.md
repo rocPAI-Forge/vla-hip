@@ -301,6 +301,41 @@ through the layers, not a mismatch. The one-view set is the most sensitive:
 permuting only GEMM summation orders moves its arm max|delta| between
 2.4e-3 and 1.7e-2.
 
+### LIBERO closed loop
+
+`bench/libero.sh` drives vla.cpp's LIBERO client
+(`eval/client/run_sim_client_direct.py`) against `python/vla_hip_server.py`,
+which serves vla-hip over vla.cpp's vla-server protocol
+([python.md](python.md#vlacpps-server-protocol)). The settings are those of
+vla.cpp's `eval/run_libero.sh` for gr00t_n1_7: libero_object, tasks 0-9 × 20
+episodes, 16 actions replayed per chunk, env seed 42. An episode that hits
+the 500-step limit fails. The server draws the noise from `--seed`.
+`--oracle` puts vla.cpp's CPU engine behind the same server, so the vla.cpp
+rows share the simulator, the renderer (MuJoCo through Mesa's EGL on the
+Radeon 8060S) and the client with vla-hip's.
+
+| engine | noise seed 0 | seed 1 | both |
+|--------|-------------:|-------:|-----:|
+| vla-hip BF16 | 190/200 | 196/200 | 386/400 (96.5%) |
+| vla-hip int8 DiT | 193/200 | 196/200 | 389/400 (97.25%) |
+| vla.cpp CPU, same harness | 193/200 | 194/200 | 387/400 (96.75%) |
+| vla.cpp on an RTX 3090 (its `docs/benchmark/libero.md`, noise not seeded) | | | 196/200 (98.0%) |
+
+Two seeds of one engine differ by up to 6 episodes, more than the engines
+differ from each other: at ~97% success the binomial spread over 200
+episodes is about 2.4 episodes (1σ). Of the 26 initial states that failed
+at least once, 19 failed in one run only. Two fail in most runs, vla.cpp's
+included: task 0 episode 2 in five of the six (the can slips out of the
+gripper and the policy does not pick it up again within 500 steps), task 3
+episode 15 in four. Int8 DiT weights cost nothing measurable here.
+
+The client's tokenizer preset, `nvidia/Cosmos-Reason2-2B`, is gated.
+`Qwen/Qwen3-VL-2B-Instruct` has the same vocabulary and a byte-identical
+chat template (checked against the tokenizer files in
+`vrfai/Cosmos-Reason2-2B-NVFP4`), and all 40 LIBERO instructions (four
+suites) encode to the same ids with both, so these runs use it. 200 episodes take ~20 min with
+vla-hip and ~40 min with vla.cpp's CPU engine on this machine.
+
 ### Reference points
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at

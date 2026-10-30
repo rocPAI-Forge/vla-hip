@@ -224,3 +224,24 @@ With `cache_frames=2` the policy reuses the previous call's prefix on every
 other chunk. Under an asynchronous runner that prefix is one prediction
 interval old, so this mostly pays off in synchronous loops (see
 [pi05.md](pi05.md#frame-cache-prefix-reuse)).
+
+## vla.cpp's server protocol
+
+`python/vla_hip_server.py` answers vla.cpp's `vla-server` protocol (ZeroMQ
+REP; `PredictRequest` / `PredictResponse` from vla.cpp's
+`src/serving/vla.proto`), so vla.cpp's eval clients drive vla-hip unchanged:
+
+```bash
+python python/vla_hip_server.py --gguf gr00tn1d7-libero-object.gguf --addr "tcp://*:5555"
+```
+
+The client builds the prompt, normalizes the state and unnormalizes the
+actions. The server decodes the views (`F32_RGB_01` back to the exact u8
+values, `RGB_U8`, `JPEG`), runs `Model.predict` and returns its chunk; for
+GR00T N1.7 that is the raw normalized [40][132] vla-server sends too. GR00T
+N1.7 is the model run closed loop this way so far. A request without noise
+gets standard-normal noise from a generator seeded by `--seed`.
+`--oracle path/to/libvla.so` serves vla.cpp's CPU engine through the same
+loop. It needs pyzmq, protobuf and grpcio-tools (the proto is compiled at
+start). `bench/libero.sh` runs a LIBERO suite this way; GR00T N1.7 results
+are in [roofline.md](roofline.md#libero-closed-loop).

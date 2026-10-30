@@ -63,9 +63,16 @@ for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run:
 BF16 is the default. Int8 expert weights are opt-in for all three models (for
 GR00T N1.7 the DiT GEMM weights): action error vs CPU is ~1.6× BF16's for
 pi0.5, 1.5-1.7× for SmolVLA and ~1.4× for GR00T N1.7 (all inside the gate
-bar), and closed-loop task success (e.g. LIBERO) is not yet evaluated; see
-[docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
+bar); see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
 and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
+
+In LIBERO (libero_object with vla.cpp's client and settings, 2 noise seeds ×
+200 episodes) GR00T N1.7 succeeds in 96.5% of the episodes with BF16 and
+97.25% with int8 DiT weights, vla.cpp's CPU engine on the same harness in
+96.75%, and vla.cpp's published RTX 3090 run (one run of 200) in 98.0%. Two
+noise seeds of one engine differ by more than these engines do
+([docs/roofline.md](docs/roofline.md#libero-closed-loop)). Closed-loop
+success for pi0.5 and SmolVLA is not evaluated yet.
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
@@ -73,6 +80,7 @@ and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
+- LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop)
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
