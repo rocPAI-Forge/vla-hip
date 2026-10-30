@@ -1992,7 +1992,7 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
         }
         /* gfx1151 measurements (tests/test_kernels --bench-shape, 3 repeats): the
          * tile config does not change the k order unless rot is set */
-        int cfg = tcfg, seq_k = 0;
+        int cfg = tcfg, seq_k = 0, rot_k = 0;
         if (epi == VK_EPI_GEGLU_IL16) {
             /* needs wave tiles with gate / up fragment pairs (WN % 32 == 0); 96x256
              * with 48x64 waves and one LDS buffer: 2.06 vs 2.10 ms with two and
@@ -2007,14 +2007,23 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
              * faster than 64x64 BK 64); 64x64 for N=2560; 128x128 for the wide shapes */
             cfg = K > 4096 ? (K % 64 == 0 ? 31 : 3)
                   : N <= 2048 && K % 64 == 0 ? (T <= 576 ? 29 : 27) : N <= 4096 ? 11 : 3;
-        } else if (cfg == 0 && T >= 256 && T < 512 && (K == 1024 || K == 1536 || K == 4096)) {
-            /* GR00T vision tower with one view (T = 256): 64x64 BK 64, one LDS buffer for
-             * the 1024-wide outputs; 2.1-2.3x the default 64x128 tiles on qkv / fc1 / the
-             * patch embedding, 38 vs 61 us (o) and 79 vs 99 us (fc2). fc2 (K = 4096) sums in
-             * k order: rotated it is 1.2 ms faster end to end, but the one-view gate set
-             * then sat at cos 0.99996 instead of 0.99999. */
-            cfg = N <= 1024 && K != 1536 ? 31 : 5;
-            seq_k = 1;
+        } else if (cfg == 0 && T >= 256 && (K == 1024 || K == 1536 || K == 4096)) {
+            if (T < 512) {
+                /* GR00T vision tower with one view (T = 256): 64x64 BK 64, one LDS buffer
+                 * for the 1024-wide outputs; 2.1-2.3x the default 64x128 tiles on qkv /
+                 * fc1 / the patch embedding, 38 vs 61 us (o) and 79 vs 99 us (fc2). fc2
+                 * (K = 4096) sums in k order: rotated it is 1.2 ms faster end to end, but
+                 * the one-view gate set then sat at cos 0.99996 instead of 0.99999. */
+                cfg = N <= 1024 && K != 1536 ? 31 : 5;
+                seq_k = 1;
+            } else {
+                /* two or more views (T >= 512), cold weights in the engine: 64x64 BK 64
+                 * one-buffer tiles for qkv / o / the patch embedding (139 / 47 / 71 us),
+                 * 64x64 BK 64 for fc1 (175), 128x64 BK 64 for fc2 (186); the K rotation
+                 * also for K = 1024 (3-8% on these shapes) */
+                cfg = K == 4096 ? 6 : K == 1024 && N == 4096 ? 5 : 31;
+                rot_k = 1;
+            }
         } else if (cfg == 0 && T >= 512) {
             /* power-of-two K: 128x64 / BK 64 for K=16384, 64x64 for N>=8192;
              * vision shapes (N <= 4352): 64x64 BK 64. SmolVLA's tower (K = 768;
@@ -2042,8 +2051,8 @@ extern "C" int vk_gemm_bf16_ldw(const uint16_t *W, int ldw, const uint16_t *X, i
             krot = e ? atoi(e) : -1;
         }
         /* power-of-two row strides put concurrent blocks on the same channels */
-        const int rot =
-            krot >= 0 ? krot : !seq_k && ldw == K && K >= 2048 && (K & (K - 1)) == 0;
+        const int rot = krot >= 0 ? krot
+                                  : !seq_k && ldw == K && (K >= 2048 || rot_k) && (K & (K - 1)) == 0;
         const int bk64 = K % 64 == 0;
         if (cfg == 1 || cfg == 0)
             TILED(64, 128, 32, 32, 32);
