@@ -135,6 +135,33 @@ without the per-run check while other GPU jobs came and went on this machine,
 so the like-for-like gain of the 2026-10-29 work is 65.6 -> 60.8 ms (-7%),
 58.6 ms with the int8 expert (-11%).
 
+### LIBERO closed loop
+
+vla.cpp's LIBERO client against `python/vla_hip_server.py`
+(`ARCH=smolvla bench/libero.sh`): libero_object, tasks 0-9 × 20 episodes, 10
+of each 50-action chunk replayed, env seed 42, as vla.cpp's
+`eval/run_libero.sh` for SmolVLA. The setup and the `--oracle` comparison are
+as for GR00T N1.7 ([roofline.md](roofline.md#libero-closed-loop)); the client
+resizes the 256 px views to 512 with bilinear interpolation and sends float
+pixels, which reach the model unrounded.
+
+| engine | noise seed 0 | seed 1 | both |
+|--------|-------------:|-------:|-----:|
+| vla-hip BF16 | 171/200 | 176/200 | 347/400 (86.75%) |
+| vla-hip int8 expert | 178/200 | 172/200 | 350/400 (87.5%) |
+| vla.cpp CPU, same harness | 178/200 | | (89.0%) |
+| vla.cpp on an RTX 3090 (its `docs/benchmark/libero.md`, noise not seeded) | | | 179/200 (89.5%) |
+
+At ~87% success the binomial spread over 200 episodes is about 4.8 episodes
+(1σ); two seeds of one engine differ by up to 6, and vla.cpp's one run (178)
+sits under 1σ above the mean of vla-hip's four (174.25). On 8 recorded
+requests with the same float views and noise the two engines' arm actions
+differ by a median 5.7e-3 (max|Δ|). The failures move with the noise: of the
+72 initial states that failed in the four vla-hip runs, 48 failed once.
+Tomato sauce (task 5) is the hard task in every run, vla.cpp's included
+(9-12 of 20), with a third of all failures. Int8 expert weights cost nothing
+measurable.
+
 ## Latency history (1 view / 2 views)
 
 | step | 1 view | 2 views |

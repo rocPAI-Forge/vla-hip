@@ -258,7 +258,7 @@ Levers, measured at 10 actions unless marked:
 |-------|------:|------|
 | Prompt 144 → 50 tokens | −18.1 ms | input |
 | Prompt 50 → 13 tokens (timing only for this GGUF) | −0.7 ms (same GEMM tiles) | input |
-| Int8 expert weights | −10 to −13 ms | quantization, opt-in; LIBERO success not yet evaluated |
+| Int8 expert weights | −10 to −13 ms | quantization, opt-in; libero_object success as BF16's ([pi05.md](pi05.md#libero-closed-loop)) |
 | 10 → 5 denoise steps | −18.7 ms | model behaviour |
 | Frame cache, every 2nd call reuses the prefix ([pi05.md](pi05.md#frame-cache-prefix-reuse)) | 93.9 ms mean per call at 144 tokens (full 151, reused 36.5) | stale observation on the reused calls |
 | Kernel work done on 2026-10-28: one-buffer prefix GEMM tiles, one-wave prefix attention | −1.6 to −3.7 ms (same-session A/B) | bitwise |

@@ -16,9 +16,11 @@
 # Env: ARCH (gr00t_n1_7 | smolvla | pi05), GGUF, STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
-# of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS.
-# The client compiles vla.proto with protoc, which must be on PATH; vla-hip's
-# python needs pyzmq, protobuf and grpcio-tools.
+# of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
+# CLIENT_THREADS (OpenMP / MKL threads of the client: its torch otherwise
+# takes every core for small resizes, which slows parallel runs and a CPU
+# server). The client compiles vla.proto with protoc, which must be on PATH;
+# vla-hip's python needs pyzmq, protobuf and grpcio-tools.
 #
 # Tokenizers: the client's presets for GR00T N1.7 (nvidia/Cosmos-Reason2-2B)
 # and pi0.5 (google/paligemma-3b-pt-224) are gated. For GR00T N1.7 TOKENIZER
@@ -71,9 +73,11 @@ for _ in $(seq 120); do
 done
 
 export MUJOCO_GL=${MUJOCO_GL:-egl} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-egl}
+cenv=(TOKENIZERS_PARALLELISM=false)
+[ -n "${CLIENT_THREADS:-}" ] && cenv+=(OMP_NUM_THREADS="$CLIENT_THREADS" MKL_NUM_THREADS="$CLIENT_THREADS")
 ok=0 total=0
 for t in ${TASK_IDS:-0 1 2 3 4 5 6 7 8 9}; do
-    (cd "$VLA_CPP/eval" && "$LIBERO_PY" client/run_sim_client_direct.py --arch "$ARCH" \
+    (cd "$VLA_CPP/eval" && env "${cenv[@]}" "$LIBERO_PY" client/run_sim_client_direct.py --arch "$ARCH" \
         --vla-addr "tcp://localhost:$PORT" --task "$SUITE" --task-id "$t" --n-episodes "$N" \
         --n-action-steps "$REPLAY" --output-dir "$OUT" "${extra[@]}") \
         > "$OUT/client_task$t.log" 2>&1

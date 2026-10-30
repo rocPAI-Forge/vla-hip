@@ -66,13 +66,20 @@ pi0.5, 1.5-1.7× for SmolVLA and ~1.4× for GR00T N1.7 (all inside the gate
 bar); see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
 and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
-In LIBERO (libero_object with vla.cpp's client and settings, 2 noise seeds ×
-200 episodes) GR00T N1.7 succeeds in 96.5% of the episodes with BF16 and
-97.25% with int8 DiT weights, vla.cpp's CPU engine on the same harness in
-96.75%, and vla.cpp's published RTX 3090 run (one run of 200) in 98.0%. Two
-noise seeds of one engine differ by more than these engines do
-([docs/roofline.md](docs/roofline.md#libero-closed-loop)). Closed-loop
-success for pi0.5 and SmolVLA is not evaluated yet.
+LIBERO closed loop, libero_object with vla.cpp's client and settings
+(`bench/libero.sh`; vla-hip 2 noise seeds × 200 episodes, vla.cpp's CPU
+engine through the same server on this machine, vla.cpp's published run one
+run of 200 on an RTX 3090):
+
+| model | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
+|-------|-------------:|-------------:|--------------------------:|------------------:|
+| GR00T N1.7 | 96.5% | 97.25% | 96.75% | 98.0% |
+| pi0.5 | 92.25% | 93.25% | 94.5% (1 seed) | 97.5% |
+| SmolVLA | 86.75% | 87.5% | 89.0% (1 seed) | 89.5% |
+
+Int8 weights cost nothing measurable, and two noise seeds of one engine
+differ by as much as the engines do: [GR00T N1.7](docs/roofline.md#libero-closed-loop),
+[pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop).
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
@@ -80,7 +87,7 @@ success for pi0.5 and SmolVLA is not evaluated yet.
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
-- LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop)
+- LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip

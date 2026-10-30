@@ -319,7 +319,7 @@ Radeon 8060S) and the client with vla-hip's.
 | vla-hip BF16 | 190/200 | 196/200 | 386/400 (96.5%) |
 | vla-hip int8 DiT | 193/200 | 196/200 | 389/400 (97.25%) |
 | vla.cpp CPU, same harness | 193/200 | 194/200 | 387/400 (96.75%) |
-| vla.cpp on an RTX 3090 (its `docs/benchmark/libero.md`, noise not seeded) | | | 196/200 (98.0%) |
+| vla.cpp on an RTX 3090 (its `docs/benchmark/libero.md`, noise not seeded; MuJoCo 3.9.0 there, 2.3.2 in its `setup_libero.sh` and here) | | | 196/200 (98.0%) |
 
 Two seeds of one engine differ by up to 6 episodes, more than the engines
 differ from each other: at ~97% success the binomial spread over 200
@@ -334,7 +334,9 @@ The client's tokenizer preset, `nvidia/Cosmos-Reason2-2B`, is gated.
 chat template (checked against the tokenizer files in
 `vrfai/Cosmos-Reason2-2B-NVFP4`), and all 40 LIBERO instructions (four
 suites) encode to the same ids with both, so these runs use it. 200 episodes take ~20 min with
-vla-hip and ~40 min with vla.cpp's CPU engine on this machine.
+vla-hip and ~40 min with vla.cpp's CPU engine on this machine. The same
+harness runs pi0.5 ([pi05.md](pi05.md#libero-closed-loop)) and SmolVLA
+([smolvla.md](smolvla.md#libero-closed-loop)).
 
 ### Reference points
 
