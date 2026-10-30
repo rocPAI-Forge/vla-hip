@@ -825,7 +825,7 @@ template <int RF, int NTB, int KS, int J, int PF, int EPI>
 __global__ void __launch_bounds__(NTB * KS * 32)
 k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                 void *__restrict__ Yv, int ldy, int K, int T, float beta,
-                const float *__restrict__ bias) {
+                const float *__restrict__ bias, int rot) {
     /* J k16 tiles per chunk and wave, PF weight tiles in flight per wave */
     constexpr int NT = NTB * KS * 32, BK = 16 * KS * J, LDK = BK + 8, BM = RF * 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per X row, rows per pass */
@@ -842,6 +842,17 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     const int nt = blockIdx.x * NTB + ntl, KT = K / 16, nch = K / BK, ntw = KT / KS;
     const int nrf = (T + 15) / 16;
     const uint16_t *pb = P + (size_t)nt * KT * 256 + c * 16 + ks * 256;
+    /*
+     * rot: blocks start their k loop at different chunks, so concurrent blocks
+     * do not read the same offset of column tiles a power of two apart
+     */
+    const int k0 = rot ? (int)((blockIdx.x * 7u) % (unsigned)nch) : 0;
+    auto chunk = [&](int r) { return k0 + r < nch ? k0 + r : k0 + r - nch; };
+    /* weight tile of the wave's position q (clamped at the end), relative to pb */
+    auto wtile = [&](int q) {
+        q = min(q, ntw - 1);
+        return (size_t)(chunk(q / J) * J + q % J) * KS * 256;
+    };
 
     const int lr = tid / TPR, lk = (tid % TPR) * 8;
     auto in_a = [&](int v) { return BM % RPP == 0 || v < AV - 1 || lr + RPP * v < BM; };
@@ -852,11 +863,11 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     v4u ra[AV];
 #pragma unroll
     for (int v = 0; v < AV; ++v)
-        ra[v] = *reinterpret_cast<const v4u *>(xg[v]);
+        ra[v] = *reinterpret_cast<const v4u *>(xg[v] + k0 * BK);
     v16s b[PF];
 #pragma unroll
     for (int u = 0; u < PF; ++u)
-        b[u] = ld_v16(pb + (size_t)min(u, ntw - 1) * KS * 256);
+        b[u] = ld_v16(pb + wtile(u));
 
     v8f acc[RF];
 #pragma unroll
@@ -877,7 +888,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
                 if (in_a(v))
                     *reinterpret_cast<v4u *>(xb + (lr + RPP * v) * LDK + lk) = ra[v];
             __syncthreads();
-            const int cn = min(ch + 1, nch - 1);
+            const int cn = chunk(min(ch + 1, nch - 1));
 #pragma unroll
             for (int v = 0; v < AV; ++v)
                 ra[v] = *reinterpret_cast<const v4u *>(xg[v] + cn * BK);
@@ -889,7 +900,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
                     if (f < nrf)
                         acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
                             lds_v16n(xb + (f * 16 + c) * LDK + kk), b[u], acc[f]);
-                b[u] = ld_v16(pb + (size_t)min(ch * J + j + PF, ntw - 1) * KS * 256);
+                b[u] = ld_v16(pb + wtile(ch * J + j + PF));
             }
         }
     }
@@ -2222,9 +2233,16 @@ template <int RF, int EPI>
 static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                        int K, int T, float beta, const float *bias, int cfg, hipStream_t s) {
     const int nt = N / 16;
+    static int krot = -2;
+    if (krot == -2) {
+        const char *e = getenv("VLA_HIP_MID_ROT");
+        krot = e ? atoi(e) : -1;
+    }
+    /* column tiles are K * 32 bytes apart: rotate when that is a power of two */
+    const int rot = krot >= 0 ? krot : (K & (K - 1)) == 0;
 #define MID(NTB, KS, J, PF) \
     k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
-        P, X, ldx, Y, ldy, K, T, beta, bias)
+        P, X, ldx, Y, ldy, K, T, beta, bias, rot)
     if (cfg == 2) MID(4, 2, 2, 4);
     else MID(4, 2, 1, 4);
 #undef MID
