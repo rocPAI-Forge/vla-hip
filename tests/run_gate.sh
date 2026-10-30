@@ -36,5 +36,9 @@ for d in tests/data/*/; do
         fi
     done
 done
+# float32 views through the python binding (needs libvla_hip.so)
+for d in tests/data/front tests/data/rand2v; do
+    $PY tests/test_python.py --gguf "$M" --f32-views "$d" 2>&1 | grep '^\[python\]' || fail=1
+done
 if [[ $fail == 0 ]]; then echo "gate: PASS"; else echo "gate: FAIL"; fi
 exit $fail

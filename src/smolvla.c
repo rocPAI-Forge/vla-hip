@@ -101,6 +101,8 @@ struct smol_model {
 
     /* activations */
     uint8_t *d_rgb;
+    float *d_rgbf;                /* views passed as float RGB */
+    int *d_pxf32, h_pxf32[VLA_MAX_VIEWS]; /* per view: 1 when d_rgbf holds it */
     float *d_chw, *d_cols, *d_hv, *d_big, *d_scores, *d_img_emb;
     uint16_t *d_vb, *d_shuf;
     float *d_hpre, *d_qkv, *d_q, *d_gu, *d_tmpk, *d_tmpv;
@@ -568,6 +570,8 @@ static void alloc_activations(smol_model *m) {
     const int qkv_w = m->hidden + 2 * kv;
 
     m->d_rgb     = dmalloc((size_t)V * m->side * m->side * 3);
+    m->d_rgbf    = dmalloc((size_t)V * m->side * m->side * 3 * 4);
+    m->d_pxf32   = dmalloc(VLA_MAX_VIEWS * sizeof(int));
     m->d_chw     = dmalloc((size_t)V * 3 * m->side * m->side * 4);
     m->d_cols    = dmalloc(rows * 3 * m->patch * m->patch * 4);
     m->d_hv      = dmalloc(rows * H * 4);
@@ -676,7 +680,8 @@ static void run_vision(smol_model *m, int n_views) {
     const size_t img = (size_t)m->side * m->side;
 
     for (int v = 0; v < n_views; ++v) {
-        vk_rgb_to_chw(m->d_rgb + (size_t)v * img * 3, m->d_chw + (size_t)v * img * 3, m->side, s);
+        vk_px_to_chw(m->d_rgb + (size_t)v * img * 3, m->d_rgbf + (size_t)v * img * 3, m->d_pxf32 + v,
+                     m->d_chw + (size_t)v * img * 3, m->side, s);
         vk_im2col_patch(m->d_chw + (size_t)v * img * 3,
                         m->d_cols + (size_t)v * P * 3 * m->patch * m->patch, m->side, m->patch, s);
     }
@@ -896,9 +901,21 @@ static int upload_inputs(smol_model *m, const vla_inputs_host *in) {
         return -1;
     }
     const size_t img = (size_t)m->side * m->side * 3;
-    for (int v = 0; v < V; ++v)
-        CHECK_HIP(hipMemcpyAsync(m->d_rgb + v * img, in->images[v], img, hipMemcpyHostToDevice,
-                                 m->stream));
+    for (int v = 0; v < V; ++v) {
+        m->h_pxf32[v] = in->images_f32[v] != NULL;
+        if (m->h_pxf32[v])
+            CHECK_HIP(hipMemcpyAsync(m->d_rgbf + v * img, in->images_f32[v], img * 4,
+                                     hipMemcpyHostToDevice, m->stream));
+        else if (in->images[v])
+            CHECK_HIP(hipMemcpyAsync(m->d_rgb + v * img, in->images[v], img, hipMemcpyHostToDevice,
+                                     m->stream));
+        else {
+            fprintf(stderr, "vla-hip: view %d has no pixels\n", v);
+            return -1;
+        }
+    }
+    CHECK_HIP(hipMemcpyAsync(m->d_pxf32, m->h_pxf32, (size_t)V * sizeof(int), hipMemcpyHostToDevice,
+                             m->stream));
 
     const int D = m->hidden;
     float *lang = calloc((size_t)m->n_lang * D, sizeof(float));

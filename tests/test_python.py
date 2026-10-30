@@ -2,14 +2,17 @@
 """Checks python/vla_hip.py against the CLI outputs of tests/run_gate_pi05.sh.
 
     test_python.py --gguf pi05.gguf --outputs DIR
+    test_python.py --gguf MODEL.gguf --f32-views CASE_DIR
 
 DIR holds the gate's BF16 outputs (<case>.0.f32). Every check is bitwise:
   - Model.predict on the fixture == the CLI;
+  - float32 views of u8 / 255 (vla.cpp's F32_RGB_01) == the uint8 views;
   - predict_reuse_prefix with the fixture noise == the same actions, and with
     seed1's noise == the CLI on pi05_gate/seed1 (same images and prompt);
   - after a predict on another input set, reuse follows that prefix;
   - Pi05Tokenizer reproduces vla.cpp's tests/test_prompt.cpp ids (skipped
     without sentencepiece or the PaliGemma tokenizer model).
+--f32-views runs only the float32-views check, on any model and input set.
 """
 
 import argparse
@@ -25,8 +28,18 @@ DATA = Path("tests/data")
 
 
 def load(d, side):
-    imgs = [np.fromfile(d / f"image{v}.rgb", np.uint8).reshape(side, side, 3) for v in range(2)]
+    n = len(list(d.glob("image*.rgb")))
+    imgs = [np.fromfile(d / f"image{v}.rgb", np.uint8).reshape(side, side, 3) for v in range(n)]
     return imgs, np.fromfile(d / "tokens.i32", np.int32), np.fromfile(d / "noise.f32", np.float32)
+
+
+def check_f32_views(m, d, check):
+    imgs, tok, noise = load(d, m.image_side)
+    st = d / "state.f32"
+    state = np.fromfile(st, np.float32) if st.exists() else None
+    a = m.predict(imgs, tok, noise, state=state)
+    b = m.predict([im.astype(np.float32) / np.float32(255) for im in imgs], tok, noise, state=state)
+    check(f"float32 views == uint8 views ({d})", np.array_equal(a, b))
 
 
 def cli(outputs, name, model):
@@ -37,8 +50,11 @@ def cli(outputs, name, model):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf", required=True)
-    ap.add_argument("--outputs", required=True)
+    ap.add_argument("--outputs")
+    ap.add_argument("--f32-views", type=Path)
     args = ap.parse_args()
+    if not args.outputs and not args.f32_views:
+        ap.error("pass --outputs or --f32-views")
 
     fails = 0
 
@@ -46,6 +62,11 @@ def main():
         nonlocal fails
         print(f"[python] {label} -> {'PASS' if ok else 'FAIL'}")
         fails += not ok
+
+    if args.f32_views:
+        with vla_hip.Model(args.gguf, max_views=2) as m:
+            check_f32_views(m, args.f32_views, check)
+        return 1 if fails else 0
 
     with vla_hip.Model(args.gguf, max_views=2) as m:
         fix, seed1, front = DATA / "pi05_2v", DATA / "pi05_gate/seed1", DATA / "pi05_gate/front"
@@ -55,6 +76,8 @@ def main():
 
         a = m.predict(imgs, tok, noise)
         check("predict == CLI (pi05_2v)", np.array_equal(a, cli(args.outputs, "pi05_2v", m)))
+        check_f32_views(m, fix, check)
+        m.predict(imgs, tok, noise)  # the reuse checks below need this prefix
         check("reuse, same noise == predict", np.array_equal(m.predict_reuse_prefix(noise), a))
         check("reuse, seed1 noise == CLI (pi05_gate/seed1)",
               same_obs and np.array_equal(m.predict_reuse_prefix(s_noise), cli(args.outputs, "seed1", m)))

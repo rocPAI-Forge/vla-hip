@@ -778,6 +778,26 @@ extern "C" void vk_rgb_to_chw(const uint8_t *rgb, float *chw, int side, hipStrea
     k_rgb_to_chw<<<nblk(n, 256), 256, 0, s>>>(rgb, chw, side);
 }
 
+/* As k_rgb_to_chw, from rgbf (float RGB in [0, 1]) when *is_f32; the flag
+ * lives on the device so one captured graph serves both formats. */
+__global__ void k_px_to_chw(const uint8_t *rgb, const float *rgbf, const int *is_f32, float *chw,
+                            int side) {
+    const int64_t n = (int64_t)side * side;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= 3 * n)
+        return;
+    const int c = (int)(i / n);
+    const int64_t px = i % n;
+    const float x = *is_f32 ? rgbf[px * 3 + c] : (float)rgb[px * 3 + c] / 255.0f;
+    chw[i] = (x - 0.5f) / 0.5f;
+}
+
+extern "C" void vk_px_to_chw(const uint8_t *rgb, const float *rgbf, const int *is_f32, float *chw,
+                             int side, hipStream_t s) {
+    const int64_t n = 3 * (int64_t)side * side;
+    k_px_to_chw<<<nblk(n, 256), 256, 0, s>>>(rgb, rgbf, is_f32, chw, side);
+}
+
 /*
  * Token (c/sc) + (grid/sc)*(r/sc), feature h + H*(c%sc) + H*sc*(r%sc), for the
  * input patch at row r, column c of the grid. This is the order ggml's two

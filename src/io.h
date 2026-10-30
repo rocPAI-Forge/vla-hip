@@ -24,6 +24,9 @@ typedef struct {
     int       n_state;
     float    *noise;
     int       n_noise;
+    /* A non-NULL entry replaces images[v]: float RGB in [0, 1], same layout
+     * (vla.cpp's VLA_PIXEL_F32_RGB_01). u8 / 255.0f gives the u8 results. */
+    const float *images_f32[VLA_MAX_VIEWS];
 } vla_inputs_host;
 
 void *vla_read_file(const char *path, size_t *size);

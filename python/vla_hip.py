@@ -51,7 +51,8 @@ class _Inputs(ctypes.Structure):
                 ("images", ctypes.POINTER(ctypes.c_uint8) * MAX_VIEWS),
                 ("tokens", ctypes.POINTER(ctypes.c_int32)), ("n_tokens", ctypes.c_int),
                 ("state", _f32p), ("n_state", ctypes.c_int),
-                ("noise", _f32p), ("n_noise", ctypes.c_int)]
+                ("noise", _f32p), ("n_noise", ctypes.c_int),
+                ("images_f32", _f32p * MAX_VIEWS)]
 
 
 _LIB = None
@@ -125,18 +126,20 @@ class Model:
     def predict(self, images, tokens, noise=None, state=None):
         """Full prediction: vision, prefix and denoise.
 
-        images: up to max_views uint8 arrays [image_side, image_side, 3] (RGB).
+        images: up to max_views RGB views [image_side, image_side, 3], uint8, or
+                float32 in [0, 1] (vla.cpp's F32_RGB_01; u8 / 255 gives the uint8 result).
         tokens: prompt token ids (int32); for pi05 the state is part of the prompt.
         noise:  initial noise, at least chunk * max_action_dim values; random if None.
         state:  raw robot state, used by models that take it as an input vector.
         """
-        imgs = [np.ascontiguousarray(im, np.uint8) for im in images]
+        imgs = [np.ascontiguousarray(im, np.float32 if np.asarray(im).dtype == np.float32 else np.uint8)
+                for im in images]
         side = self.image_side
         if not 1 <= len(imgs) <= self.max_views:
             raise ValueError(f"expected 1..{self.max_views} views, got {len(imgs)}")
         for im in imgs:
             if im.shape != (side, side, 3):
-                raise ValueError(f"images must be uint8 [{side}, {side}, 3], got {im.shape}")
+                raise ValueError(f"images must be [{side}, {side}, 3], got {im.shape}")
         tok = np.ascontiguousarray(tokens, np.int32).ravel()
         st = np.ascontiguousarray(np.zeros(self.max_state_dim) if state is None else state,
                                   np.float32).ravel()
@@ -144,7 +147,10 @@ class Model:
         inp = _Inputs()
         inp.n_views, inp.side = len(imgs), side
         for i, im in enumerate(imgs):
-            inp.images[i] = im.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+            if im.dtype == np.float32:
+                inp.images_f32[i] = im.ctypes.data_as(_f32p)
+            else:
+                inp.images[i] = im.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         inp.tokens, inp.n_tokens = tok.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)), tok.size
         inp.state, inp.n_state = st.ctypes.data_as(_f32p), st.size
         inp.noise, inp.n_noise = nz.ctypes.data_as(_f32p), nz.size

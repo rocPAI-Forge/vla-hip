@@ -18,7 +18,7 @@ the PaliGemma SentencePiece model.
 | | |
 |-|-|
 | `Model(gguf, max_views=2, use_graph=True, phase_timing=False)` | loads a GGUF; `chunk`, `action_dim`, `image_side`, `num_steps`, `last_stats` |
-| `Model.predict(images, tokens, noise=None, state=None)` | full prediction; `images` are uint8 `[side, side, 3]` RGB views, `tokens` the prompt ids; returns `[chunk, action_dim]` actions in robot units |
+| `Model.predict(images, tokens, noise=None, state=None)` | full prediction; `images` are `[side, side, 3]` RGB views, uint8 or float32 in [0, 1] (vla.cpp's `F32_RGB_01`; u8 / 255 gives the uint8 result bitwise), `tokens` the prompt ids; returns `[chunk, action_dim]` actions in robot units |
 | `Model.predict_reuse_prefix(noise=None)` | denoise only, against the prefix of the last `predict` (pi05; see [pi05.md](pi05.md#frame-cache-prefix-reuse)) |
 | `Model.state_quantiles()` | the GGUF's `state_q01` / `state_q99` |
 | `Pi05Tokenizer.from_model(model, spm_model=None)` | pi0.5 prompt ids from a task string and the raw state |
@@ -236,11 +236,12 @@ python python/vla_hip_server.py --gguf gr00tn1d7-libero-object.gguf --addr "tcp:
 ```
 
 The client builds the prompt, normalizes the state and unnormalizes the
-actions. The server decodes the views (`F32_RGB_01` back to the exact u8
-values, `RGB_U8`, `JPEG`), runs `Model.predict` and returns its chunk; for
-GR00T N1.7 that is the raw normalized [40][132] vla-server sends too. GR00T
-N1.7 is the model run closed loop this way so far. A request without noise
-gets standard-normal noise from a generator seeded by `--seed`.
+actions. The server decodes the views (`F32_RGB_01` as float pixels, as
+vla-server does: vla.cpp's SmolVLA and pi0.5 clients resize with bilinear
+interpolation, so those pixels are not u8 levels; `RGB_U8`, `JPEG`), runs
+`Model.predict` and returns its chunk; for GR00T N1.7 that is the raw
+normalized [40][132] vla-server sends too. A request without noise gets
+standard-normal noise from a generator seeded by `--seed`.
 `--oracle path/to/libvla.so` serves vla.cpp's CPU engine through the same
 loop. It needs pyzmq, protobuf and grpcio-tools (the proto is compiled at
 start). `bench/libero.sh` runs a LIBERO suite this way; GR00T N1.7 results

@@ -1151,15 +1151,18 @@ static int mrope_positions(const int32_t *ids, int seq, int32_t image_token, int
     return 0;
 }
 
-/* HWC u8 view -> bf16 patches [P][3 * temporal * patch^2] in merge-block order. */
-static void image_patches(const gr00t_model *m, const uint8_t *rgb, uint16_t *out) {
+/* HWC view (u8, or float in [0, 1] when rgbf) -> bf16 patches [P][3 * temporal * patch^2]
+ * in merge-block order. */
+static void image_patches(const gr00t_model *m, const uint8_t *rgb, const float *rgbf,
+                          uint16_t *out) {
     const int ps = m->patch, tps = m->temporal, pf = m->patch_flat, side = m->side;
     for (int s = 0; s < m->n_patch; ++s)
         for (int ch = 0; ch < 3; ++ch)
             for (int dy = 0; dy < ps; ++dy)
                 for (int dx = 0; dx < ps; ++dx) {
                     const int r = m->row[s] * ps + dy, c = m->col[s] * ps + dx;
-                    const float px = (float)rgb[((size_t)r * side + c) * 3 + ch] / 255.0f;
+                    const size_t i = ((size_t)r * side + c) * 3 + ch;
+                    const float px = rgbf ? rgbf[i] : (float)rgb[i] / 255.0f;
                     const uint16_t v = f32_to_bf16((px - 0.5f) / 0.5f);
                     for (int t = 0; t < tps; ++t)
                         out[(size_t)s * pf + ch * tps * ps * ps + t * ps * ps + dy * ps + dx] = v;
@@ -1227,7 +1230,7 @@ static int upload_inputs(gr00t_model *m, const vla_inputs_host *in) {
     const size_t per = (size_t)m->n_patch * m->patch_flat;
     uint16_t *patches = malloc((size_t)V * per * 2);
     for (int v = 0; v < V; ++v)
-        image_patches(m, in->images[v], patches + (size_t)v * per);
+        image_patches(m, in->images[v], in->images_f32[v], patches + (size_t)v * per);
     CHECK_HIP(hipMemcpyAsync(m->d_patch, patches, (size_t)V * per * 2, hipMemcpyHostToDevice, s));
     float *state = calloc((size_t)m->max_state, sizeof(float));
     for (int i = 0; i < in->n_state && i < m->max_state; ++i)
@@ -1283,6 +1286,11 @@ int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *action
                 m->ah * m->ad);
         return -1;
     }
+    for (int v = 0; v < in->n_views; ++v)
+        if (!in->images[v] && !in->images_f32[v]) {
+            fprintf(stderr, "vla-hip(gr00t): view %d has no pixels\n", v);
+            return -1;
+        }
     if (upload_inputs(m, in))
         return -1;
     memset(st, 0, sizeof(*st));

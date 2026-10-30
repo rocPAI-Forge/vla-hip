@@ -146,6 +146,9 @@ void vk_bias_pos(float *y, const float *b, const float *pos, int rows, int cols,
 
 /* u8 HWC RGB -> f32 CHW in [-1, 1]. */
 void vk_rgb_to_chw(const uint8_t *rgb, float *chw, int side, hipStream_t s);
+/* The same from rgbf (HWC float RGB in [0, 1]) when the device int *is_f32 is set. */
+void vk_px_to_chw(const uint8_t *rgb, const float *rgbf, const int *is_f32, float *chw, int side,
+                  hipStream_t s);
 
 /* SmolVLM pixel shuffle: x [grid*grid][H] -> bf16 [(grid/sc)^2][H*sc*sc]. */
 void vk_pixel_shuffle_bf16(const float *x, uint16_t *y, int grid, int sc, int H, hipStream_t s);

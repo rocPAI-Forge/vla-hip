@@ -11,7 +11,9 @@ views (``RGB_U8``, ``F32_RGB_01`` or ``JPEG``) at the model's image side, the
 token ids, the state and optionally the noise; without noise the server draws
 it from a generator seeded with ``--seed``. The reply holds ``Model.predict``'s
 [chunk, action_dim]; for GR00T N1.7 that is the raw normalized [40][132]
-vla-server sends too.
+vla-server sends too. ``F32_RGB_01`` views reach the engine as float pixels,
+as in vla-server (vla.cpp's SmolVLA and pi0.5 clients resize with bilinear
+interpolation, so their pixels are not u8 levels).
 
 ``VLA_GR00T_EMBODIMENT`` and ``VLA_HIP_EXPERT_I8`` apply as for ``vla-hip``.
 The message types come from vla.cpp's ``vla.proto`` (``--proto`` or
@@ -102,9 +104,12 @@ class OracleModel:
         return rng.standard_normal((self.chunk, self.max_action_dim)).astype(np.float32)
 
     def predict(self, images, tokens, noise, state=None):
-        imgs = [np.ascontiguousarray(im, np.uint8) for im in images]
-        views = (_Image * len(imgs))(*[_Image(im.ctypes.data, im.shape[1], im.shape[0], 0)
-                                       for im in imgs])
+        imgs = [np.ascontiguousarray(im) for im in images]
+        for im in imgs:
+            if im.dtype not in (np.uint8, np.float32):
+                raise ValueError(f"views must be uint8 or float32, got {im.dtype}")
+        views = (_Image * len(imgs))(*[_Image(im.ctypes.data, im.shape[1], im.shape[0],
+                                              int(im.dtype == np.float32)) for im in imgs])
         tok = np.ascontiguousarray(tokens, np.int32).ravel()
         st = np.zeros(self.max_state_dim, np.float32)
         if state is not None:
@@ -148,8 +153,7 @@ def decode_image(pb, img, side):
     if img.encoding == pb.Image.RGB_U8:
         px = np.frombuffer(img.data, np.uint8).reshape(h, w, 3)
     elif img.encoding == pb.Image.F32_RGB_01:
-        f = np.frombuffer(img.data, np.float32).reshape(h, w, 3)
-        px = np.clip(np.rint(f * 255.0), 0, 255).astype(np.uint8)
+        px = np.frombuffer(img.data, np.float32).reshape(h, w, 3)
     else:
         from PIL import Image
 

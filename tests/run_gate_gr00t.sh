@@ -47,5 +47,8 @@ for i8 in 0 1; do
         fail=1
     fi
 done
+# float32 views through the python binding (needs libvla_hip.so)
+$PY tests/test_python.py --gguf "$M" --f32-views tests/data/gr00t_gate/front 2>&1 \
+    | grep '^\[python\]' || fail=1
 if [[ $fail == 0 ]]; then echo "gate(gr00t): PASS"; else echo "gate(gr00t): FAIL"; fi
 exit $fail

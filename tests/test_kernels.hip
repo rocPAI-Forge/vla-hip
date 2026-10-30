@@ -850,6 +850,43 @@ static void test_attn_kvt_tail(int R, int S, int og) {
         CK(hipFree(p));
 }
 
+/* vk_px_to_chw: u8 views as vk_rgb_to_chw, float views as vla.cpp's (x - 0.5f) / 0.5f,
+ * and a float view of u8 / 255.0f as its u8 view. */
+static void test_px_to_chw(int side) {
+    const size_t n = (size_t)side * side * 3, px = (size_t)side * side;
+    std::vector<uint8_t> u8(n);
+    std::vector<float> f(n), f255(n), want(n), h(n);
+    for (size_t i = 0; i < n; ++i) {
+        u8[i] = (uint8_t)((frand() + 1.f) * 127.9f);
+        f[i] = (frand() + 1.f) * 0.5f;
+        f255[i] = (float)u8[i] / 255.0f;
+    }
+    for (size_t c = 0; c < 3; ++c)
+        for (size_t p = 0; p < px; ++p)
+            want[c * px + p] = (f[p * 3 + c] - 0.5f) / 0.5f;
+    uint8_t *du = dev(u8);
+    float *df = dev(f), *df255 = dev(f255), *dwant = dev(want);
+    int *d1 = dev(std::vector<int>{1}), *d0 = dev(std::vector<int>{0});
+    float *ref = dev(std::vector<float>(n)), *out = dev(std::vector<float>(n));
+    char what[64];
+    vk_rgb_to_chw(du, ref, side, 0);
+    vk_px_to_chw(du, df, d0, out, side, 0);
+    CK(hipDeviceSynchronize());
+    snprintf(what, sizeof what, "px_to_chw %d u8 == rgb_to_chw", side);
+    report_bitwise(what, ndiff_dev(out, ref, n), 0);
+    vk_px_to_chw(du, df255, d1, out, side, 0);
+    CK(hipDeviceSynchronize());
+    snprintf(what, sizeof what, "px_to_chw %d f32 u8/255 == u8", side);
+    report_bitwise(what, ndiff_dev(out, ref, n), 0);
+    vk_px_to_chw(du, df, d1, out, side, 0);
+    CK(hipDeviceSynchronize());
+    snprintf(what, sizeof what, "px_to_chw %d f32 == (x - 0.5f) / 0.5f", side);
+    report_bitwise(what, ndiff_dev(out, dwant, n), 0);
+    for (void *p : {(void *)du, (void *)df, (void *)df255, (void *)dwant, (void *)d1, (void *)d0,
+                    (void *)ref, (void *)out})
+        CK(hipFree(p));
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--bench-bw")) {
         bench_read_bw();
@@ -1057,6 +1094,8 @@ int main(int argc, char **argv) {
     test_attn_kvt(4496, 562, 8, 0); /* pi05 prefix: the one-wave-per-16-rows kernel */
     test_attn_kvt_tail(4440, 555, 8); /* pi05 prefix, 43 prompt tokens */
     test_attn_kvt_tail(400, 605, 8);  /* pi05 denoise over that prefix (split S) */
+    test_px_to_chw(224);
+    test_px_to_chw(512);
 
     printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
