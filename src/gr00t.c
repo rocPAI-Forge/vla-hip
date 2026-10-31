@@ -360,7 +360,7 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
 /* lin_p for the ViT's hundreds of rows: all of them in one vk_gemm_packed_wide call. */
 static void lin_v(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
                   int N, int K, int T, const float *bias, int acc, int epi) {
-    if (vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi,
+    if (vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi, 0,
                             m->stream))
         lin_p(m, W, X, ldx, Y, ldy, N, K, T, bias, acc, epi);
 }

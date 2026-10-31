@@ -293,13 +293,17 @@ int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
 
 /*
- * vk_gemm_packed_ex on bf16 packed weights for any T, built for a few hundred
- * rows (VK_EPI_F32 or VK_EPI_GELU_BF16(_LUT)): blocks of 32 or 64 rows x 128
- * or 256 columns, X staged through LDS, weights read straight from memory.
- * Each output sums k in order. Needs N % 128 == 0, K % 64 == 0; -1 otherwise.
+ * vk_gemm_packed_ex on bf16 packed weights for any T, built for hundreds to a
+ * few thousand rows (VK_EPI_F32, VK_EPI_GELU_BF16(_LUT) or VK_EPI_F16): blocks
+ * of 32 or 64 rows x 128 or 256 columns, X staged through LDS, weights read
+ * straight from memory. Each output sums k in order, whatever the block shape.
+ * xo = 1 keeps rocWMMA's lane order, so the outputs equal vk_gemm_bf16_ex's
+ * (tiled, no K rotation) bitwise, at up to 25% more time; xo = 0 puts k in
+ * order in both lane halves. Needs N % 128 == 0, K % 64 == 0; -1 otherwise.
  */
 int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
-                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
+                        int K, int T, float beta, const float *bias, int epi, int xo,
+                        hipStream_t s);
 
 /*
  * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or

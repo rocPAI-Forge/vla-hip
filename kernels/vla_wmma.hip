@@ -601,7 +601,7 @@ template <> struct wfrag<uint8_t> {
  * PK_F32 and PK_GELU(_LUT) add bias[n] (when non-NULL) to the sum first;
  * PK_GELU writes bf16 gelu_tanh(sum + bias) (k_bias_gelu_bf16).
  */
-enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2, PK_GELU = 3, PK_GELU_LUT = 4 };
+enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2, PK_GELU = 3, PK_GELU_LUT = 4, PK_F16 = 5 };
 
 __device__ __forceinline__ uint16_t f2h_w(float x) {
     const __half h = __float2half_rn(x);
@@ -997,18 +997,35 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     }
 }
 
+/* ld_v16 in lds_v16's lane order (kx = 8 in lanes 16-31): global loads may swap by address. */
+__device__ __forceinline__ v16s ld_v16_kx(const uint16_t *p, int kx) {
+    const uint4 lo = *reinterpret_cast<const uint4 *>(p + kx);
+    const uint4 hi = *reinterpret_cast<const uint4 *>(p + (kx ^ 8));
+    v16s r;
+    const uint32_t w[8] = { lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w };
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        r[2 * i] = (short)(w[i] & 0xffffu);
+        r[2 * i + 1] = (short)(w[i] >> 16);
+    }
+    return r;
+}
+
 /*
- * Y[T][N] (+)= X[T][K] . W^T from packed bf16 W for T in the hundreds (the
- * ViT GEMMs). A block of NW waves owns FM * 16 rows and NW * FN 16-column
- * tiles; each wave keeps its FM x FN tiles in registers. X goes through LDS
- * 64 columns at a time (double buffered, one barrier per chunk) and feeds
- * every wave; each wave streams its weight fragments from memory into a ring
- * two k16 tiles ahead, so weights do not take LDS bandwidth. Rows past T read
- * row T - 1 and are not stored. Operands are in k order in both lane halves;
- * each output sums k in order. Epilogues as k_gemm_bf16_packed's PK_F32 /
- * PK_GELU(_LUT).
+ * Y[T][N] (+)= X[T][K] . W^T from packed bf16 W for T in the hundreds to
+ * thousands (the ViT GEMMs). A block of NW waves owns FM * 16 rows and
+ * NW * FN 16-column tiles; each wave keeps its FM x FN tiles in registers. X
+ * goes through LDS 64 columns at a time (double buffered, one barrier per
+ * chunk) and feeds every wave; each wave streams its weight fragments from
+ * memory into a ring two k16 tiles ahead, so weights do not take LDS
+ * bandwidth. Rows past T read row T - 1 and are not stored. k runs from 0 up;
+ * the operands are in k order in both lane halves, or with XO in rocWMMA's
+ * lane order (lds_v16x / ld_v16_kx), where every output matches
+ * k_gemm_bf16_tiled without the K rotation bitwise. Epilogues as
+ * k_gemm_bf16_packed's PK_F32 / PK_GELU(_LUT), and PK_F16: Y (fp16) =
+ * a + bias.
  */
-template <int FM, int FN, int NW, int EPI>
+template <int FM, int FN, int NW, int EPI, int XO>
 __global__ void __launch_bounds__(NW * 32)
     k_gemm_bf16_wide(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                      void *__restrict__ Yv, int ldy, int K, int T, float beta,
@@ -1018,7 +1035,7 @@ __global__ void __launch_bounds__(NW * 32)
     __shared__ __align__(16) uint16_t xs[2][BM * LDK];
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, c = lane & 15,
               rowg = lane >> 4;
-    const int r0 = blockIdx.x * BM, KT = K / 16, nch = K / BK;
+    const int r0 = blockIdx.x * BM, KT = K / 16, nch = K / BK, kx = (lane & 16) / 2;
     const int nt0 = (blockIdx.y * NW + wave) * FN;
     const uint16_t *pb[FN];
 #pragma unroll
@@ -1037,7 +1054,7 @@ __global__ void __launch_bounds__(NW * 32)
     for (int u = 0; u < PD; ++u)
 #pragma unroll
         for (int j = 0; j < FN; ++j)
-            b[u][j] = ld_v16(pb[j] + (size_t)u * 256);
+            b[u][j] = XO ? ld_v16_kx(pb[j] + (size_t)u * 256, kx) : ld_v16(pb[j] + (size_t)u * 256);
     v8f acc[FM][FN];
 #pragma unroll
     for (int i = 0; i < FM; ++i)
@@ -1061,7 +1078,8 @@ __global__ void __launch_bounds__(NW * 32)
             v16s a[FM];
 #pragma unroll
             for (int i = 0; i < FM; ++i)
-                a[i] = lds_v16n(xb + (i * 16 + c) * LDK + q * 16);
+                a[i] = XO ? lds_v16x(xb + (i * 16 + c) * LDK + q * 16, lane)
+                          : lds_v16n(xb + (i * 16 + c) * LDK + q * 16);
 #pragma unroll
             for (int i = 0; i < FM; ++i)
 #pragma unroll
@@ -1071,7 +1089,8 @@ __global__ void __launch_bounds__(NW * 32)
             const int kn = min(kt + PD, KT - 1);
 #pragma unroll
             for (int j = 0; j < FN; ++j)
-                b[slot][j] = ld_v16(pb[j] + (size_t)kn * 256);
+                b[slot][j] = XO ? ld_v16_kx(pb[j] + (size_t)kn * 256, kx)
+                                : ld_v16(pb[j] + (size_t)kn * 256);
         }
     }
 #pragma unroll
@@ -1088,6 +1107,13 @@ __global__ void __launch_bounds__(NW * 32)
                     if (row0 + 2 * e < T)
                         y[(size_t)(row0 + 2 * e) * ldy] = f2bf_w(
                             gelu_w(bias ? acc[i][j][e] + bv : acc[i][j][e], EPI == PK_GELU_LUT));
+            } else if constexpr (EPI == PK_F16) {
+                uint16_t *y = static_cast<uint16_t *>(Yv) + col;
+#pragma unroll
+                for (int e = 0; e < 8; ++e)
+                    if (row0 + 2 * e < T)
+                        y[(size_t)(row0 + 2 * e) * ldy] =
+                            f2h_w(bias ? acc[i][j][e] + bv : acc[i][j][e]);
             } else {
                 float *y = static_cast<float *>(Yv) + col;
                 float old[8];
@@ -2450,36 +2476,50 @@ extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx,
 }
 
 #if VLA_HAVE_WMMA
-template <int FM, int FN, int EPI>
+template <int FM, int FN, int EPI, int XO>
 static void launch_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                         int K, int T, float beta, const float *bias, hipStream_t s) {
     constexpr int NW = 4;
     const dim3 grid((unsigned)((T + FM * 16 - 1) / (FM * 16)), (unsigned)(N / (NW * FN * 16)));
-    k_gemm_bf16_wide<FM, FN, NW, EPI><<<grid, NW * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T, beta,
-                                                               bias);
+    k_gemm_bf16_wide<FM, FN, NW, EPI, XO><<<grid, NW * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T,
+                                                                   beta, bias);
 }
 
-template <int EPI>
+template <int EPI, int XO>
 static void launch_wide_cfg(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
                             int N, int K, int T, float beta, const float *bias, int cfg,
                             hipStream_t s) {
     if (cfg == 0)
-        launch_wide<4, 4, EPI>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
+        launch_wide<4, 4, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
     else if (cfg == 1)
-        launch_wide<4, 2, EPI>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
+        launch_wide<4, 2, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
     else
-        launch_wide<2, 2, EPI>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
+        launch_wide<2, 2, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
+}
+
+template <int XO>
+static void launch_wide_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
+                            int N, int K, int T, float beta, const float *bias, int epi, int cfg,
+                            hipStream_t s) {
+    if (epi == VK_EPI_GELU_BF16)
+        launch_wide_cfg<PK_GELU, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else if (epi == VK_EPI_GELU_BF16_LUT)
+        launch_wide_cfg<PK_GELU_LUT, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else if (epi == VK_EPI_F16)
+        launch_wide_cfg<PK_F16, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else
+        launch_wide_cfg<PK_F32, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
 }
 #endif
 
 extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y,
                                    int ldy, int N, int K, int T, float beta, const float *bias,
-                                   int epi, hipStream_t s) {
+                                   int epi, int xo, hipStream_t s) {
 #if VLA_HAVE_WMMA
     if (T < 1 || N < 128 || N % 128 || K < 64 || K % 64 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
-    const int gelu = epi == VK_EPI_GELU_BF16 || epi == VK_EPI_GELU_BF16_LUT;
-    if (epi != VK_EPI_F32 && (!gelu || beta != 0.0f))
+    const int other = epi == VK_EPI_GELU_BF16 || epi == VK_EPI_GELU_BF16_LUT || epi == VK_EPI_F16;
+    if (epi != VK_EPI_F32 && (!other || beta != 0.0f))
         return -1;
     static int env = -1;
     if (env < 0) {
@@ -2488,24 +2528,27 @@ extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx
     }
     /*
      * Waves of 64 x 64 (cfg 0), 64 x 32 (1) or 32 x 32 (2) outputs, 4 per
-     * block. Sustained on the ViT shapes at 512 rows: 3072 x 1024 93 / 105 /
-     * 104 us, 4096 x 1024 122 / 131 us for 1 / 0, 1024 x 4096 129 us for 2
-     * vs 134-146; at 256 rows 1 or 2 wins every shape. VLA_HIP_WIDE_CFG 1-3
-     * forces cfg 0-2.
+     * block. Sustained on GR00T's ViT shapes at 512 rows: 3072 x 1024 93 / 105
+     * / 104 us, 4096 x 1024 122 / 131 us for 1 / 0, 1024 x 4096 129 us for 2
+     * vs 134-146; at 256 rows 1 or 2 wins every shape. With xo (4
+     * v_permlanex16 per X fragment) 2 was fastest over a SmolVLA ViT layer in
+     * the engine at 1024, 2048 and 3072 rows (408 vs 446-554 us, 899 vs
+     * 944-952, 1362 vs 1467-1648). VLA_HIP_WIDE_CFG 1-3 forces cfg 0-2.
      */
-    int cfg = env >= 1 && env <= 3 ? env - 1 : N <= 1024 ? 2 : N < 4096 && T >= 512 ? 0 : 1;
+    int cfg = env >= 1 && env <= 3 ? env - 1
+              : xo || N <= 1024    ? 2
+              : N < 4096 && T >= 512 ? 0
+                                     : 1;
     if (cfg == 0 && N % 256)
         cfg = 1;
-    if (epi == VK_EPI_GELU_BF16)
-        launch_wide_cfg<PK_GELU>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
-    else if (epi == VK_EPI_GELU_BF16_LUT)
-        launch_wide_cfg<PK_GELU_LUT>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    if (xo)
+        launch_wide_epi<1>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     else
-        launch_wide_cfg<PK_F32>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_wide_epi<0>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
-    (void)bias; (void)epi; (void)s;
+    (void)bias; (void)epi; (void)xo; (void)s;
     return -1;
 #endif
 }

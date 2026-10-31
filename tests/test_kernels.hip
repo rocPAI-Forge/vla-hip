@@ -73,7 +73,7 @@ static void test_gemm(int T, int N, int K, int ldx, float beta, int f32) {
         rc = vk_pack_bf16(dw, dp, N, K, 0);
         if (!rc)
             rc = f32 == 4   ? vk_gemm_packed_wide(dp, dx, ldx, dy, N, N, K, T, beta, NULL,
-                                                  VK_EPI_F32, 0)
+                                                  VK_EPI_F32, 0, 0)
                  : f32 == 3 ? vk_gemm_packed_mid(dp, dx, ldx, dy, N, N, K, T, beta, NULL,
                                                  VK_EPI_F32, 0)
                             : vk_gemm_bf16_packed(dp, dx, ldx, dy, N, N, K, T, beta, 0);
@@ -421,10 +421,12 @@ static void test_mid_ex(int T, int N, int K) {
 
 /*
  * vk_gemm_packed_wide's bias epilogues == its plain sum + vk_residual_add (bias,
- * beta 1), + vk_bias_gelu_bf16 (GELU, and with the fp16 table) and + vk_bias,
- * bitwise.
+ * beta 1), + vk_bias_gelu_bf16 (GELU, and with the fp16 table) and + vk_bias
+ * (f32, and rounded to fp16), bitwise. With xo every output also equals
+ * vk_gemm_bf16_ex's on the unpacked weights (K must not be a power of two
+ * >= 2048, where the tiled kernel rotates its K start).
  */
-static void test_wide_ex(int T, int N, int K) {
+static void test_wide_ex(int T, int N, int K, int xo) {
     std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K), g((size_t)T * N);
     for (auto &v : w) v = to_bf16(frand() * 0.05f);
     for (auto &v : xb) v = to_bf16(frand());
@@ -433,27 +435,49 @@ static void test_wide_ex(int T, int N, int K) {
     for (auto &v : b) v = frand() * 0.5f;
     float *sc;
     uint16_t *p = (uint16_t *)pack_dev(w, N, K, 0, &sc), *dx = dev(xb);
-    uint16_t *g1 = dev(g), *g2 = dev(g), *l1 = dev(g), *l2 = dev(g);
+    uint16_t *g1 = dev(g), *g2 = dev(g), *l1 = dev(g), *l2 = dev(g), *h1 = dev(g);
     float *db = dev(b), *tmp = dev(y0), *y1 = dev(y0), *y2 = dev(y0), *z1 = dev(y0);
-    int rc = vk_gemm_packed_wide(p, dx, K, tmp, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+    int rc = vk_gemm_packed_wide(p, dx, K, tmp, N, N, K, T, 0.f, NULL, VK_EPI_F32, xo, 0);
     vk_residual_add(y2, N, tmp, N, db, T, N, 0);
     vk_bias_gelu_bf16(tmp, db, g2, T, N, 0, 0);
     vk_bias_gelu_bf16(tmp, db, l2, T, N, 1, 0);
     vk_bias(tmp, db, T, N, N, 0);
-    rc |= vk_gemm_packed_wide(p, dx, K, y1, N, N, K, T, 1.f, db, VK_EPI_F32, 0);
-    rc |= vk_gemm_packed_wide(p, dx, K, z1, N, N, K, T, 0.f, db, VK_EPI_F32, 0);
-    rc |= vk_gemm_packed_wide(p, dx, K, g1, N, N, K, T, 0.f, db, VK_EPI_GELU_BF16, 0);
-    rc |= vk_gemm_packed_wide(p, dx, K, l1, N, N, K, T, 0.f, db, VK_EPI_GELU_BF16_LUT, 0);
+    rc |= vk_gemm_packed_wide(p, dx, K, y1, N, N, K, T, 1.f, db, VK_EPI_F32, xo, 0);
+    rc |= vk_gemm_packed_wide(p, dx, K, z1, N, N, K, T, 0.f, db, VK_EPI_F32, xo, 0);
+    rc |= vk_gemm_packed_wide(p, dx, K, g1, N, N, K, T, 0.f, db, VK_EPI_GELU_BF16, xo, 0);
+    rc |= vk_gemm_packed_wide(p, dx, K, l1, N, N, K, T, 0.f, db, VK_EPI_GELU_BF16_LUT, xo, 0);
+    rc |= vk_gemm_packed_wide(p, dx, K, h1, N, N, K, T, 0.f, db, VK_EPI_F16, xo, 0);
     CK(hipDeviceSynchronize());
+    std::vector<float> z(y0.size());
+    CK(hipMemcpy(z.data(), tmp, z.size() * 4, hipMemcpyDeviceToHost));
+    CK(hipMemcpy(g.data(), h1, g.size() * 2, hipMemcpyDeviceToHost));
+    size_t nh = 0;
+    for (size_t i = 0; i < z.size(); ++i) {
+        const __half h = __float2half_rn(z[i]);
+        nh += *reinterpret_cast<const uint16_t *>(&h) != g[i];
+    }
+    size_t n = ndiff_dev(y1, y2, y0.size()) + ndiff_dev(z1, tmp, y0.size()) +
+               ndiff_dev(g1, g2, g.size()) + ndiff_dev(l1, l2, g.size()) + nh;
+    if (xo) {
+        uint16_t *dw = dev(w), *t16 = dev(g);
+        float *t1 = dev(y0), *t0 = dev(y0);
+        const int epis[3] = { VK_EPI_GELU_BF16, VK_EPI_GELU_BF16_LUT, VK_EPI_F16 };
+        const uint16_t *wide16[3] = { g1, l1, h1 };
+        rc |= vk_gemm_bf16_ex(dw, dx, K, t1, N, N, K, T, 1.f, db, VK_EPI_F32, 0);
+        rc |= vk_gemm_bf16_ex(dw, dx, K, t0, N, N, K, T, 0.f, db, VK_EPI_F32, 0);
+        n += ndiff_dev(t1, y1, y0.size()) + ndiff_dev(t0, z1, y0.size());
+        for (int e = 0; e < 3; ++e) {
+            rc |= vk_gemm_bf16_ex(dw, dx, K, t16, N, N, K, T, 0.f, db, epis[e], 0);
+            n += ndiff_dev(t16, wide16[e], g.size());
+        }
+        CK(hipFree(dw)); CK(hipFree(t16)); CK(hipFree(t1)); CK(hipFree(t0));
+    }
     char what[96];
-    snprintf(what, sizeof what, "wide_ex T=%d N=%d K=%d", T, N, K);
-    report_bitwise(what,
-                   ndiff_dev(y1, y2, y0.size()) + ndiff_dev(z1, tmp, y0.size()) +
-                       ndiff_dev(g1, g2, g.size()) + ndiff_dev(l1, l2, g.size()),
-                   rc);
+    snprintf(what, sizeof what, "wide_ex%s T=%d N=%d K=%d", xo ? " (= tiled)" : "", T, N, K);
+    report_bitwise(what, n, rc);
     CK(hipFree(p)); CK(hipFree(dx)); CK(hipFree(g1)); CK(hipFree(g2)); CK(hipFree(l1));
-    CK(hipFree(l2)); CK(hipFree(db)); CK(hipFree(tmp)); CK(hipFree(y1)); CK(hipFree(y2));
-    CK(hipFree(z1));
+    CK(hipFree(l2)); CK(hipFree(h1)); CK(hipFree(db)); CK(hipFree(tmp)); CK(hipFree(y1));
+    CK(hipFree(y2)); CK(hipFree(z1));
 }
 
 /* vk_attn_f32 (bf16 out) vs vk_gqa_attn_f32 (+ causal) in f32, per batch copy. */
@@ -617,7 +641,7 @@ static void bench_wq(int T, int N, int K) {
         if ((q == 2 && !plain) || (q == 3 && !mid) || (q == 4 && T <= 64) || (q < 2 && T > 192))
             continue;
         auto run = [&](int i) {
-            if (q == 4) vk_gemm_packed_wide(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+            if (q == 4) vk_gemm_packed_wide(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0, 0);
             else if (q == 3) vk_gemm_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
             else if (q == 2) vk_gemm_bf16(wu[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
             else if (q) vk_gemm_i8_packed(qp[i % copies], ds, dx, K, dy, N, N, K, T, 0.f, 0);
@@ -1093,6 +1117,7 @@ int main(int argc, char **argv) {
     test_gemm(530, 2560, 64, 64, 1.f, 4);     /* one chunk, partial row block */
     test_gemm(300, 2304, 128, 192, 0.f, 4);
     test_gemm(77, 384, 192, 256, 1.f, 4);
+    test_gemm(1024, 768, 3072, 3072, 1.f, 4); /* SmolVLA ViT fc2 */
     test_gemm_i8(50, 2560, 1024, 0.f);
     test_gemm_i8(50, 1024, 4096, 1.f);
     test_gemm_i8(7, 48, 64, 0.f);
@@ -1112,9 +1137,12 @@ int main(int argc, char **argv) {
     test_mid_ex(148, 10240, 512);
     test_mid_ex(80, 1024, 384);
     test_mid_ex(148, 2048, 8192);
-    test_wide_ex(512, 1024, 1024);
-    test_wide_ex(200, 4096, 1024);
-    test_wide_ex(520, 3072, 256);
+    test_wide_ex(512, 1024, 1024, 0);
+    test_wide_ex(200, 4096, 1024, 0);
+    test_wide_ex(520, 3072, 256, 0);
+    test_wide_ex(2048, 2304, 768, 1); /* SmolVLA ViT qkv, two views */
+    test_wide_ex(1024, 768, 3072, 1); /* fc2 */
+    test_wide_ex(300, 3072, 1024, 1);
     test_attn_f32(256, 256, 16, 16, 64, 0, 2); /* GR00T vision, 2 views */
     test_attn_f32(148, 148, 16, 8, 128, 1, 1); /* LM */
     test_attn_f32(148, 148, 32, 32, 64, 0, 1); /* VL self-attention */
