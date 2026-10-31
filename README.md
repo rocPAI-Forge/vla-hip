@@ -57,7 +57,9 @@ VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 For GR00T N1.7, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 72.6 ms
 BF16 with the 40-action chunk (61.4 ms with int8 DiT weights), against 80.7 ms
-for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run:
+for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run. FlashRT has no
+GR00T N1.7 path for gfx1151, so there is no FlashRT number on this chip to
+compare with:
 [docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-726-ms-measured-614-with-int8-dit-50-ms-floor).
 
 BF16 is the default. Int8 expert weights are opt-in for all three models (for

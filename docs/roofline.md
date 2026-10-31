@@ -399,7 +399,11 @@ On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 24.2 ms per step, horizon 16), against vla-hip's 15.5 / 17.2 / 9.9 ms (7.1
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
-vla.cpp on this CPU (16 threads) takes 528 ms (vision 213 ms).
+There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
+frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
+2026-10-29, the AMD routes are CDNA3 and CDNA4 only), so every FlashRT figure
+here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
+528 ms (vision 213 ms).
 
 Left to the floor: the prefix (17.2 ms against 11.1) streams its weights at
 145-180 GB/s instead of ~230 and overlaps them only partly with the WMMAs; the
