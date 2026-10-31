@@ -6,9 +6,9 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 
 ## Results
 
-Times are in ms, batch 1, and exclude model load. The phase breakdown comes
-from one `bench/bench.sh` run on `39332b5`, before the tiled GEMM epilogue fix
-(end to end 36.2 / 48.8 ms then). A "view" is one camera image: `front` uses one real
+Times are in ms, batch 1, and exclude model load. The GPU phases are eager
+runs on `87163f8` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
+CPU split comes from one `bench/bench.sh` run on `39332b5`. A "view" is one camera image: `front` uses one real
 front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
 ### End-to-end latency
@@ -18,17 +18,17 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | GPU, int8 expert | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|------------------|---------------------------|---------|
-| front  | 1 | **36.1** | 33.8 | 267.7 | **7.4x** |
-| rand2v | 2 | **48.1** | 45.7 | 548.4 | **11.4x** |
+| front  | 1 | **35.2** | 32.8 | 267.7 | **7.6x** |
+| rand2v | 2 | **47.1** | 44.5 | 548.4 | **11.7x** |
 
 The int8 column is the opt-in `VLA_HIP_EXPERT_I8=1` (W8A16 expert GEMMs, same
 gate bar; see the gate table below); the speedup column is the BF16 default.
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 7.4-8.8x for one camera and 10.4-11.5x for two.
-GPU: 2026-10-31 on `e799277`, p50 of 30 replays with no other process on
+those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.8x for two.
+GPU: 2026-10-31 on `87163f8`, p50 of 30 replays with no other process on
 `/dev/kfd` and the GPU idle for 15 s before each run (median of 3 runs; they
-agree within 0.1 ms).
+agree within 0.2 ms).
 
 ### Phase breakdown
 
@@ -51,12 +51,12 @@ How each side is split:
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 9.6 (26%) | 135.6 (51%) | 14.1x | 18.6 (38%) | 342.4 (62%) | 18.4x |
-| prefix (LM over image + text + state) | 6.8 (18%) | 32.3 (12%) | 4.8x | 9.7 (20%) | 67.7 (12%) | 7.0x |
-| denoise (10 flow-matching steps) | 20.3 (55%) | 99.7 (37%) | 4.9x | 20.8 (42%) | 138.1 (25%) | 6.6x |
-| **sum of phases** | **36.8** | **267.6** | 7.3x | **49.1** | **548.2** | 11.2x |
-| graph launch saving | -0.6 | | | -0.3 | | |
-| **end-to-end (HIP graph)** | **36.2** | | **7.4x** | **48.8** | | **11.2x** |
+| vision (SigLIP) | 8.4 (23%) | 135.6 (51%) | 16.2x | 16.8 (35%) | 342.4 (62%) | 20.4x |
+| prefix (LM over image + text + state) | 7.0 (20%) | 32.3 (12%) | 4.6x | 10.0 (21%) | 67.7 (12%) | 6.8x |
+| denoise (10 flow-matching steps) | 20.3 (57%) | 99.7 (37%) | 4.9x | 20.9 (44%) | 138.1 (25%) | 6.6x |
+| **sum of phases** | **35.7** | **267.6** | 7.5x | **47.7** | **548.2** | 11.5x |
+| graph launch saving | -0.6 | | | -0.6 | | |
+| **end-to-end (HIP graph)** | **35.2** | | **7.6x** | **47.1** | | **11.7x** |
 
 With the int8 expert the denoise phase is 18.1 ms (1 camera) and 18.6 ms (2
 cameras); vision and prefix do not change.
@@ -64,11 +64,11 @@ cameras); vision and prefix do not change.
 How to read it:
 
 - **Vision** is compute bound and grows with the number of cameras: about
-  9-10 ms per camera on GPU and 140-210 ms per camera on CPU. It is the
-  largest phase on CPU and gets the largest speedup, 14-19x.
+  8.4 ms per camera on GPU and 140-210 ms per camera on CPU. It is the
+  largest phase on CPU and gets the largest speedup, 16-20x.
 - **Prefix** grows with the token count: each camera adds 64 image tokens, so
   1 camera gives 113 tokens and 2 cameras give 177. Both sides scale the same
-  way, so the speedup stays at about 5-6x.
+  way, so the speedup stays at about 5-7x.
 - **Denoise** is the largest phase on GPU but gets the smallest speedup,
   4.9-6.6x. It barely depends on the cameras, because they only lengthen the
   KV cache it attends to. It streams about 1.87 GB of bf16 expert weights per
@@ -102,40 +102,42 @@ observation to the host action chunk.
 
 | VLA-HWBench configuration | VLA-HWBench, Halo | VLA-HWBench, Thor | vla-hip, 3 cameras, vs VLA-HWBench Halo |
 |---------------|----------:|-----------:|------------------------------------:|
-| eager (reference) | 140 | 191 | 2.30x |
-| torch.compile reduce-overhead | 109 | 66.4 | 1.79x |
-| torch.compile max-autotune | 77.7 | 71.9 | 1.28x |
-| vla-hip, HIP graph, LeRobot's 48-token prompt | **60.8** (int8 expert 58.6) | | |
+| eager (reference) | 140 | 191 | 2.39x |
+| torch.compile reduce-overhead | 109 | 66.4 | 1.86x |
+| torch.compile max-autotune | 77.7 | 71.9 | 1.33x |
+| vla-hip, HIP graph, LeRobot's 48-token prompt | **58.5** (int8 expert 56.2) | | |
 
 | phase, ms | vision | prefix | denoise | total |
 |-----------|-------:|-------:|--------:|------:|
 | VLA-HWBench, Halo, eager | 40.8 | 10.9 | 87.5 | 140 |
-| vla-hip, eager with phase events | 28.1 | 12.3 | 21.2 | 61.6 |
-| vla-hip, same, int8 expert | 28.1 | 12.3 | 18.9 | 59.3 |
+| vla-hip, eager with phase events | 25.4 | 12.6 | 21.3 | 59.3 |
+| vla-hip, same, int8 expert | 25.4 | 12.6 | 18.9 | 56.9 |
 
-- On this chip vla-hip is 28% faster than torch.compile and now also beats
-  VLA-HWBench's best Thor number (66.4 ms) by 9% (13% with the int8 expert).
-  Vision is still the weakest phase: for 3 cameras it is only 1.45x faster
-  than PyTorch eager. Its tiled GEMMs run at about 27 TFLOP/s against the
-  ~46 TFLOP/s that WMMA sustains, with LDS busy for most of each GEMM.
+- On this chip vla-hip is 33% faster than torch.compile and beats
+  VLA-HWBench's best Thor number (66.4 ms) by 13% (18% with the int8 expert).
+  Vision is still the weakest phase: for 3 cameras it is only 1.6x faster
+  than PyTorch eager. Its GEMMs (`vk_gemm_packed_wide`, see "Kernel
+  choices") run at about 32 TFLOP/s against the ~46 TFLOP/s that WMMA
+  sustains.
   (pi0.5's vision is 5.5x faster than LeRobot's, but LeRobot runs that tower
   in FP32.)
 - The prefix / denoise boundary differs between the two: vla-hip reprojects
   the prefix K/V for the cross-attention layers once, in the prefix phase, and
   LeRobot does it in every denoise step. Compare vision and the totals only.
 - The prompt is LeRobot's padded length, 48 tokens (the 11 `rand2v` ids
-  tiled): the same time as at 11 tokens (60.8 ms both), since the prefix stays
-  in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
+  tiled): the same time as at 11 tokens (60.8 ms both on `39332b5`), since
+  the prefix stays in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
   in VLA-HWBench's Halo run).
 
-vla-hip: 2026-10-29 on `39332b5`, p50 of 50 graph replays, each run kept only
-if no other process had `/dev/kfd` open from start to end (min of 3 such runs;
-they agree within 0.1 ms); phases from 20 eager runs. The third camera is a
-copy of the first `rand2v` image. The same protocol puts the previous build,
-`6dee57a`, at 65.6 ms: the 69.4 ms recorded for it on 2026-10-28 was taken
-without the per-run check while other GPU jobs came and went on this machine,
-so the like-for-like gain of the 2026-10-29 work is 65.6 -> 60.8 ms (-7%),
-58.6 ms with the int8 expert (-11%).
+vla-hip: 2026-10-31 on `87163f8`, p50 of 30 graph replays with no other
+process on `/dev/kfd` and the GPU idle for 15 s before each run (median of 3
+runs); phases from 20 eager runs. The third camera is a copy of the first
+`rand2v` image. Measured the same way, the build before (`ba2cc82`) takes
+60.1 ms (int8 expert 57.7). On 2026-10-29, keeping only runs with no other
+process on `/dev/kfd` but without the idle time (min of 3 runs), `39332b5`
+measured 60.8 ms (58.6) and `6dee57a` 65.6 ms; the 69.4 ms recorded for
+`6dee57a` on 2026-10-28 was taken while other GPU jobs came and went on this
+machine.
 
 ### LIBERO closed loop
 
@@ -184,11 +186,15 @@ measurable.
 | opt-in int8 expert (`VLA_HIP_EXPERT_I8=1`, W8A16, gated) | 34.0 | 46.4 |
 | tiled GEMM epilogue: one store loop per output kind, no read of Y at beta = 0 (bitwise) | 36.1 | 48.1 |
 | the same with the int8 expert | 33.8 | 45.7 |
+| vision GEMMs on `vk_gemm_packed_wide`: packed weights read straight into registers, rocWMMA's lane order (bitwise) | 35.2 | 47.1 |
+| the same with the int8 expert | 32.8 | 44.5 |
 
 Rows from the denoise round on were measured with the clean-run check
 (2026-10-29); the previous build measures 39.8 / 53.0 the same way, as
 recorded above it. The epilogue rows (2026-10-31) also idle the GPU for 15 s
-before each run; the build before measures 36.3 / 48.8 that way.
+before each run; the build before measures 36.3 / 48.8 that way. The wide
+GEMM rows were measured alongside the build before them: 36.2 / 48.3 (int8
+33.9 / 45.9).
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 
@@ -196,12 +202,11 @@ before each run; the build before measures 36.3 / 48.8 that way.
 |--------|--------|-------|------|
 | `k_gemm_bf16_packed<8,4,1>`, f32 out | 5.1 | 641 | denoise o / down GEMMs (N = 480), 8 us each |
 | `k_gemm_bf16_packed<8,4,1>`, SwiGLU epilogue | 4.7 | 320 | denoise gate / up (N = 2560), 14.6 us |
-| `k_gemm_bf16_tiled<64,64,32,16,64,0>` | 4.3 | 36 | vision qkv / o / fc1, one LDS buffer |
+| `k_gemm_bf16_wide<2,2,4,*,1>` | 4.9 | 48 | vision qkv / o / fc1 / fc2, ~35 TFLOP/s (on the tiled kernel 6.0 ms, ~29) |
 | `k_gemm_bf16_packed<8,4,1>`, RoPE epilogue | 2.9 | 320 | denoise q (cross) / qkv (self), 9.1 us |
 | `k_gemm_bf16_packed<4,8,*>` | 4.6 | 125 | prefix LM (T = 113) |
 | `k_attn_kv16<8>` | 2.7 | 351 | denoise self / cross attention, 7.7 us (was 10) |
 | `k_flash_attn16<8>` | 2.2 | 12 | vision attention, 1024 x 1024 x 12 heads, ~19 TFLOP/s |
-| `k_gemm_bf16_tiled<128,128,64,32,64,0>` | 2.1 | 12 | vision fc2 (K = 3072); with the vision row above ~28 TFLOP/s |
 | `k_rmsnorm` | 1.6 | 713 | |
 | `k_gemm_f32_rows<8,4>` | 1.1 | 73 | action / time MLP (with bias / SiLU / Euler epilogues), prefix K/V reprojection |
 
@@ -220,15 +225,23 @@ which is also why the int8 expert gains only ~2.3 ms here.
   16 x 16 WMMA B fragment is one contiguous 512 B read, and the tiles of one
   column block are adjacent. Rows go in chunks of 128 (two 128-row passes beat
   one 192-row pass, because the second pass hits the MALL).
-- **Tiled GEMM** (`k_gemm_bf16_tiled`). LDS double buffer by default; the
-  SmolVLA tower uses the one-buffer variant (`DB = 0`: half the LDS, so more
-  blocks per WGP, for one extra barrier per K step), which is 13-17% faster
-  there. Tiles per shape: qkv and fc1 96 x 128 from T = 2048, 64 x 64 / BK 64
-  below; o 64 x 64 / BK 64; fc2 (K = 3072, N = 768) 128 x 128 / BK 64 at
-  T = 1024 and 64 x 128 / BK 64 above, because with that long K and narrow N
-  the block count sets the time. The epilogue takes a bias and writes one of: f32 with residual
-  (`Y + (acc + b)`, the CPU graph's order), GELU-tanh to bf16, or fp16. The
-  vision tower uses all three and skips the separate bias / GELU passes.
+- **Vision GEMMs** (`vk_gemm_packed_wide` with `xo = 1`). The tower's
+  weights are packed at load like the LM's. A block of 4 waves owns 32 rows x
+  128 columns and each wave 2 x 2 output fragments; X goes through LDS 64
+  columns at a time and feeds the four waves, and the weights go from memory
+  straight into registers two k16 tiles ahead (the tiled kernel staged both
+  operands in LDS). The X fragments come through `lds_v16x` and the weight
+  loads swap the lane halves' 16-byte reads, so every operand keeps
+  rocWMMA's lane order and the outputs equal the tiled kernel's bit for bit:
+  the tower's K (768 / 3072) is not a power of two, so the tiled kernel never
+  rotated its K start. 32 x 32 waves were the fastest over a layer at every
+  camera count: 408 / 899 / 1362 us for 1 / 2 / 3 cameras against 504 /
+  1003 / 1491 on the tiled kernel. The epilogue takes a bias and writes one
+  of: f32 with residual (`Y + (acc + b)`, the CPU graph's order), GELU-tanh
+  to bf16, or fp16. The tower uses all three and skips the separate bias /
+  GELU passes. `VLA_HIP_BLAS` and `VLA_HIP_ATTN_F32` keep the unpacked
+  weights on the tiled kernel (`k_gemm_bf16_tiled`, one LDS buffer for these
+  shapes).
 - **Vision attention** (`vk_flash_attn16`). fp16 Q/K/V straight from the qkv
   GEMM epilogue. Each 64-key tile is staged once per block: K with 16-byte
   copies, V transposed (lanes walk keys, so the 2-byte stores are contiguous),
@@ -315,15 +328,25 @@ which is also why the int8 expert gains only ~2.3 ms here.
 - Grouped block order in the tiled GEMM (8 row tiles per group, so resident
   blocks share X and W tiles in L2): at most 3% at the vision shapes. MALL
   traffic is not the limit there; LDS is (busy 77-90% of the kernel).
+- The wide vision GEMM with k in order in both lane halves (`xo = 0`, as
+  GR00T's tower runs it, where it is 20-25% faster per GEMM than `xo = 1`):
+  not bitwise, and on 24 chunks from recorded LIBERO requests (8 requests x 3
+  noise seeds) the arm actions moved twice as far from vla.cpp's (1 - cos
+  3.8e-5 vs 1.9e-5, worst max|d| 2.4e-2 vs 1.6e-2), as far as from the tiled
+  kernel's.
+- Other ways to keep rocWMMA's lane order for X, timed on GR00T's shapes:
+  both lane halves reading the same 32 bytes and swapping with `v_cndmask`
+  (`lds_v16`) spilled the 64 x 64 waves (qkv 328 vs 116 us); swapping the
+  halves' load addresses (no LDS broadcast) was no faster than `lds_v16x` on
+  qkv and 1.7x slower on the 1024-wide GEMMs.
 
 ## Next candidates
 
-- Vision GEMM main loop (about 27 TFLOP/s): LDS is the limit. With the old
-  64 x 64 / 32 x 16 tiles it was busy for 77-90% of each GEMM, about 40% of
-  that counted as bank-conflict cycles (`SQC_LDS_IDX_ACTIVE`,
-  `SQC_LDS_BANK_CONFLICT`). Wave tiles that reuse each LDS operand for more
-  WMMAs need registers that cost blocks per WGP at T = 1024-3072. Bitwise as
-  long as the k order stays.
+- Vision GEMMs (32-36 TFLOP/s on `vk_gemm_packed_wide`): with the weights
+  out of LDS, the 4 `v_permlanex16` per X fragment that keep rocWMMA's lane
+  order take VALU issue slots next to the WMMAs. X staged in LDS already
+  swapped per lane half would need per-half addresses (no broadcast, twice
+  the LDS bytes). Bitwise as long as the lane order and the k order stay.
 - fc2-style long-K vision GEMMs: in-block split-K (two wave groups on halves of
   each K tile, LDS reduction) to raise arithmetic intensity per LDS load. It
   changes the summation order.
@@ -348,6 +371,7 @@ which is also why the int8 expert gains only ~2.3 ms here.
 | `VLA_HIP_BLAS=1` | all GEMMs through hipBLAS (reference path) |
 | `VLA_HIP_ATTN_F32=1` | f32 attention (hipBLAS strided GEMM + softmax) |
 | `VLA_HIP_PACKED_CFG=1..3` | alternate packed-GEMM tile shapes for T <= 64 |
+| `VLA_HIP_WIDE_CFG=1..3` | force the vision GEMM's wave tile (`vk_gemm_packed_wide`: 64x64, 64x32, 32x32 outputs) |
 | `VLA_HIP_TILED_CFG=1..29` | force a tiled-GEMM config (`vk_gemm_bf16_ldw`; 1-4: 64x128, 128x64, 128x128, 64x64; 24-29 use one LDS buffer) |
 | `VLA_HIP_ATTN_WAVES=4/8/12` | waves per block in `vk_attn_kv16` |
 | `VLA_HIP_FA_WAVES=4` | 4-wave blocks in `vk_flash_attn16` (default 8) |

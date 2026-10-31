@@ -246,6 +246,18 @@ shape). With one view (256 rows) the margin is larger in those runs: 61 vs
 scratch (3x and 1.5x slower); on fc1, 64x64 waves, 32-column chunks and
 8-wave or 2-wave blocks were 8-28% slower.
 
+With `xo = 1` the kernel keeps rocWMMA's lane order instead (X fragments
+through `lds_v16x`, the weight loads swapping the lane halves' 16-byte
+reads), and every output equals the tiled kernel's without the K rotation
+bit for bit. On these shapes that costs 20-25% per GEMM: the 4
+`v_permlanex16` per X fragment take VALU issue slots next to the WMMAs (qkv
+116 vs 92 us, fc1 163 vs 141). It buys nothing measurable here: on 51 chunks
+from 17 recorded LIBERO requests (3 noise seeds each) the mean arm
+max|delta| to vla.cpp is 2.9e-3 in k order, 3.0e-3 in rocWMMA's order and
+3.0e-3 for the tiled kernel with the K rotation. SmolVLA's tower runs with
+`xo = 1`, where k order moved the actions twice as far from vla.cpp
+([smolvla.md](smolvla.md#tried-and-dropped)).
+
 ### Ledger (front set, 2 views)
 
 Totals are eager up to the HIP graph row; phases are eager (`--phase`).

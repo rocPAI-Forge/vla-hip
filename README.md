@@ -27,9 +27,9 @@ numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
 | model | cameras | HIP p50 | vla.cpp CPU | speedup |
 |-------|---------|---------|-------------|---------|
-| SmolVLA | 1 | 36.1 ms | 267.7 ms | 7.4x |
-| SmolVLA | 2 | 48.1 ms | 548.4 ms | 11.4x |
-| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 45.7 ms | 548.4 ms | 12.0x |
+| SmolVLA | 1 | 35.2 ms | 267.7 ms | 7.6x |
+| SmolVLA | 2 | 47.1 ms | 548.4 ms | 11.7x |
+| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 44.5 ms | 548.4 ms | 12.3x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
 | GR00T N1.7 | 2 | 72.6 ms | 528 ms | 7.3x |
@@ -50,7 +50,7 @@ and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
 in 165 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
 200-token padded prompt). SmolVLA with 3 cameras and LeRobot's 48-token prompt takes
-60.8 ms in vla-hip (58.6 ms with the int8 expert), 77.7 ms with torch.compile in
+58.5 ms in vla-hip (56.2 ms with the int8 expert), 77.7 ms with torch.compile in
 VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
