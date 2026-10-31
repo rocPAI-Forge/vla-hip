@@ -27,13 +27,13 @@ numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
 | model | cameras | HIP p50 | vla.cpp CPU | speedup |
 |-------|---------|---------|-------------|---------|
-| SmolVLA | 1 | 36.2 ms | 267.7 ms | 7.4x |
-| SmolVLA | 2 | 48.8 ms | 548.4 ms | 11.2x |
-| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 46.4 ms | 548.4 ms | 11.8x |
+| SmolVLA | 1 | 36.1 ms | 267.7 ms | 7.4x |
+| SmolVLA | 2 | 48.1 ms | 548.4 ms | 11.4x |
+| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 45.7 ms | 548.4 ms | 12.0x |
 | pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
-| GR00T N1.7 | 2 | 78.5 ms | 528 ms | 6.7x |
-| GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 67.4 ms | 528 ms | 7.8x |
+| GR00T N1.7 | 2 | 75.6 ms | 528 ms | 7.0x |
+| GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 64.6 ms | 528 ms | 8.2x |
 
 SmolVLA and GR00T N1.7 replay a HIP graph; pi0.5 launches its kernels eagerly
 (no graph path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action
@@ -55,10 +55,10 @@ VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
 For GR00T N1.7, VLA-HWBench measured the authors' PyTorch on this chip at
-297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 78.5 ms
-BF16 with the 40-action chunk (67.4 ms with int8 DiT weights), against 80.7 ms
+297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 75.6 ms
+BF16 with the 40-action chunk (64.6 ms with int8 DiT weights), against 80.7 ms
 for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run:
-[docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-785-ms-measured-674-with-int8-dit-50-ms-floor).
+[docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-756-ms-measured-646-with-int8-dit-50-ms-floor).
 
 BF16 is the default. Int8 expert weights are opt-in for all three models (for
 GR00T N1.7 the DiT GEMM weights): action error vs CPU is ~1.6× BF16's for

@@ -6,8 +6,9 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 
 ## Results
 
-All numbers below come from one `bench/bench.sh` run. Times are in ms, batch 1,
-and exclude model load. A "view" is one camera image: `front` uses one real
+Times are in ms, batch 1, and exclude model load. The phase breakdown comes
+from one `bench/bench.sh` run on `39332b5`, before the tiled GEMM epilogue fix
+(end to end 36.2 / 48.8 ms then). A "view" is one camera image: `front` uses one real
 front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
 ### End-to-end latency
@@ -17,16 +18,17 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | GPU, int8 expert | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|------------------|---------------------------|---------|
-| front  | 1 | **36.2** | 34.0 | 267.7 | **7.4x** |
-| rand2v | 2 | **48.8** | 46.4 | 548.4 | **11.2x** |
+| front  | 1 | **36.1** | 33.8 | 267.7 | **7.4x** |
+| rand2v | 2 | **48.1** | 45.7 | 548.4 | **11.4x** |
 
 The int8 column is the opt-in `VLA_HIP_EXPERT_I8=1` (W8A16 expert GEMMs, same
 gate bar; see the gate table below); the speedup column is the BF16 default.
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 7.4-8.7x for one camera and 10.2-11.4x for two.
-GPU: 2026-10-29 on `39332b5`, p50 of 30 replays, kept only when no other
-process had `/dev/kfd` open (min of 3 such runs; they agree within 0.1 ms).
+those ranges the speedup is 7.4-8.8x for one camera and 10.4-11.5x for two.
+GPU: 2026-10-31 on `e799277`, p50 of 30 replays with no other process on
+`/dev/kfd` and the GPU idle for 15 s before each run (median of 3 runs; they
+agree within 0.1 ms).
 
 ### Phase breakdown
 
@@ -180,9 +182,13 @@ measurable.
 | vision GEMMs: one-LDS-buffer tiles chosen per shape and camera count (bitwise) | 39.8 | 53.0 |
 | denoise: attention with per-wave transposed V in LDS and the next tile's K / V / mask prefetched; expert GEMM epilogues for SwiGLU (gate / up rows interleaved by 8) and RoPE + q / K / V / fp16 stores (q / k rows reordered per head); f32 GEMM epilogues for the bias / SiLU / Euler steps; 8x8 f32 patch-embed tile (all bitwise) | 36.2 | 48.8 |
 | opt-in int8 expert (`VLA_HIP_EXPERT_I8=1`, W8A16, gated) | 34.0 | 46.4 |
+| tiled GEMM epilogue: one store loop per output kind, no read of Y at beta = 0 (bitwise) | 36.1 | 48.1 |
+| the same with the int8 expert | 33.8 | 45.7 |
 
-The last two rows were measured with the clean-run check (2026-10-29); the
-previous build measures 39.8 / 53.0 the same way, as recorded above it.
+Rows from the denoise round on were measured with the clean-run check
+(2026-10-29); the previous build measures 39.8 / 53.0 the same way, as
+recorded above it. The epilogue rows (2026-10-31) also idle the GPU for 15 s
+before each run; the build before measures 36.3 / 48.8 that way.
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 
