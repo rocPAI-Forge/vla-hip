@@ -141,7 +141,7 @@ The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
 
-## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 75.6 ms measured (64.6 with int8 DiT), 50 ms floor
+## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 72.6 ms measured (61.4 with int8 DiT), 50 ms floor
 
 ![gr00t n1.7 roofline](img/gr00tn1d7_roofline.svg)
 
@@ -158,25 +158,24 @@ with 2 images and a task string.
 
 | part | weights (BF16) | floor | GEMMs, plan | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|------------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 18.8 ms | compute (ViT GEMMs ~55% of WMMA; f32 attention 2.9 ms) |
-| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 17.1 ms | weights (mid-T GEMMs at 145-180 GB/s) |
-| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.5 / 28.4 ms | DRAM (packed GEMMs at 191-209 GB/s) |
-| **total** | | **50.3 ms** | **62.6 ms** | **75.6 / 64.6 ms** | |
+| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 15.5 ms | compute (ViT GEMMs ~71% of WMMA; f32 attention 2.9 ms) |
+| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 17.2 ms | weights (mid-T GEMMs at 145-180 GB/s) |
+| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.5 / 28.6 ms | DRAM (packed GEMMs at 191-209 GB/s) |
+| **total** | | **50.3 ms** | **62.6 ms** | **72.6 / 61.4 ms** | |
 
 Floor and plan: `python3 bench/roofline/roofline.py <gguf> --views 2 --measure
 tests/test_kernels` (GEMMs only; the plan column timed the prefix shapes on
 warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
 iterations, median of 3 runs, 15 s idle before each run). With 1 view (82
-tokens): 67.7 / 56.2 ms.
+tokens): 63.2 / 51.9 ms.
 
 ### How it runs
 
-- Vision: tiled WMMA GEMMs with the bias / GELU epilogues, tiles picked per
-  shape on cold weights (64x64 BK 64; 128x64 BK 64 for fc2; with one view,
-  T = 256, 64x64 BK 64 throughout) and the K rotation for K = 1024 as well;
-  2D RoPE in place on q / k; attention in f32 (`vk_attn_f32`, below); the
-  four mergers on packed weights with a GELU-erf kernel.
+- Vision: weights packed at load; the patch embedding and every ViT GEMM run
+  on `vk_gemm_packed_wide` (below) with the bias / residual / GELU
+  epilogues; 2D RoPE in place on q / k; attention in f32 (`vk_attn_f32`,
+  below); the four mergers on packed weights with a GELU-erf kernel.
 - Prefix: LM, VL self-attention, merger and DiT cross K/V weights are packed
   at load. Blocks of 65-192 rows run on the mid-T GEMM (`vk_gemm_packed_mid`,
   below), fewer on the weight-streaming GEMM; longer prompts split into even
@@ -225,6 +224,28 @@ column tiles without the K split (half the blocks; up to 1.6x slower) did
 not help; 64-column chunks (half the barriers, 46 KB of LDS, 4 waves per
 SIMD instead of 9) help only the widest and longest-K shapes.
 
+`vk_gemm_packed_wide` is for the ViT's 256 and 512 rows. A block of 4 waves
+owns 32 or 64 rows and 128 or 256 columns, and each wave keeps its 2x2 to
+4x4 output fragments in registers. X goes through LDS 64 columns at a time
+(double buffered, one barrier per chunk); the packed weights go from memory
+straight into a register ring two k16 tiles ahead, so LDS carries only the
+activation fragments (the tiled kernel stages both operands). Operands are
+in k order in both lane halves and every output sums k in order. Waves of
+64x64 outputs win on qkv, 64x32 on fc1 and 32x32 where N = 1024. Per call
+in the engine, 2 views (us):
+
+| GEMM (N x K) | qkv 3072 x 1024 | o 1024 x 1024 | fc1 4096 x 1024, GELU | fc2 1024 x 4096 |
+|---|---:|---:|---:|---:|
+| tiled | 119 | 42 | 185 | 177 |
+| wide | 92 | 36 | 141 | 119 |
+
+That is 33 TFLOP/s over a layer's GEMMs (71% of the WMMA peak), against 25
+for the tiled kernel, and it holds under sustained load (3000 calls on one
+shape). With one view (256 rows) the margin is larger in those runs: 61 vs
+92 us on fc1, 46 vs 76 on qkv. A third ring slot and 128-row waves spill to
+scratch (3x and 1.5x slower); on fc1, 64x64 waves, 32-column chunks and
+8-wave or 2-wave blocks were 8-28% slower.
+
 ### Ledger (front set, 2 views)
 
 Totals are eager up to the HIP graph row; phases are eager (`--phase`).
@@ -242,12 +263,14 @@ Totals are eager up to the HIP graph row; phases are eager (`--phase`).
 | vision tower tiles picked on cold weights, K rotation also for K = 1024 | 78.5 ms | 21.6 | 17.6 | 39.7 |
 | tiled GEMM epilogue: one store loop per output kind, no read of Y at beta = 0 (bitwise) | 77.2 ms | 20.1 | 17.3 | 39.6 |
 | `vk_attn_f32`: two keys per score item, float2 v reads in p . v (bitwise) | 75.6 ms | 18.8 | 17.1 | 39.5 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 64.6 ms | 18.8 | 17.0 | 28.4 |
+| ViT GEMMs on `vk_gemm_packed_wide` (packed weights straight to registers) | 72.6 ms | 15.5 | 17.2 | 39.5 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 61.4 ms | 15.6 | 17.2 | 28.6 |
 
 With one view the vision tower ran on the default 64x128 tiles (T = 256 is
 below the T >= 512 rule), 25.3 ms for half the rows of two views; 64x64 BK
-64 tiles take it to 15.4 ms (80.5 -> 70.2 ms in total). The HIP graph is
-worth under 1 ms: the GPU stays busy through the ~1400 launches.
+64 tiles took it to 15.4 ms (80.5 -> 70.2 ms in total), the wide GEMM from
+14.3 to 9.7 ms (67.8 -> 63.2 ms). The HIP graph is worth under 1 ms: the GPU
+stays busy through the ~1400 launches.
 
 Measured and not adopted:
 
@@ -259,7 +282,7 @@ Measured and not adopted:
 - Rotating fc2's K start on top of those tiles (`VLA_HIP_KROT=1`) was the
   fastest variant (80.8 vs 81.2 ms) but gave the worst gate statistics in
   two separate builds (mean arm max|delta| 5.7e-3 vs 3.8e-3 BF16). For the
-  one-view tower's fc2 the rotation is off: 1.2 ms slower, cos 0.99999
+  one-view tower's fc2 the rotation stayed off: 1.2 ms slower, cos 0.99999
   instead of 0.99996 on the one-view gate set.
 - Vision attention in fp16 (`vk_flash_attn`, WMMA, as SmolVLA's tower):
   2.2 ms faster and the actions pass the gate, but the stage outputs move
@@ -280,8 +303,9 @@ Measured and not adopted:
 - ViT GEMM tiles that load WMMA operands in k order (two 16-byte LDS reads,
   no lane-half swap, so the odd rows round differently): up to 6% faster on
   fc2 in short runs (128x64 tiles, 64x32 waves: 138 vs 147 us), but 20-35%
-  slower than the current tiles under sustained load (5000 calls: fc1 217-244
-  vs 162-174 us); end to end within 1%. Explicit register double buffering of
+  slower than the tiles of the time under sustained load (5000 calls: fc1
+  217-244 vs 162-174 us); end to end within 1%. The wide GEMM that replaced
+  the tiles also reads k order but stages only X. Explicit register double buffering of
   the fragments, and the mid-T GEMM on 128 / 192-row slices (21-27 TFLOP/s on
   cold weights), gained nothing. In stripped-down tiled kernels the WMMAs with
   LDS staging alone run at 40-43 TFLOP/s; adding either the global loads or
@@ -301,8 +325,9 @@ on all 40 steps (cos >= 0.9999, max|delta| <= 3e-2); the gripper (dim 6) by
 sign on the steps where both sides sit at a mode (|value| >= 0.8): on these
 inputs the model leaves 12-22 of the 40 steps between its modes, so those are
 not capped as in the pi0.5 gate. The front set must match bitwise between the
-graph and eager runs. Worst arm max|delta|: 1.0e-2 BF16, 1.3e-2 int8, both on
-the one-view set (mean over the sets 4.2e-3 / 6.0e-3).
+graph and eager runs. Worst arm max|delta|: 8.9e-3 BF16 on the one-view set,
+7.9e-3 int8 on the noise views (mean over the sets 4.1e-3 / 4.6e-3; 4.7e-3 /
+5.9e-3 before the wide ViT GEMM).
 
 Stage by stage (`VLA_HIP_GR00T_DUMP` writes what vla.cpp's
 `VLA_GR00T_N17_DUMP` writes), the distance to vla.cpp at the straight port
@@ -312,7 +337,11 @@ layer-5 vision tap, 3.8e-5 vs 3.2e-5 after the merger, 5.8e-5 vs 5.2e-5
 after the VL self-attention. What is left is BF16 rounding noise amplified
 through the layers, not a mismatch. The one-view set is the most sensitive:
 permuting only GEMM summation orders moves its arm max|delta| between
-2.4e-3 and 1.7e-2.
+2.4e-3 and 1.7e-2. The wide ViT GEMM is another such order: on those inputs
+1 - cos to vla.cpp after the merger is 5.7e-5 / 4.4e-5 (views 0 / 1)
+against 3.2e-5 / 4.1e-5 with the tiled kernel, while the two vla-hip builds
+differ from each other by 3.7e-5 / 3.0e-5; at the layer-5 tap 2.4e-6 vs
+2.3e-6.
 
 ### LIBERO closed loop
 
@@ -355,16 +384,16 @@ harness runs pi0.5 ([pi05.md](pi05.md#libero-closed-loop)) and SmolVLA
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (vision 99.5 ms, prefill 49.8 ms,
-24.2 ms per step, horizon 16), against vla-hip's 18.8 / 17.1 / 9.9 ms (7.1
+24.2 ms per step, horizon 16), against vla-hip's 15.5 / 17.2 / 9.9 ms (7.1
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
 vla.cpp on this CPU (16 threads) takes 528 ms (vision 213 ms).
 
-Left to the floor: the prefix (17.1 ms against 11.1) streams its weights at
+Left to the floor: the prefix (17.2 ms against 11.1) streams its weights at
 145-180 GB/s instead of ~230 and overlaps them only partly with the WMMAs; the
-ViT GEMMs (12.5 ms against 6.6 of WMMA time) are compute-bound at ~55% of
-WMMA, and the f32 vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM roof, so only narrower
-weights move it.
+ViT GEMMs (9.4 ms against 6.7 of WMMA time) run at ~71% of WMMA, and the f32
+vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM
+roof, so only narrower weights move it.
 
 ## Reading the numbers
 

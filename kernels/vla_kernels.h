@@ -293,6 +293,15 @@ int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
 
 /*
+ * vk_gemm_packed_ex on bf16 packed weights for any T, built for a few hundred
+ * rows (VK_EPI_F32 or VK_EPI_GELU_BF16(_LUT)): blocks of 32 or 64 rows x 128
+ * or 256 columns, X staged through LDS, weights read straight from memory.
+ * Each output sums k in order. Needs N % 128 == 0, K % 64 == 0; -1 otherwise.
+ */
+int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
+
+/*
  * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or
  * int8 with scale != NULL) a [N][K] weight whose rows are gate and up
  * interleaved by 8 (rows 16t..16t+7 gate 8t.., 16t+8..16t+15 up 8t..), and

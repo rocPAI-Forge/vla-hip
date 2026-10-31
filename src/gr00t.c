@@ -41,7 +41,7 @@ typedef struct {
 } pw;
 
 typedef struct {
-    uint16_t *wqkv, *wo, *wfc1, *wfc2;
+    pw wqkv, wo, wfc1, wfc2;
     float *bqkv, *bo, *bfc1, *bfc2, *ln1w, *ln1b, *ln2w, *ln2b;
 } vit_layer;
 
@@ -99,7 +99,7 @@ struct gr00t_model {
     float ln_eps, out_eps;
 
     /* vision weights and per-view tables tiled max_views times */
-    uint16_t *patch_w;
+    pw patch_w;
     float *patch_b, *pos_rep, *cos_rep, *sin_rep;
     vit_layer *vit;
     merger mg[4]; /* deepstack 0..2, then the final merger */
@@ -331,15 +331,6 @@ static int gelu_epi(const gr00t_model *m) {
     return m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16;
 }
 
-/* Y (bf16) = gelu_tanh(X . W^T + bias), ggml_gelu. */
-static void lin_gelu(gr00t_model *m, const uint16_t *W, const uint16_t *X, int ldx, uint16_t *Y,
-                     int N, int K, int T, const float *bias) {
-    if (!vk_gemm_bf16_ex(W, X, ldx, Y, N, N, K, T, 0.f, bias, gelu_epi(m), m->stream))
-        return;
-    lin(m, W, X, ldx, m->d_tmp, N, N, K, T, NULL, 0);
-    vk_bias_gelu_bf16(m->d_tmp, bias, Y, T, N, m->opts.gelu_fp16_lut, m->stream);
-}
-
 /*
  * lin on packed weights: Y = X . W^T + bias (acc: Y += ...), or with
  * epi = gelu_epi() Y (bf16) = gelu_tanh(...). Rows go in even blocks of at
@@ -364,6 +355,14 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
             exit(3);
         }
     }
+}
+
+/* lin_p for the ViT's hundreds of rows: all of them in one vk_gemm_packed_wide call. */
+static void lin_v(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
+                  int N, int K, int T, const float *bias, int acc, int epi) {
+    if (vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi,
+                            m->stream))
+        lin_p(m, W, X, ldx, Y, ldy, N, K, T, bias, acc, epi);
 }
 
 /* f32 embodiment linear with an epilogue (vk_gemm_f32_epi), falling back to the plain GEMM. */
@@ -590,20 +589,20 @@ static void load_config(gr00t_model *m) {
 static void load_vision(gr00t_model *m) {
     char a[160], b[64];
     const int H = m->vit_h, P = m->n_patch;
-    m->patch_w = up_bf16(m, "vit.patch_embd.weight", m->patch_flat);
+    m->patch_w = up_packed1(m, "vit.patch_embd.weight", m->patch_flat, 0);
     m->patch_b = up_f32(m, "vit.patch_embd.bias", H);
     m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
     for (int i = 0; i < m->vit_layers; ++i) {
         vit_layer *L = &m->vit[i];
-#define W16(dst, nm, in) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_bf16(m, a, in)
+#define WP(dst, nm, in) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_packed1(m, a, in, 0)
 #define V32(dst, nm, n) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_f32(m, a, n)
-        W16(wqkv, "attn_qkv.weight", H);   V32(bqkv, "attn_qkv.bias", 3 * H);
-        W16(wo, "attn_o.weight", H);       V32(bo, "attn_o.bias", H);
-        W16(wfc1, "fc1.weight", H);        V32(bfc1, "fc1.bias", m->vit_inter);
-        W16(wfc2, "fc2.weight", m->vit_inter); V32(bfc2, "fc2.bias", H);
+        WP(wqkv, "attn_qkv.weight", H);   V32(bqkv, "attn_qkv.bias", 3 * H);
+        WP(wo, "attn_o.weight", H);       V32(bo, "attn_o.bias", H);
+        WP(wfc1, "fc1.weight", H);        V32(bfc1, "fc1.bias", m->vit_inter);
+        WP(wfc2, "fc2.weight", m->vit_inter); V32(bfc2, "fc2.bias", H);
         V32(ln1w, "ln1.weight", H); V32(ln1b, "ln1.bias", H);
         V32(ln2w, "ln2.weight", H); V32(ln2b, "ln2.bias", H);
-#undef W16
+#undef WP
 #undef V32
     }
     for (int j = 0; j < 4; ++j) {
@@ -960,20 +959,23 @@ static void run_merger(gr00t_model *m, const merger *M, const float *x, int pre,
 static void run_vision(gr00t_model *m) {
     hipStream_t s = m->stream;
     const int V = m->n_views, P = m->n_patch, R = V * P, H = m->vit_h, hd = m->vit_hd;
-    lin(m, m->patch_w, m->d_patch, m->patch_flat, m->d_hv, H, H, m->patch_flat, R, NULL, 0);
+    lin_v(m, &m->patch_w, m->d_patch, m->patch_flat, m->d_hv, H, H, m->patch_flat, R, NULL, 0,
+          VK_EPI_F32);
     vk_bias_pos(m->d_hv, m->patch_b, m->pos_rep, R, H, s);
     for (int l = 0; l < m->vit_layers; ++l) {
         const vit_layer *L = &m->vit[l];
         vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, R, H, m->vit_eps, s);
-        lin(m, L->wqkv, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R, L->bqkv, 0);
+        lin_v(m, &L->wqkv, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R, L->bqkv, 0, VK_EPI_F32);
         vk_rope2d_qk(m->d_vqkv, 3 * H, m->cos_rep, m->sin_rep, R, H, hd, s);
         const float *x = m->d_vqkv;
         attn(m, x, 3 * H, x + H, 3 * H, x + 2 * H, 3 * H, m->d_vb, P, P, m->vit_heads,
              m->vit_heads, hd, 0, V, (int64_t)P * 3 * H, (int64_t)P * 3 * H);
-        lin(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, R, L->bo, 1);
+        lin_v(m, &L->wo, m->d_vb, H, m->d_hv, H, H, H, R, L->bo, 1, VK_EPI_F32);
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, R, H, m->vit_eps, s);
-        lin_gelu(m, L->wfc1, m->d_vb, H, m->d_vgelu, m->vit_inter, H, R, L->bfc1);
-        lin(m, L->wfc2, m->d_vgelu, m->vit_inter, m->d_hv, H, H, m->vit_inter, R, L->bfc2, 1);
+        lin_v(m, &L->wfc1, m->d_vb, H, m->d_vgelu, m->vit_inter, m->vit_inter, H, R, L->bfc1, 0,
+              gelu_epi(m));
+        lin_v(m, &L->wfc2, m->d_vgelu, m->vit_inter, m->d_hv, H, H, m->vit_inter, R, L->bfc2, 1,
+              VK_EPI_F32);
         for (int j = 0; j < 3; ++j)
             if (l == m->ds_idx[j])
                 CHECK_HIP(hipMemcpyAsync(m->d_stash[j], m->d_hv, (size_t)R * H * 4,
