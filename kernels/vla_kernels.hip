@@ -2,6 +2,7 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <type_traits>
 #include <math.h>
 
 #ifndef VLA_WAVE
@@ -1039,16 +1040,19 @@ extern "C" void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx
 /*
  * One block per (TQ query rows, head, batch copy), 256 threads. The q tile
  * and the TQ x S score rows (Sp = S rounded up to 4, zero past S) sit in
- * LDS. Scores: work item (key s, group of 8 q rows), so short tiles still
- * use the whole block. A wave normalizes one row at a time (softmax(scale *
- * scores) as k_softmax_rows). Then thread (d, row group) sums p . v down the
- * keys, four at a time.
+ * LDS. Scores: work item (KS keys, group of 8 q rows); two keys share each
+ * q read once there are enough items (vision, 256 keys: 87 -> 50 us), one
+ * keeps short tiles spread over the block. A wave normalizes one row at a
+ * time (softmax(scale * scores) as k_softmax_rows). Then each thread sums
+ * p . v down the keys, four at a time, for 2 dims x PR rows with float2 v
+ * reads (pv2; vision 85 -> 62 us) or 1 dim x RPG rows. Every score and
+ * output is the same sum in all these splits.
  */
 template <int D, int TQ>
 __global__ void __launch_bounds__(256)
 k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
            const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld, int T,
-           int S, int g, float scale, int causal, int64_t zq, int64_t zk, int64_t zo) {
+           int S, int g, float scale, int causal, int64_t zq, int64_t zk, int64_t zo, int pv2) {
     extern __shared__ float sm[];
     constexpr int RQ = 8, NRG = TQ / RQ;
     const int Sp = (S + 3) & ~3;
@@ -1065,29 +1069,46 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
     }
     __syncthreads();
     const int s_end = causal ? min(S, t0 + nr) : S, s_pad = (s_end + 3) & ~3;
-    for (int w = tid; w < s_pad * NRG; w += 256) {
-        const int s = w % s_pad, rg = w / s_pad;
-        float acc[RQ];
+    auto scores = [&](auto ks_c) {
+        constexpr int KS = decltype(ks_c)::value;
+        const int nks = s_pad / KS;
+        for (int w = tid; w < nks * NRG; w += 256) {
+            const int s0 = (w % nks) * KS, rg = w / nks;
+            float acc[KS][RQ];
+            const float *kr[KS];
 #pragma unroll
-        for (int r = 0; r < RQ; ++r)
-            acc[r] = 0.f;
-        if (s < s_end) {
-            const float *kr = k + (int64_t)s * k_ld;
+            for (int j = 0; j < KS; ++j) {
+                kr[j] = k + (int64_t)min(s0 + j, s_end - 1) * k_ld;
+#pragma unroll
+                for (int r = 0; r < RQ; ++r)
+                    acc[j][r] = 0.f;
+            }
             const float *qg = qs + rg * RQ * D;
 #pragma unroll 4
             for (int d = 0; d < D; d += 4) {
-                const float4 kv = *reinterpret_cast<const float4 *>(kr + d);
+                float4 kv[KS];
+#pragma unroll
+                for (int j = 0; j < KS; ++j)
+                    kv[j] = *reinterpret_cast<const float4 *>(kr[j] + d);
 #pragma unroll
                 for (int r = 0; r < RQ; ++r) {
                     const float4 qv = *reinterpret_cast<const float4 *>(qg + r * D + d);
-                    acc[r] += qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w;
+#pragma unroll
+                    for (int j = 0; j < KS; ++j)
+                        acc[j][r] += qv.x * kv[j].x + qv.y * kv[j].y + qv.z * kv[j].z + qv.w * kv[j].w;
                 }
             }
-        }
 #pragma unroll
-        for (int r = 0; r < RQ; ++r)
-            sc[(rg * RQ + r) * Sp + s] = acc[r];
-    }
+            for (int j = 0; j < KS; ++j)
+#pragma unroll
+                for (int r = 0; r < RQ; ++r)
+                    sc[(rg * RQ + r) * Sp + s0 + j] = s0 + j < s_end ? acc[j][r] : 0.f;
+        }
+    };
+    if (s_pad * NRG >= 512)
+        scores(std::integral_constant<int, 2>{});
+    else
+        scores(std::integral_constant<int, 1>{});
     __syncthreads();
     const int wave = tid / VLA_WAVE, lane = tid % VLA_WAVE, nw = 256 / VLA_WAVE;
     for (int r = wave; r < nr; r += nw) {
@@ -1110,6 +1131,40 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
             row[s] = 0.f;
     }
     __syncthreads();
+    const int last = s_end - 1;
+    if (pv2) {
+        constexpr int PR = (TQ * D / 2 + 255) / 256 > 2 ? (TQ * D / 2 + 255) / 256 : 2;
+        const int dp = tid % (D / 2), r0 = tid / (D / 2) * PR;
+        if (r0 >= nr || tid >= D / 2 * ((TQ + PR - 1) / PR))
+            return;
+        float2 acc[PR];
+#pragma unroll
+        for (int i = 0; i < PR; ++i)
+            acc[i] = make_float2(0.f, 0.f);
+        const float *vc = v + dp * 2;
+#pragma unroll 2
+        for (int s = 0; s < s_pad; s += 4) {
+            const float2 v0 = *reinterpret_cast<const float2 *>(vc + (int64_t)s * v_ld);
+            const float2 v1 = *reinterpret_cast<const float2 *>(vc + (int64_t)min(s + 1, last) * v_ld);
+            const float2 v2 = *reinterpret_cast<const float2 *>(vc + (int64_t)min(s + 2, last) * v_ld);
+            const float2 v3 = *reinterpret_cast<const float2 *>(vc + (int64_t)min(s + 3, last) * v_ld);
+#pragma unroll
+            for (int i = 0; i < PR; ++i)
+                if (r0 + i < TQ) {
+                    const float4 p = *reinterpret_cast<const float4 *>(sc + (r0 + i) * Sp + s);
+                    acc[i].x += p.x * v0.x + p.y * v1.x + p.z * v2.x + p.w * v3.x;
+                    acc[i].y += p.x * v0.y + p.y * v1.y + p.z * v2.y + p.w * v3.y;
+                }
+        }
+#pragma unroll
+        for (int i = 0; i < PR; ++i)
+            if (r0 + i < nr) {
+                uint16_t *o = out + (int64_t)(t0 + r0 + i) * out_ld + dp * 2;
+                o[0] = f2bf(acc[i].x);
+                o[1] = f2bf(acc[i].y);
+            }
+        return;
+    }
     constexpr int NG = 256 / D, RPG = (TQ + NG - 1) / NG;
     const int d = tid % D, rg = tid / D, r0 = rg * RPG;
     if (rg >= NG || r0 >= nr)
@@ -1119,7 +1174,6 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
     for (int i = 0; i < RPG; ++i)
         acc[i] = 0.f;
     const float *vc = v + d;
-    const int last = s_end - 1;
 #pragma unroll 2
     for (int s = 0; s < s_pad; s += 4) {
         /* rows past s_end have p = 0; clamp so they read a valid (finite) v */
@@ -1157,9 +1211,10 @@ extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, c
         return -1;
     const dim3 grid((unsigned)((T + tq - 1) / tq), (unsigned)Hq, (unsigned)batch);
     const int g = Hq / Hkv;
+    const int pv2 = v_ld % 2 == 0 && zk % 2 == 0 && ((uintptr_t)v & 7) == 0;
 #define ATT(DD, TT)                                                                           \
     k_attn_f32<DD, TT><<<grid, 256, lds, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, g, \
-                                              scale, causal, zq, zk, zo)
+                                              scale, causal, zq, zk, zo, pv2)
 #define ATT3(DD) \
     if (tq == 16) ATT(DD, 16); else ATT(DD, 8)
     if (head_dim == 48) ATT3(48);
