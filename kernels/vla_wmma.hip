@@ -283,32 +283,75 @@ k_gemm_bf16_tiled(const uint16_t *__restrict__ W, const uint16_t *__restrict__ X
             return;
         }
     }
+    /*
+     * One loop nest per output kind, so the per-element code does not branch on
+     * epi / beta: with the choice inside, the compiler read *y for every element
+     * and waited on each read before the store, even at beta = 0 (512 x 4096
+     * F32: +88 us per call). With beta, the 8 old values of a fragment are read
+     * before any is written back.
+     */
+    const int row0 = r0 + wr * WM + rowg;
+    auto frags = [&](auto out) {
 #pragma unroll
-    for (int i = 0; i < FM; ++i)
+        for (int i = 0; i < FM; ++i)
 #pragma unroll
-        for (int j = 0; j < FN; ++j) {
-            const int n = n0 + wc * WN + j * 16 + col;
-            if (n >= N)
-                continue;
-            const float b = bias ? bias[n] : 0.0f;
+            for (int j = 0; j < FN; ++j) {
+                const int n = n0 + wc * WN + j * 16 + col;
+                if (n < N)
+                    out(i, j, n, bias ? bias[n] : 0.0f);
+            }
+    };
+    auto val = [&](int i, int j, int e, float b) { return bias ? acc[i][j][e] + b : acc[i][j][e]; };
+    if (epi == VK_EPI_F32 && beta != 0.0f) {
+        float *Y = static_cast<float *>(Yv);
+        frags([&](int i, int j, int n, float b) {
+            float old[8];
 #pragma unroll
             for (int e = 0; e < 8; ++e) {
-                const int row = r0 + wr * WM + i * 16 + 2 * e + rowg;
-                if (row >= T)
-                    continue;
-                const float a = bias ? acc[i][j][e] + b : acc[i][j][e];
-                const size_t o = (size_t)row * ldy + n;
-                if (epi == VK_EPI_F32) {
-                    float *y = static_cast<float *>(Yv) + o;
-                    *y = beta != 0.0f ? *y + a : a;
-                } else if (epi == VK_EPI_F16) {
-                    const __half hv = __float2half_rn(a);
-                    static_cast<uint16_t *>(Yv)[o] = *reinterpret_cast<const uint16_t *>(&hv);
-                } else {
-                    static_cast<uint16_t *>(Yv)[o] = f2bf_w(gelu_w(a, epi == VK_EPI_GELU_BF16_LUT));
+                const int row = row0 + i * 16 + 2 * e;
+                old[e] = row < T ? Y[(size_t)row * ldy + n] : 0.0f;
+            }
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int row = row0 + i * 16 + 2 * e;
+                if (row < T)
+                    Y[(size_t)row * ldy + n] = old[e] + val(i, j, e, b);
+            }
+        });
+    } else if (epi == VK_EPI_F32) {
+        float *Y = static_cast<float *>(Yv);
+        frags([&](int i, int j, int n, float b) {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int row = row0 + i * 16 + 2 * e;
+                if (row < T)
+                    Y[(size_t)row * ldy + n] = val(i, j, e, b);
+            }
+        });
+    } else if (epi == VK_EPI_F16) {
+        uint16_t *Y = static_cast<uint16_t *>(Yv);
+        frags([&](int i, int j, int n, float b) {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int row = row0 + i * 16 + 2 * e;
+                if (row < T) {
+                    const __half hv = __float2half_rn(val(i, j, e, b));
+                    Y[(size_t)row * ldy + n] = *reinterpret_cast<const uint16_t *>(&hv);
                 }
             }
-        }
+        });
+    } else {
+        uint16_t *Y = static_cast<uint16_t *>(Yv);
+        const int lut = epi == VK_EPI_GELU_BF16_LUT;
+        frags([&](int i, int j, int n, float b) {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int row = row0 + i * 16 + 2 * e;
+                if (row < T)
+                    Y[(size_t)row * ldy + n] = f2bf_w(gelu_w(val(i, j, e, b), lut));
+            }
+        });
+    }
 }
 
 /*
