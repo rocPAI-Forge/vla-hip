@@ -2533,10 +2533,14 @@ extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx
      * vs 134-146; at 256 rows 1 or 2 wins every shape. With xo (4
      * v_permlanex16 per X fragment) 2 was fastest over a SmolVLA ViT layer in
      * the engine at 1024, 2048 and 3072 rows (408 vs 446-554 us, 899 vs
-     * 944-952, 1362 vs 1467-1648). VLA_HIP_WIDE_CFG 1-3 forces cfg 0-2.
+     * 944-952, 1362 vs 1467-1648), and on pi0.5's fc1 (4352 x 1152) at 512
+     * and 768 rows (159 vs 202 / 241 us, 236 vs 270 / 352); pi0.5's
+     * 1152-wide o / fc2 there take 1 (fc2 141-144 vs 147 us, 201-209 vs 228).
+     * VLA_HIP_WIDE_CFG 1-3 forces cfg 0-2.
      */
     int cfg = env >= 1 && env <= 3 ? env - 1
-              : xo || N <= 1024    ? 2
+              : xo                 ? (N <= 1152 && T < 1024 ? 1 : 2)
+              : N <= 1024          ? 2
               : N < 4096 && T >= 512 ? 0
                                      : 1;
     if (cfg == 0 && N % 256)

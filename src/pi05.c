@@ -61,6 +61,7 @@ struct pi05_model {
     hipblasHandle_t blas;
     int use_blas;
     int packed;   /* expert bf16 weights are fragment-major (vk_pack_bf16) */
+    int vit_packed; /* so are the ViT layers' (vk_gemm_packed_wide), fc1 with vit_n1 rows */
     int expert_i8; /* VLA_HIP_EXPERT_I8=1: expert weights int8 per-row (vk_quant_pack_i8) */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 SGEMM attention instead of fp16 flash */
     int kvt;      /* LM / expert attention on fp16 K and V^T copies (VLA_HIP_ATTN_KVT=0: off) */
@@ -68,6 +69,7 @@ struct pi05_model {
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
     int ldh, ldi; /* padded prefix row strides for K = hidden and K = inter */
     int ldvi;     /* vision fc2 K = vit_inter zero-padded to a multiple of 64 (tiled GEMM) */
+    int vit_n1;   /* vision fc1 N = vit_inter zero-padded to a multiple of 128 (wide GEMM) */
     int ex_h, ex_inter, chunk, steps, max_state, max_action, real_state, real_action;
     int n_lang;
     float norm_eps, rms_eps, rope_base;
@@ -211,6 +213,14 @@ static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n
 
 static uint16_t *up_gemm_bf16(pi05_model *m, const char *name, int pad) {
     return up_gemm_bf16_cat(m, &name, 1, pad, 0);
+}
+
+/* Replaces a device array of rows * row_bytes with a zero-padded one of to rows. */
+static void *pad_rows(void *W, size_t row_bytes, int rows, int to) {
+    void *P = dmalloc(row_bytes * to);
+    CHECK_HIP(hipMemcpy(P, W, row_bytes * rows, hipMemcpyDeviceToDevice));
+    CHECK_HIP(hipFree(W));
+    return P;
 }
 
 /* Replaces a device bf16 [N][K] matrix with its fragment-major packing. */
@@ -496,6 +506,9 @@ static void load_weights(pi05_model *m) {
     const int H = m->vit_h;
     const gguf_tensor *fc1 = need_t(m, "vit.blk.0.fc1.weight");
     m->vit_inter = (int)fc1->ne[1];
+    m->ldvi = (m->vit_inter + 63) / 64 * 64;
+    m->vit_n1 = (m->vit_inter + 127) / 128 * 128;
+    m->vit_packed = m->packed && H % 128 == 0 && m->vit_n1 <= m->ldvi;
 
     m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
     for (int i = 0; i < m->vit_layers; ++i) {
@@ -540,7 +553,6 @@ static void load_weights(pi05_model *m) {
         snprintf(a, sizeof a, "vit.blk.%d.fc1.bias", i);
         L->bfc1 = up_f32(m, a, m->vit_inter);
         snprintf(a, sizeof a, "vit.blk.%d.fc2.weight", i);
-        m->ldvi = (m->vit_inter + 63) / 64 * 64;
         L->wfc2 = up_gemm_bf16(m, a, m->ldvi - m->vit_inter);
         snprintf(a, sizeof a, "vit.blk.%d.fc2.bias", i);
         L->bfc2 = up_f32(m, a, H);
@@ -552,6 +564,14 @@ static void load_weights(pi05_model *m) {
         L->ln2w = up_f32(m, a, H);
         snprintf(a, sizeof a, "vit.blk.%d.ln2.bias", i);
         L->ln2b = up_f32(m, a, H);
+        if (m->vit_packed) {
+            L->wqkv = pack_bf16(m, L->wqkv, 3 * H, H);
+            L->wo = pack_bf16(m, L->wo, H, H);
+            L->wfc1 = pad_rows(L->wfc1, (size_t)H * 2, m->vit_inter, m->vit_n1);
+            L->wfc1 = pack_bf16(m, L->wfc1, m->vit_n1, H);
+            L->bfc1 = pad_rows(L->bfc1, 4, m->vit_inter, m->vit_n1);
+            L->wfc2 = pack_bf16(m, L->wfc2, H, m->ldvi);
+        }
     }
     m->patch_w  = up_f32(m, "vit.patch_embd.weight", (int64_t)H * 3 * m->patch * m->patch);
     m->patch_b  = up_f32(m, "vit.patch_embd.bias", H);
@@ -777,6 +797,20 @@ static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
             0.f);
 }
 
+/*
+ * ViT GEMM on the packed weights (vit_packed). In rocWMMA's lane order with
+ * K = vit_h / ldvi (no power of two, so the tiled kernel does not rotate it)
+ * every output equals the tiled path's: biases after a residual stay separate
+ * (vk_bias), as there.
+ */
+static void vit_gemm(pi05_model *m, const uint16_t *P, const uint16_t *X, int ldx, void *Y,
+                     int ldy, int N, int K, int T, float beta, const float *bias, int epi) {
+    if (vk_gemm_packed_wide(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, m->stream)) {
+        fprintf(stderr, "vla-hip(pi05): ViT GEMM %dx%d (T=%d) unsupported\n", N, K, T);
+        exit(3);
+    }
+}
+
 static void run_vision(pi05_model *m, int n_views) {
     hipStream_t s = m->stream;
     const int H = m->vit_h, P = m->n_patch, rows = n_views * P;
@@ -798,16 +832,33 @@ static void run_vision(pi05_model *m, int n_views) {
     for (int l = 0; l < m->vit_layers; ++l) {
         vit_layer *L = &m->vit[l];
         vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, rows, H, m->vit_eps, s);
-        gemm_bf16(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f);
-        vk_bias(m->d_big, L->bqkv, rows, qkv_w, qkv_w, s);
+        if (m->vit_packed) {
+            vit_gemm(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f, L->bqkv,
+                     VK_EPI_F32);
+        } else {
+            gemm_bf16(m, L->wqkv, m->d_vb, H, m->d_big, qkv_w, qkv_w, H, rows, 0.f);
+            vk_bias(m->d_big, L->bqkv, rows, qkv_w, qkv_w, s);
+        }
         attn_vit(m, m->d_big, qkv_w, H, P, heads, hd, n_views, m->d_vb);
-        gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
+        if (m->vit_packed)
+            vit_gemm(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f, NULL, VK_EPI_F32);
+        else
+            gemm_bf16(m, L->wo, m->d_vb, H, m->d_hv, H, H, H, rows, 1.f);
         vk_bias(m->d_hv, L->bo, rows, H, H, s);
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, rows, H, m->vit_eps, s);
-        gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows, 0.f);
-        vk_bias_gelu_bf16_ld(m->d_big, L->bfc1, m->d_vgelu, m->ldvi, rows, m->vit_inter,
-                             m->opts.gelu_fp16_lut, s);
-        gemm_pl(m, L->wfc2, m->ldvi, m->d_vgelu, m->ldvi, m->d_hv, H, H, m->ldvi, rows, 1.f);
+        if (m->vit_packed) {
+            /* rows vit_inter.. of W and the bias are zero: GELU(0) = 0 keeps fc2's pad columns */
+            vit_gemm(m, L->wfc1, m->d_vb, H, m->d_vgelu, m->ldvi, m->vit_n1, H, rows, 0.f,
+                     L->bfc1, m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16);
+            vit_gemm(m, L->wfc2, m->d_vgelu, m->ldvi, m->d_hv, H, H, m->ldvi, rows, 1.f, NULL,
+                     VK_EPI_F32);
+        } else {
+            gemm_bf16(m, L->wfc1, m->d_vb, H, m->d_big, m->vit_inter, m->vit_inter, H, rows,
+                      0.f);
+            vk_bias_gelu_bf16_ld(m->d_big, L->bfc1, m->d_vgelu, m->ldvi, rows, m->vit_inter,
+                                 m->opts.gelu_fp16_lut, s);
+            gemm_pl(m, L->wfc2, m->ldvi, m->d_vgelu, m->ldvi, m->d_hv, H, H, m->ldvi, rows, 1.f);
+        }
         vk_bias(m->d_hv, L->bfc2, rows, H, H, s);
     }
     vk_layernorm(m->d_hv, m->post_lnw, m->post_lnb, NULL, m->d_vb, rows, H, m->vit_eps, s);

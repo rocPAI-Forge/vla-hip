@@ -1143,6 +1143,8 @@ int main(int argc, char **argv) {
     test_wide_ex(2048, 2304, 768, 1); /* SmolVLA ViT qkv, two views */
     test_wide_ex(1024, 768, 3072, 1); /* fc2 */
     test_wide_ex(300, 3072, 1024, 1);
+    test_wide_ex(512, 4352, 1152, 1); /* pi0.5 ViT fc1, N padded 4304 -> 4352 */
+    test_wide_ex(768, 1152, 4352, 1); /* pi0.5 fc2 (K padded), three views */
     test_attn_f32(256, 256, 16, 16, 64, 0, 2); /* GR00T vision, 2 views */
     test_attn_f32(148, 148, 16, 8, 128, 1, 1); /* LM */
     test_attn_f32(148, 148, 32, 32, 64, 0, 1); /* VL self-attention */
