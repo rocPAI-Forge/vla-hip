@@ -51,7 +51,7 @@ the ridge drops to ~46 FLOP/byte.
 Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
 each). There is no FP8 WMMA on gfx1151.
 
-## pi05 (2 views, 50 tokens, 10 steps): 145 ms measured (133 with int8 expert), 87 ms floor
+## pi05 (2 views, 50 tokens, 10 steps): 133.5 ms measured (120.0 with int8 expert), 87 ms floor
 
 ![pi05 roofline](img/pi05_roofline.svg)
 
@@ -60,22 +60,23 @@ GEMM columns from `--bench-shape` / `--bench-packed` with random operands
 
 | Phase | Floor ms | Measured GEMMs ms | Bound | GEMM efficiency |
 |-------|---------:|------------------:|-------|-----------------|
-| vision (SigLIP 27L, 512 tokens) | 9.7 | 16.5 | compute | 23–30 TFLOP/s (47–62%) |
+| vision (SigLIP 27L, 512 tokens) | 9.7 | 12.5 (engine) | compute | ~34 TFLOP/s (72%) on `vk_gemm_packed_wide`; 16.5 / 23–30 on the tiled kernel |
 | prefix (Gemma-2B 18L, T=562) | 46.6 | 74.1 | compute / power | 28–35 TFLOP/s (57–71%) |
 | denoise (expert 18L × 10, T=50) | 30.6 (int8: ~17) | 31.8 (int8: 19.4) | DRAM | 75–90% of 235 GB/s; int8 also compute-limited at T=50 (see [pi05.md](pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)) |
 | attention (all phases) | 3.3 | ~12 (profile) | mixed | latency-bound |
-| launch (~2,330 kernels) | 4.1 | | | |
+| launch (~2,280 kernels) | 4.0 | | | |
 
 `--measure` times plain f32-output GEMMs at the GGUF shapes, so it overstates
 two prefix / vision ops relative to the model: gate\|up runs with the fused
 GeGLU epilogue and 96×256 tiles (41.9 ms in the profile), and fc2 runs
 K-padded to 4352 on the tiled path (~5 ms).
 
-End to end is at 60% of the floor (87 ms) and 57% with the launch floor added.
-Before the roofline pass it was 219 ms; the fixes it led to are in the pi05
-ledger. Where the remaining gap is:
+End to end (133.5 ms, idle runs; see [pi05.md](pi05.md)) is at 65% of the
+floor (87 ms), 68% with the launch floor added. Before the roofline pass it
+was 219 ms; the fixes it led to are in the pi05 ledger. Where the remaining
+gap is:
 
-1. **Prefix and vision GEMMs, ~32 ms over floor.** With random data the
+1. **Prefix and vision GEMMs, ~30 ms over floor.** With random data the
    package holds ~2.1–2.4 GHz at its ~117 W cap and plain WMMA sustains ~46
    TFLOP/s; the prefix GEMMs reach 31–35 of that. Removing the MMAs from the
    down GEMM left 54% of its time (LDS traffic plus VALU, which shares the
@@ -88,7 +89,7 @@ ledger. Where the remaining gap is:
    WMMA bound (16-key tiles, two barriers each).
 3. **Denoise GEMMs, ~4 ms over floor.** Already near DRAM bandwidth; only
    fewer bytes (INT8 weights, out of scope for v0) would move it.
-4. **Elementwise and launch, ~8 ms.** ~2,330 kernels per inference × 1.75 µs
+4. **Elementwise and launch, ~8 ms.** ~2,280 kernels per inference × 1.75 µs
    ≈ 4 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
    only fusion removes it.
 

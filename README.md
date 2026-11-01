@@ -30,8 +30,8 @@ numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | SmolVLA | 1 | 35.2 ms | 267.7 ms | 7.6x |
 | SmolVLA | 2 | 47.1 ms | 548.4 ms | 11.7x |
 | SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 44.5 ms | 548.4 ms | 12.3x |
-| pi0.5 | 2 | 145 ms | 1783 ms | 12.3x |
-| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 132 ms | 1783 ms | 13.5x |
+| pi0.5 | 2 | 133.5 ms | 1783 ms | 13.4x |
+| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 120.0 ms | 1783 ms | 14.9x |
 | GR00T N1.7 | 2 | 72.6 ms | 528 ms | 7.3x |
 | GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 61.4 ms | 528 ms | 8.6x |
 
@@ -39,16 +39,18 @@ SmolVLA and GR00T N1.7 replay a HIP graph; pi0.5 launches its kernels eagerly
 (no graph path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action
 chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps and 40-action
 chunk with the LIBERO chat-template prompt (148 tokens with 2 views). CPU
-times vary by up to ~15% between sessions on this machine.
+times vary by up to ~15% between sessions on this machine. GPU times are p50s
+with no other process on `/dev/kfd` and the GPU idle for 15 s before each
+run, median of 3 runs.
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
-13-token prompt) vla-hip is 134 ms BF16, FlashRT on the same gfx1151 219 ms,
+13-token prompt) vla-hip is 124 ms BF16, FlashRT on the same gfx1151 219 ms,
 and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 [docs/pi05-comparison.md](docs/pi05-comparison.md).
 
 [VLA-HWBench](https://arxiv.org/html/2610.34717v2) measured LeRobot's PyTorch
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
-in 165 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
+in 151 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
 200-token padded prompt). SmolVLA with 3 cameras and LeRobot's 48-token prompt takes
 58.5 ms in vla-hip (56.2 ms with the int8 expert), 77.7 ms with torch.compile in
 VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
