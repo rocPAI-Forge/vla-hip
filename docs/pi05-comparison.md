@@ -4,7 +4,7 @@ Measured on Strix Halo gfx1151 (Ryzen AI Max+ 395, Radeon 8060S, ROCm 7.2).
 All vla-hip rows were refreshed on 2026-11-01 on `9b57272` (ViT GEMMs on the
 wide GEMM): each is the median of three 50-call runs (stage columns: 20-call
 `--phase` runs), with no other process on `/dev/kfd` and the GPU idle for 15 s
-before each run. The build before, `ba2cc82`, was timed as a reference in an
+before each run (`bench/ab.sh -s pi05,pi05-shapes`). The build before, `ba2cc82`, was timed as a reference in an
 A/B session that alternated it with this build
 ([below](#same-shape-10-denoise-steps--10-actions)). FlashRT gfx1151
 numbers are local measurements from the FlashRT project (2026-10-22,

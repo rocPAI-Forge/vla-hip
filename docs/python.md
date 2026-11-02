@@ -246,3 +246,13 @@ standard-normal noise from a generator seeded by `--seed`.
 loop. It needs pyzmq, protobuf and grpcio-tools (the proto is compiled at
 start). `bench/libero.sh` runs a LIBERO suite this way; GR00T N1.7 results
 are in [roofline.md](roofline.md#libero-closed-loop).
+
+`--record DIR` saves every `--record-every`-th request (default 5, up to
+`--record-max`, default 40) as `DIR/req_NNNN.bin`, e.g.
+`SERVER_ARGS="--record outputs/rec_smolvla" ARCH=smolvla ... bench/libero.sh`.
+`bench/noise_floor.py run` predicts those real observations with one engine
+under fixed noise draws (`--oracle` for vla.cpp, `VLA_HIP_LIB` for another
+vla-hip build), and `bench/noise_floor.py cmp REF OLD NEW` prints how far
+each is from the reference and from the other: the check that a new
+summation order stays within the noise floor (k-order WMMA lanes failed it
+on SmolVLA, [smolvla.md](smolvla.md#tried-and-dropped)).

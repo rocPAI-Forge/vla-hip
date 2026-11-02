@@ -1,0 +1,184 @@
+#!/bin/bash
+# End-to-end latency the way the ledgers measure it. A run is one vla-hip
+# process: 30 HIP graph replays (pi0.5, which runs eagerly: 50 calls; phase
+# cases: 20 eager calls with events at the phase boundaries) after its warmups.
+# Before every run the GPU sits idle for IDLE seconds, and the log flags a run
+# that started while another process had /dev/kfd open. Each case runs ROUNDS
+# times and the summary takes the medians. With two builds the runs alternate,
+# A B A B ..., so both see the same thermal and power state, and the summary
+# adds B - A.
+#
+#   bench/ab.sh [-r ROUNDS] [-i IDLE] [-s SETS] [-o LOG] BIN [BIN2]
+#
+# Defaults: 3 rounds, 15 s idle, sets smolvla,pi05,gr00t, log in
+# outputs/ab/<time>.log. Sets, comma-separated:
+#   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
+#   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
+#                tokens, BF16 and int8 expert; phases
+#   pi05-shapes  the other pi0.5 rows of docs/pi05-comparison.md: 62 / 144 /
+#                200 tokens, 3 image slots, 5 steps; phases
+#   gr00t        2 views and 1 view, BF16 and int8 DiT; phases
+# Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
+# the fixtures, as the docs describe them: extra views copy the first view,
+# longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
+# files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, as for the gates.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+R=3 IDLE=15 SETS=smolvla,pi05,gr00t LOG=
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+while getopts "r:i:s:o:h" o; do
+    case $o in
+        r) R=$OPTARG ;;
+        i) IDLE=$OPTARG ;;
+        s) SETS=$OPTARG ;;
+        o) LOG=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+BINS=("$@")
+LAB=(A B)
+S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
+P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
+G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
+IN=${AB_INPUTS:-.cache/ab_inputs}
+LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
+mkdir -p "$(dirname "$LOG")"
+
+python3 - "$IN" << 'EOF'
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+
+out = Path(sys.argv[1])
+THOR13 = [2, 18075, 908, 573, 2656, 14581, 578, 2040, 665, 611, 573, 8811, 108]
+
+
+def make(name, src, views, tokens):
+    d, src = out / name, Path(src)
+    d.mkdir(parents=True, exist_ok=True)
+    for f in ("state.f32", "noise.f32"):
+        shutil.copyfile(src / f, d / f)
+    for v in range(views):
+        img = src / f"image{v}.rgb"
+        shutil.copyfile(img if img.exists() else src / "image0.rgb", d / f"image{v}.rgb")
+    ids = np.fromfile(src / "tokens.i32", np.int32)
+    ids = np.asarray(tokens) if isinstance(tokens, list) else np.resize(ids, tokens)
+    ids.astype(np.int32).tofile(d / "tokens.i32")
+
+
+make("smol_3v_48", "tests/data/rand2v", 3, 48)
+make("pi05_2v_13", "tests/data/pi05_2v", 2, THOR13)
+for n in (62, 144, 200):
+    make(f"pi05_2v_{n}", "tests/data/pi05_2v", 2, n)
+make("pi05_3v_200", "tests/data/pi05_2v", 3, 200)
+EOF
+
+C10=VLA_HIP_CHUNK=10 I8=VLA_HIP_EXPERT_I8=1 S5=VLA_HIP_STEPS=5
+F=tests/data/pi05_2v
+GF=tests/data/gr00t_gate/front GO=tests/data/gr00t_gate/oneview
+# name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases
+cases=(
+    "smol_1v|smolvla|$S|tests/data/front||g"
+    "smol_1v_i8|smolvla|$S|tests/data/front|$I8|g"
+    "smol_2v|smolvla|$S|tests/data/rand2v||g"
+    "smol_2v_i8|smolvla|$S|tests/data/rand2v|$I8|g"
+    "smol_3v|smolvla|$S|$IN/smol_3v_48||g"
+    "smol_3v_i8|smolvla|$S|$IN/smol_3v_48|$I8|g"
+    "smol_1v_phase|smolvla|$S|tests/data/front||p"
+    "smol_2v_phase|smolvla|$S|tests/data/rand2v||p"
+    "smol_3v_phase|smolvla|$S|$IN/smol_3v_48||p"
+    "pi05_10x50|pi05|$P|$F||e"
+    "pi05_10x50_i8|pi05|$P|$F|$I8|e"
+    "pi05_10x10|pi05|$P|$F|$C10|e"
+    "pi05_10x10_i8|pi05|$P|$F|$C10 $I8|e"
+    "pi05_t13_10x10|pi05|$P|$IN/pi05_2v_13|$C10|e"
+    "pi05_t13_10x10_i8|pi05|$P|$IN/pi05_2v_13|$C10 $I8|e"
+    "pi05_10x50_phase|pi05|$P|$F||p"
+    "pi05_t13_10x10_phase|pi05|$P|$IN/pi05_2v_13|$C10|p"
+    "pi05_t62_10x10|pi05-shapes|$P|$IN/pi05_2v_62|$C10|e"
+    "pi05_t62_10x10_i8|pi05-shapes|$P|$IN/pi05_2v_62|$C10 $I8|e"
+    "pi05_t144_10x10|pi05-shapes|$P|$IN/pi05_2v_144|$C10|e"
+    "pi05_t144_10x10_i8|pi05-shapes|$P|$IN/pi05_2v_144|$C10 $I8|e"
+    "pi05_t144_10x50|pi05-shapes|$P|$IN/pi05_2v_144||e"
+    "pi05_t200_10x10|pi05-shapes|$P|$IN/pi05_2v_200|$C10|e"
+    "pi05_t200_10x10_i8|pi05-shapes|$P|$IN/pi05_2v_200|$C10 $I8|e"
+    "pi05_3v_t200_10x50|pi05-shapes|$P|$IN/pi05_3v_200||e"
+    "pi05_3v_t200_10x50_i8|pi05-shapes|$P|$IN/pi05_3v_200|$I8|e"
+    "pi05_5s_10x10|pi05-shapes|$P|$F|$C10 $S5|e"
+    "pi05_5s_10x10_i8|pi05-shapes|$P|$F|$C10 $S5 $I8|e"
+    "pi05_t144_5s_10x10|pi05-shapes|$P|$IN/pi05_2v_144|$C10 $S5|e"
+    "pi05_t144_5s_10x10_i8|pi05-shapes|$P|$IN/pi05_2v_144|$C10 $S5 $I8|e"
+    "pi05_t144_10x10_phase|pi05-shapes|$P|$IN/pi05_2v_144|$C10|p"
+    "pi05_t144_10x10_i8_phase|pi05-shapes|$P|$IN/pi05_2v_144|$C10 $I8|p"
+    "pi05_t200_10x10_phase|pi05-shapes|$P|$IN/pi05_2v_200|$C10|p"
+    "pi05_t200_10x10_i8_phase|pi05-shapes|$P|$IN/pi05_2v_200|$C10 $I8|p"
+    "gr00t_2v|gr00t|$G|$GF||g"
+    "gr00t_2v_i8|gr00t|$G|$GF|$I8|g"
+    "gr00t_1v|gr00t|$G|$GO||g"
+    "gr00t_1v_i8|gr00t|$G|$GO|$I8|g"
+    "gr00t_2v_phase|gr00t|$G|$GF||p"
+    "gr00t_2v_i8_phase|gr00t|$G|$GF|$I8|p"
+    "gr00t_1v_phase|gr00t|$G|$GO||p"
+)
+
+{
+    echo "# bench/ab.sh $(date -Iseconds) rounds=$R idle=${IDLE}s sets=$SETS"
+    for i in "${!BINS[@]}"; do echo "# ${LAB[$i]} = ${BINS[$i]}"; done
+} | tee "$LOG"
+for c in "${cases[@]}"; do
+    IFS='|' read -r name set gguf dir env mode <<< "$c"
+    [[ ",$SETS," == *",$set,"* ]] || continue
+    case $mode in
+        g) args=(--bench 30) ;;
+        e) args=(--bench 50) ;;
+        p) args=(--bench 20 --no-graph --phase) ;;
+    esac
+    for r in $(seq "$R"); do
+        for i in "${!BINS[@]}"; do
+            sleep "$IDLE"
+            busy=$(fuser /dev/kfd 2> /dev/null | xargs || true)
+            # shellcheck disable=SC2086
+            o=$(env $env "${BINS[$i]}" --gguf "$gguf" --inputs "$dir" "${args[@]}" 2> /dev/null || true)
+            if [ "$mode" = p ]; then
+                v=$(grep -m1 vla_hip_phase_ms <<< "$o" | grep -oE "(vision|prefix|denoise)=[0-9.]+" | xargs || true)
+            else
+                v=$(grep -m1 vla_hip_ms <<< "$o" | grep -oE "p(50|95)=[0-9.]+" | xargs || true)
+            fi
+            echo "$name ${LAB[$i]} r$r ${v:-failed}${busy:+ (kfd busy: $busy)}" | tee -a "$LOG"
+        done
+    done
+done
+
+python3 - "$LOG" << 'EOF'
+import re
+import statistics as st
+import sys
+
+runs, busy = {}, 0
+for line in open(sys.argv[1]):
+    if line.startswith("#") or not line.strip():
+        continue
+    name, lab = line.split()[:2]
+    busy += "kfd busy" in line
+    vals = {k: float(v) for k, v in re.findall(r"\b(p50|p95|vision|prefix|denoise)=([0-9.]+)", line)}
+    runs.setdefault(name, {}).setdefault(lab, []).append(vals)
+labs = sorted({lab for d in runs.values() for lab in d})
+print("\nmedian over rounds, ms" + (f"; {busy} run(s) started with another /dev/kfd user" if busy else ""))
+for name, d in runs.items():
+    keys = ["vision", "prefix", "denoise"] if name.endswith("_phase") else ["p50", "p95"]
+    med = [{k: st.median(x) if (x := [r[k] for r in d.get(lab, []) if k in r]) else None for k in keys}
+           for lab in labs]
+    txt = "   ".join(lab + ": " + " ".join(f"{k} {m[k]:.2f}" if m[k] is not None else f"{k} -" for k in keys)
+                     for lab, m in zip(labs, med))
+    if len(labs) == 2 and all(m[keys[0]] is not None for m in med):
+        dk = keys if name.endswith("_phase") else ["p50"]
+        txt += "   B-A: " + " ".join(f"{k} {med[1][k] - med[0][k]:+.2f}" for k in dk)
+        if not name.endswith("_phase"):
+            txt += f" ({100 * (med[1]['p50'] / med[0]['p50'] - 1):+.1f}%)"
+    print(f"{name:25s} {txt}")
+EOF
+echo "log: $LOG"

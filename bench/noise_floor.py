@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Action distances between engines on recorded LIBERO requests: the noise-floor
+check for a change that moves the numerics.
+
+Record real closed-loop observations once, with the server's ``--record``
+(``SERVER_ARGS="--record outputs/rec_smolvla" ARCH=smolvla ... bench/libero.sh``),
+then run each engine on them with the same noise and compare:
+
+    PY=.venv/bin/python
+    $PY bench/noise_floor.py run --gguf G --requests DIR --out cpu.npz \\
+        --oracle ../vla.cpp/build-cpu/libvla.so
+    VLA_HIP_LIB=/tmp/before/libvla_hip.so $PY bench/noise_floor.py run --gguf G \\
+        --requests DIR --out old.npz
+    $PY bench/noise_floor.py run --gguf G --requests DIR --out new.npz
+    $PY bench/noise_floor.py cmp cpu.npz old.npz new.npz
+
+``run`` predicts every request with ``--seeds`` noise draws (generator seeds
+1000, 1001, ...: the same noise for every engine) and saves the action chunks.
+``cmp`` prints, over the arm dims of every chunk, the mean / worst max|delta|
+and the mean 1 - cos of old vs the reference, new vs the reference and new vs
+old, and the gripper's sign flips against the reference over the replayed
+steps. A new summation order is noise when new sits about as far from the
+reference as old does, and as far from old as from the reference; on SmolVLA,
+k-order WMMA lanes doubled 1 - cos (1.9e-5 -> 3.8e-5) and were dropped
+(docs/smolvla.md).
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+
+
+def run(a):
+    import vla_hip_server as S
+
+    pb = S.load_pb(a.proto or S.DEFAULT_PROTO)
+    if a.oracle:
+        model = S.OracleModel(a.oracle, a.gguf, a.max_views)
+    else:
+        import vla_hip
+
+        model = vla_hip.Model(a.gguf, max_views=a.max_views)
+    files = sorted(Path(a.requests).glob("req_*.bin"))
+    if not files:
+        sys.exit(f"no req_*.bin in {a.requests}")
+    out = {}
+    for f in files:
+        req = pb.PredictRequest()
+        req.ParseFromString(f.read_bytes())
+        views = [S.decode_image(pb, im, None) for im in req.images]
+        tokens = np.asarray(req.lang_tokens, np.int32)
+        state = np.asarray(req.state, np.float32) if len(req.state) else None
+        for s in range(a.seeds):
+            noise = model.new_noise(np.random.default_rng(1000 + s))
+            out[f"{f.stem}_s{s}"] = np.asarray(model.predict(views, tokens, noise=noise, state=state))
+    np.savez(a.out, **out)
+    print(f"{len(out)} chunks ({len(files)} requests x {a.seeds} noise draws) -> {a.out}")
+
+
+def cmp(a):
+    ref, old, new = (np.load(p) for p in (a.ref, a.old, a.new))
+    keys = [k for k in ref.files if k in old.files and k in new.files]
+    if not keys:
+        sys.exit("no chunk in common")
+    lo, hi = (int(x) for x in a.arm.split("-"))
+
+    def dist(x, y):
+        x, y = x[:, lo:hi + 1].ravel().astype(np.float64), y[:, lo:hi + 1].ravel().astype(np.float64)
+        return np.abs(x - y).max(), 1 - x @ y / (np.linalg.norm(x) * np.linalg.norm(y))
+
+    print(f"{len(keys)} chunks, arm dims {lo}-{hi}: max|delta| mean / worst, mean 1 - cos")
+    for label, x, y in (("old vs ref", old, ref), ("new vs ref", new, ref), ("new vs old", new, old)):
+        d = np.array([dist(x[k], y[k]) for k in keys])
+        print(f"  {label:10s}  {d[:, 0].mean():.2e} / {d[:, 0].max():.2e}   {d[:, 1].mean():.1e}")
+    g, r = a.gripper, a.replay
+    for label, x in (("old", old), ("new", new)):
+        flips = sum(int(np.sum(np.sign(x[k][:r, g]) != np.sign(ref[k][:r, g]))) for k in keys)
+        print(f"  gripper (dim {g}) sign flips vs ref in the first {r} steps, {label}: {flips}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="predict every recorded request")
+    r.add_argument("--gguf", required=True)
+    r.add_argument("--requests", required=True, metavar="DIR")
+    r.add_argument("--out", required=True, metavar="NPZ")
+    r.add_argument("--oracle", metavar="LIBVLA", help="vla.cpp's libvla.so (CPU) instead of vla-hip")
+    r.add_argument("--seeds", type=int, default=3, help="noise draws per request")
+    r.add_argument("--max-views", type=int, default=2)
+    r.add_argument("--proto", help="vla.cpp's vla.proto (default: ../vla.cpp/src/serving)")
+    c = sub.add_parser("cmp", help="compare two engines against a reference")
+    c.add_argument("ref")
+    c.add_argument("old")
+    c.add_argument("new")
+    c.add_argument("--arm", default="0-5", help="arm dims, first-last")
+    c.add_argument("--gripper", type=int, default=6)
+    c.add_argument("--replay", type=int, default=10, help="steps executed per chunk (GR00T: 16)")
+    a = ap.parse_args()
+    run(a) if a.cmd == "run" else cmp(a)
+
+
+if __name__ == "__main__":
+    main()

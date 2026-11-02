@@ -168,7 +168,8 @@ Floor and plan: `python3 bench/roofline/roofline.py <gguf> --views 2 --measure
 tests/test_kernels` (GEMMs only; the plan column timed the prefix shapes on
 warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
-iterations, median of 3 runs, 15 s idle before each run). With 1 view (82
+iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
+gr00t`). With 1 view (82
 tokens): 63.2 / 51.9 ms.
 
 ### How it runs
@@ -253,7 +254,8 @@ reads), and every output equals the tiled kernel's without the K rotation
 bit for bit. On these shapes that costs 20-25% per GEMM: the 4
 `v_permlanex16` per X fragment take VALU issue slots next to the WMMAs (qkv
 116 vs 92 us, fc1 163 vs 141). It buys nothing measurable here: on 51 chunks
-from 17 recorded LIBERO requests (3 noise seeds each) the mean arm
+from 17 recorded LIBERO requests (3 noise seeds each; `bench/noise_floor.py
+--replay 16`) the mean arm
 max|delta| to vla.cpp is 2.9e-3 in k order, 3.0e-3 in rocWMMA's order and
 3.0e-3 for the tiled kernel with the K rotation. SmolVLA's and pi0.5's
 towers run with `xo = 1` and keep their earlier outputs bit for bit; on

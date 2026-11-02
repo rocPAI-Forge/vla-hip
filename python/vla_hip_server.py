@@ -22,6 +22,10 @@ The message types come from vla.cpp's ``vla.proto`` (``--proto`` or
 ``--oracle path/to/libvla.so`` serves vla.cpp's CPU engine through the same
 loop instead (what ``vla-oracle`` runs for the gate), for closed-loop A/B runs
 against the oracle on the same machine and simulator.
+
+``--record DIR`` saves every ``--record-every``-th raw request (up to
+``--record-max``) as ``DIR/req_NNNN.bin``: real closed-loop observations for
+``bench/noise_floor.py``.
 """
 
 import argparse
@@ -172,7 +176,12 @@ def main():
     ap.add_argument("--seed", type=int, default=0, help="noise generator seed when requests carry none")
     ap.add_argument("--no-graph", action="store_true", help="launch kernels eagerly")
     ap.add_argument("--oracle", metavar="LIBVLA", help="serve vla.cpp's libvla.so (CPU) instead")
+    ap.add_argument("--record", metavar="DIR", help="save raw requests to DIR/req_NNNN.bin")
+    ap.add_argument("--record-every", type=int, default=5, metavar="N")
+    ap.add_argument("--record-max", type=int, default=40, metavar="M")
     args = ap.parse_args()
+    if args.record:
+        Path(args.record).mkdir(parents=True, exist_ok=True)
 
     pb = load_pb(args.proto)
     if args.oracle:
@@ -184,10 +193,13 @@ def main():
     sock.bind(args.addr)
     print(f"vla-hip-server: {args.gguf} on {args.addr} ({'vla.cpp ' if args.oracle else ''}"
           f"chunk {model.chunk} x {model.action_dim}, up to {model.max_views} views)", flush=True)
-    n = 0
+    n = saved = 0
     while True:
         msg = sock.recv()
         t0 = time.perf_counter()
+        if args.record and n % args.record_every == 0 and saved < args.record_max:
+            (Path(args.record) / f"req_{n:04d}.bin").write_bytes(msg)
+            saved += 1
         req = pb.PredictRequest()
         resp = pb.PredictResponse()
         try:

@@ -37,6 +37,12 @@ compared by sign; see `docs/pi05.md#gate`) and `tests/run_gate_gr00t.sh`
 gripper by sign, graph == eager bitwise) passing. Performance ledgers:
 `docs/smolvla.md`, `docs/pi05.md`, GR00T N1.7 in `docs/roofline.md`.
 
+A change claimed bitwise must give the same 36 outputs as the build before it
+(`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
+on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
+as old, and as far from old as from vla.cpp. Latencies for the ledgers come
+from `bench/ab.sh` (alternating A/B, 15 s idle, median of 3).
+
 After changing arch, always `make clean` before rebuilding.
 
 ## Layout (planned)
@@ -45,10 +51,10 @@ After changing arch, always `make clean` before rebuilding.
 |------|------|
 | `kernels/` | HIP device kernels (GEMM helpers, short SDPA, fused denoise) |
 | `src/` | host load / predict / CLI |
-| `tests/` | numeric gates vs vla.cpp CPU |
+| `tests/` | numeric gates vs vla.cpp CPU, bitwise check against another build |
 | `python/` | ctypes binding over `libvla_hip.so`, pi0.5 tokenizer, FlashRT runtime adapter, vla.cpp `vla-server` protocol server |
 | `docs/` | performance ledgers and design notes |
-| `bench/` | reproduce scripts (latency, roofline, LIBERO closed loop) |
+| `bench/` | reproduce scripts (latency A/B, roofline, LIBERO closed loop, noise floor on recorded requests) |
 
 ## Key constraints
 

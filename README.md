@@ -98,7 +98,16 @@ make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
 ./vla-hip --gguf smolvla-libero.gguf --inputs tests/data/front --out actions.f32
 make HIP_ARCH=gfx1151 test     # kernel checks + gate (needs vla.cpp ref data)
 ./bench/bench.sh
+bench/ab.sh -s smolvla ./vla-hip                 # latencies as the ledgers measure them
+bench/ab.sh -s gr00t /tmp/before/vla-hip ./vla-hip  # alternating A/B of two builds
+tests/bitwise.sh /tmp/new /tmp/ref               # 36 gate outputs vs another build's
 ```
+
+`bench/ab.sh` runs each case 3 times with the GPU idle for 15 s before each
+run and no other process on `/dev/kfd`, and reports medians; its sets cover
+every latency the docs quote. A change that is not bitwise also gets
+`bench/noise_floor.py`, which compares engines on LIBERO requests recorded with
+`python/vla_hip_server.py --record` ([docs/python.md](docs/python.md#vlacpps-server-protocol)).
 
 Inputs are a directory of raw files: `image<i>.rgb` (u8 HWC), `tokens.i32`,
 `state.f32`, `noise.f32`. Design notes, the performance ledger and runtime

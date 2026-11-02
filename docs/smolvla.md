@@ -28,7 +28,7 @@ on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
 those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.8x for two.
 GPU: 2026-10-31 on `87163f8`, p50 of 30 replays with no other process on
 `/dev/kfd` and the GPU idle for 15 s before each run (median of 3 runs; they
-agree within 0.2 ms).
+agree within 0.2 ms): `bench/ab.sh -s smolvla`.
 
 ### Phase breakdown
 
@@ -131,7 +131,8 @@ observation to the host action chunk.
 
 vla-hip: 2026-10-31 on `87163f8`, p50 of 30 graph replays with no other
 process on `/dev/kfd` and the GPU idle for 15 s before each run (median of 3
-runs); phases from 20 eager runs. The third camera is a copy of the first
+runs); phases from 20 eager runs (`bench/ab.sh -s smolvla`, cases `smol_3v*`).
+The third camera is a copy of the first
 `rand2v` image. Measured the same way, the build before (`ba2cc82`) takes
 60.1 ms (int8 expert 57.7). On 2026-10-29, keeping only runs with no other
 process on `/dev/kfd` but without the idle time (min of 3 runs), `39332b5`
@@ -331,7 +332,7 @@ which is also why the int8 expert gains only ~2.3 ms here.
 - The wide vision GEMM with k in order in both lane halves (`xo = 0`, as
   GR00T's tower runs it, where it is 20-25% faster per GEMM than `xo = 1`):
   not bitwise, and on 24 chunks from recorded LIBERO requests (8 requests x 3
-  noise seeds) the arm actions moved twice as far from vla.cpp's (1 - cos
+  noise seeds, `bench/noise_floor.py`) the arm actions moved twice as far from vla.cpp's (1 - cos
   3.8e-5 vs 1.9e-5, worst max|d| 2.4e-2 vs 1.6e-2), as far as from the tiled
   kernel's.
 - Other ways to keep rocWMMA's lane order for X, timed on GR00T's shapes:

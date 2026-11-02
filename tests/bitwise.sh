@@ -1,0 +1,53 @@
+#!/bin/bash
+# Every gate input set through one vla-hip build, BF16 and with int8 expert /
+# DiT weights: OUTDIR/<model>_<set>.<0|1>.f32, 36 outputs (SmolVLA 2 sets,
+# pi0.5 8, GR00T N1.7 8). With REFDIR it compares each output with the file of
+# the same name there and fails on any difference: the check behind "bitwise
+# unchanged" in the ledgers.
+#
+#   BIN=/tmp/before/vla-hip tests/bitwise.sh /tmp/ref   # the build before a change
+#   tests/bitwise.sh /tmp/new /tmp/ref                  # this build, compared
+#
+# Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, as for the gates.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=${1:?usage: tests/bitwise.sh OUTDIR [REFDIR]}
+REF=${2:-}
+BIN=${BIN:-./vla-hip}
+S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
+P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
+G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
+mkdir -p "$OUT"
+
+run() { # GGUF INPUTS NAME
+    for i8 in 0 1; do
+        VLA_HIP_EXPERT_I8=$i8 "$BIN" --gguf "$1" --inputs "$2" --out "$OUT/$3.$i8.f32" \
+            > /dev/null 2>&1 || { echo "run failed: $3, int8 $i8" >&2; exit 1; }
+    done
+}
+for d in tests/data/front tests/data/rand2v; do run "$S" "$d" "smol_$(basename "$d")"; done
+for d in tests/data/pi05_2v tests/data/pi05_gate/*/; do
+    d=${d%/}
+    run "$P" "$d" "pi05_$(basename "$d")"
+done
+for d in tests/data/gr00t_gate/*/; do
+    d=${d%/}
+    run "$G" "$d" "gr00t_$(basename "$d")"
+done
+n=$(find "$OUT" -maxdepth 1 -name '*.f32' | wc -l)
+echo "$n outputs in $OUT"
+[ -z "$REF" ] && exit 0
+
+bad=0
+for f in "$OUT"/*.f32; do
+    b=$(basename "$f")
+    if [ ! -f "$REF/$b" ]; then
+        echo "missing in $REF: $b"
+        bad=$((bad + 1))
+    elif ! cmp -s "$f" "$REF/$b"; then
+        echo "differs: $b"
+        bad=$((bad + 1))
+    fi
+done
+echo "$((n - bad)) of $n bitwise equal to $REF"
+[ "$bad" -eq 0 ]
