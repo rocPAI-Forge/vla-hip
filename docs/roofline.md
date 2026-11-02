@@ -397,7 +397,8 @@ chat template (checked against the tokenizer files in
 suites) encode to the same ids with both, so these runs use it. 200 episodes take ~20 min with
 vla-hip and ~40 min with vla.cpp's CPU engine on this machine. The same
 harness runs pi0.5 ([pi05.md](pi05.md#libero-closed-loop)) and SmolVLA
-([smolvla.md](smolvla.md#libero-closed-loop)).
+([smolvla.md](smolvla.md#libero-closed-loop)) on all four suites; GR00T
+N1.7's GGUF here is the libero_object checkpoint.
 
 ### Reference points
 

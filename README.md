@@ -70,19 +70,29 @@ pi0.5, 1.5-1.7× for SmolVLA and ~1.4× for GR00T N1.7 (all inside the gate
 bar); see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
 and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
-LIBERO closed loop, libero_object with vla.cpp's client and settings
-(`bench/libero.sh`; vla-hip 2 noise seeds × 200 episodes, vla.cpp's CPU
-engine through the same server on this machine, vla.cpp's published run one
-run of 200 on an RTX 3090):
+LIBERO closed loop with vla.cpp's client and settings (`bench/libero.sh`;
+vla-hip 2 noise seeds × 200 episodes per suite, vla.cpp's CPU engine through
+the same server on this machine (1 seed for pi0.5 and SmolVLA), vla.cpp's
+published run one run of 200 on an RTX 3090, for these models on
+libero_object only):
 
-| model | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
-|-------|-------------:|-------------:|--------------------------:|------------------:|
-| GR00T N1.7 | 96.5% | 97.25% | 96.75% | 98.0% |
-| pi0.5 | 92.25% | 93.25% | 94.5% (1 seed) | 97.5% |
-| SmolVLA | 86.75% | 87.5% | 89.0% (1 seed) | 89.5% |
+| model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
+|-------|-------|-------------:|-------------:|--------------------------:|------------------:|
+| GR00T N1.7 | libero_object | 96.5% | 97.25% | 96.75% | 98.0% |
+| pi0.5 | libero_object | 92.25% | 93.25% | 94.5% | 97.5% |
+| pi0.5 | libero_spatial | 85.75% | 87.5% | 86.5% | |
+| pi0.5 | libero_goal | 88.0% | 87.25% | 84.0% | |
+| pi0.5 | libero_10 | 25.25% | 22.5% | 22.5% | |
+| SmolVLA | libero_object | 86.75% | 87.5% | 89.0% | 89.5% |
+| SmolVLA | libero_spatial | 63.75% | 63.5% | 66.0% | |
+| SmolVLA | libero_goal | 76.0% | 75.5% | 74.0% | |
+| SmolVLA | libero_10 | 43.25% | 45.25% | 38.0% | |
 
-Int8 weights cost nothing measurable, and two noise seeds of one engine
-differ by as much as the engines do: [GR00T N1.7](docs/roofline.md#libero-closed-loop),
+Int8 weights cost nothing measurable, two noise seeds of one engine differ
+by as much as the engines do, and on requests recorded in the pi0.5 and
+SmolVLA runs the two engines' arm actions differ 100-250× less than a noise
+seed changes them:
+[GR00T N1.7](docs/roofline.md#libero-closed-loop),
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop).
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)

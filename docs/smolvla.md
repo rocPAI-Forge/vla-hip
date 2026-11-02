@@ -167,6 +167,31 @@ Tomato sauce (task 5) is the hard task in every run, vla.cpp's included
 (9-12 of 20), with a third of all failures. Int8 expert weights cost nothing
 measurable.
 
+#### libero_spatial, libero_goal, libero_10
+
+The same harness on the other three suites (2026-11-02), with the client's
+500-step limit in every suite. vla.cpp publishes SmolVLA numbers only for
+libero_object.
+
+| suite | vla-hip BF16, seed 0 / 1 | vla-hip int8 expert, seed 0 / 1 | vla.cpp CPU, same harness, seed 0 |
+|-------|-------------------------:|--------------------------------:|----------------------------------:|
+| libero_spatial | 128 / 127 | 128 / 126 | 132 |
+| libero_goal | 153 / 151 | 148 / 154 | 148 |
+| libero_10 | 88 / 85 | 89 / 92 | 76 |
+
+vla.cpp's run sits 0.70σ above, 0.58σ below and 1.78σ below the mean of
+vla-hip's four (1σ = 6.1-7.0 episodes). On 40 requests recorded per suite, 3
+noise draws each, the two engines' arm actions differ by a median 4.7e-3 to
+6.8e-3 (max|Δ|), and two noise draws of one engine by 0.47-0.80; one gripper
+sign differs in the replayed steps of the 360 chunks. The libero_10 gap is
+the seed and trajectory spread, not the numerics. Failures move with the
+noise as on libero_object: of the 155 / 116 / 179 initial states that failed
+in some vla-hip run, 63 / 66 / 42 failed once. The hard tasks are the same in
+every run, vla.cpp's included: the black bowl from the table center
+(libero_spatial task 2, 8-12 of 20), the wine bottle on the rack
+(libero_goal task 9, 6-9) and the two mugs on two plates (libero_10 task 4,
+0-2). Int8 expert weights cost nothing measurable.
+
 ## Latency history (1 view / 2 views)
 
 | step | 1 view | 2 views |
