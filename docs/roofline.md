@@ -255,9 +255,10 @@ bit for bit. On these shapes that costs 20-25% per GEMM: the 4
 116 vs 92 us, fc1 163 vs 141). It buys nothing measurable here: on 51 chunks
 from 17 recorded LIBERO requests (3 noise seeds each) the mean arm
 max|delta| to vla.cpp is 2.9e-3 in k order, 3.0e-3 in rocWMMA's order and
-3.0e-3 for the tiled kernel with the K rotation. SmolVLA's tower runs with
-`xo = 1`, where k order moved the actions twice as far from vla.cpp
-([smolvla.md](smolvla.md#tried-and-dropped)).
+3.0e-3 for the tiled kernel with the K rotation. SmolVLA's and pi0.5's
+towers run with `xo = 1` and keep their earlier outputs bit for bit; on
+SmolVLA, k order moved the actions twice as far from vla.cpp
+([smolvla.md](smolvla.md#tried-and-dropped), [pi05.md](pi05.md)).
 
 ### Ledger (front set, 2 views)
 
