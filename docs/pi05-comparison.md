@@ -4,8 +4,9 @@ Measured on Strix Halo gfx1151 (Ryzen AI Max+ 395, Radeon 8060S, ROCm 7.2).
 All vla-hip rows were refreshed on 2026-11-01 on `9b57272` (ViT GEMMs on the
 wide GEMM): each is the median of three 50-call runs (stage columns: 20-call
 `--phase` runs), with no other process on `/dev/kfd` and the GPU idle for 15 s
-before each run. The build before, `ba2cc82`, was measured alongside as a
-reference ([below](#same-shape-10-denoise-steps--10-actions)). FlashRT gfx1151
+before each run. The build before, `ba2cc82`, was timed as a reference in an
+A/B session that alternated it with this build
+([below](#same-shape-10-denoise-steps--10-actions)). FlashRT gfx1151
 numbers are local measurements from the FlashRT project (2026-10-22,
 `baaf5398`); NVIDIA numbers are FlashRT's published results, and VLA-HWBench numbers come from
 VLA-HWBench's tables. Neither was remeasured here.
@@ -97,7 +98,8 @@ The 574-row rows match the prefix that FlashRT ran on Thor in VLA-HWBench
 (10 actions, two image slots, its own unpadded prompt): 2 × 256 image tokens
 plus 62 prompt tokens.
 
-Alternating with these runs, the build before (`ba2cc82`) gave P50s of
+In an A/B session under the same protocol, alternating the two builds, the
+build before (`ba2cc82`) gave P50s of
 129.7 / 117.5 ms (BF16 / int8) at 13 tokens, 130.6 / 118.7 at 50, 131.7 /
 119.2 at 62 and 148.0 / 135.1 at 144. A 50-call p50 depends on how many calls
 finish before the package reaches its ~117 W cap, and idle runs reach it
@@ -178,8 +180,9 @@ are lower.
 
 vla-hip rows: `9b57272`, p50 of 50 calls with the GPU idle for 15 s before
 each run, median of 3 runs; the stage columns are 20-call `--phase` runs (at
-712 rows the prefix attention keeps the pair kernel). Alternating with them,
-`ba2cc82` gave 158.5 / 145.8 and 223.4 / 211.6 ms. Back to back, without the
+712 rows the prefix attention keeps the pair kernel). In an alternating A/B
+session under the same protocol, `ba2cc82` gave 158.5 / 145.8 and 223.4 /
+211.6 ms against 152.5 / 141.4 and 215.7 / 203.5 for `9b57272`. Back to back, without the
 idle time, the p50 is higher, since more calls run after package power
 reaches the ~117 W cap: 165 / 154 and 227 / 216 ms on `6dee57a`. For the same
 reason a 30-call run gives a p50 up to ~8 ms lower than a 50-call one. The 200-token prompt is 200
