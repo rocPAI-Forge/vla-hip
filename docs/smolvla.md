@@ -189,13 +189,20 @@ measurable.
 | the same with the int8 expert | 33.8 | 45.7 |
 | vision GEMMs on `vk_gemm_packed_wide`: packed weights read straight into registers, rocWMMA's lane order (bitwise) | 35.2 | 47.1 |
 | the same with the int8 expert | 32.8 | 44.5 |
+| prefix LM / `mm_fc` chunks of 65-128 rows on the mid-T GEMM in the packed kernel's summation order (bitwise) | 35.2 | 47.2 |
+| the same with the int8 expert | 32.9 | 44.8 |
 
 Rows from the denoise round on were measured with the clean-run check
 (2026-10-29); the previous build measures 39.8 / 53.0 the same way, as
 recorded above it. The epilogue rows (2026-10-31) also idle the GPU for 15 s
 before each run; the build before measures 36.3 / 48.8 that way. The wide
 GEMM rows were measured alongside the build before them: 36.2 / 48.3 (int8
-33.9 / 45.9).
+33.9 / 45.9). The mid-T rows (2026-11-02, `bench/ab.sh -s smolvla`) too: the
+build before measures 35.4 / 47.4 / 59.2 ms at 1 / 2 / 3 cameras that day
+and this one 35.2 / 47.2 / 58.9 (int8 33.1 / 44.8 / 56.5 and 32.9 / 44.8 /
+56.4); the prefix phase drops 0.12-0.20 ms. That session ran 0.2-0.7 ms
+slower than the one behind the headline figures for both builds, so those
+stay.
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 
@@ -210,6 +217,9 @@ GEMM rows were measured alongside the build before them: 36.2 / 48.3 (int8
 | `k_flash_attn16<8>` | 2.2 | 12 | vision attention, 1024 x 1024 x 12 heads, ~19 TFLOP/s |
 | `k_rmsnorm` | 1.6 | 713 | |
 | `k_gemm_f32_rows<8,4>` | 1.1 | 73 | action / time MLP (with bias / SiLU / Euler epilogues), prefix K/V reprojection |
+
+The prefix LM row predates the mid-T chunks (now `k_gemm_bf16_mid<8,*,4,1,5>`);
+the phase timer puts that switch at -0.2 ms at 1 view.
 
 2772 kernel launches per forward (3847 before the epilogue fusions). Denoise
 is 10 Euler steps x 32 expert layers (16 self-, 16 cross-attention) at T = 50:
@@ -226,6 +236,22 @@ which is also why the int8 expert gains only ~2.3 ms here.
   16 x 16 WMMA B fragment is one contiguous 512 B read, and the tiles of one
   column block are adjacent. Rows go in chunks of 128 (two 128-row passes beat
   one 192-row pass, because the second pass hits the MALL).
+- **Prefix LM and `mm_fc` chunks of 65-128 rows** (`vk_gemm_bf16_packed_mid`).
+  The packed kernel's block owns 16-32 columns over all rows, so every block
+  reads all of X again. These chunks run on GR00T's mid-T GEMM
+  ([roofline.md](roofline.md)): a block owns 2 column tiles (4 from 256 tiles
+  up, i.e. gate|up), X passes through LDS 64 columns at a time, and each
+  tile's 4 waves take the k16 tiles kt = w, w + 4, ... and are added in wave
+  order without a K rotation. That is the packed kernel's summation, so the
+  outputs are bitwise equal. Chunks of up to 64 rows (8 waves per tile in the
+  packed kernel) stay on it. Per 128-row chunk on cold weights (us):
+
+  | shape (N x K) | qkv 1600 x 960 | o 960 x 960 | gate\|up 5120 x 960 | down 960 x 2560 | `mm_fc` 960 x 12288 |
+  |---|---:|---:|---:|---:|---:|
+  | packed | 24.2 | 17.1 | 74.0 | 39.8 | 203 |
+  | mid | 23.1 | 16.8 | 57.6 | 34.3 | 139 |
+
+  qkv and o are too short to gain: 1.8-3 MB of weights per call.
 - **Vision GEMMs** (`vk_gemm_packed_wide` with `xo = 1`). The tower's
   weights are packed at load like the LM's. A block of 4 waves owns 32 rows x
   128 columns and each wave 2 x 2 output fragments; X goes through LDS 64
@@ -354,11 +380,13 @@ which is also why the int8 expert gains only ~2.3 ms here.
 - Vision LayerNorm (25 calls, 1.5 ms at 3 cameras) runs at about DRAM speed;
   a one-wave-per-row kernel has to keep the block reduction order to stay
   bitwise.
-- Prefix LM GEMMs (T = 113-241: 8.8 ms at 3 cameras, 16-18 TFLOP/s): the
-  packed T > 64 kernel streams the activations once per 16-32 columns. The
-  tiled GEMM is ~2 ms faster at 3 cameras but sums k in a different order; a
-  tiled kernel that keeps the packed kernel's 4 interleaved k-residue sums
-  (4 accumulators per output tile, added in wave order) would stay bitwise.
+- Prefix LM GEMMs (T = 113-241): the 65-128-row chunks run the mid-T GEMM in
+  the packed kernel's order (above), 0.12-0.20 ms off the prefix phase in
+  the model, about half of what the cold-weight table adds up to (0.37 ms per
+  128-row chunk over 16 layers, even at 1 camera). At 2 cameras the last 49
+  rows still go through the packed kernel's 8-wave order; one 177-row mid-T
+  pass would read the weights once but sums those rows in the 4-wave order,
+  so it is not bitwise. qkv and o (1.8-3 MB per call) are latency-bound.
 - Cold expert weights: the T = 50 GEMMs would be 35-40% faster from the MALL.
   Getting them there needs a prefetch that does not starve the GEMM running
   next to it (see "Tried and dropped"), e.g. issued from inside the preceding
@@ -372,6 +400,8 @@ which is also why the int8 expert gains only ~2.3 ms here.
 | `VLA_HIP_BLAS=1` | all GEMMs through hipBLAS (reference path) |
 | `VLA_HIP_ATTN_F32=1` | f32 attention (hipBLAS strided GEMM + softmax) |
 | `VLA_HIP_PACKED_CFG=1..3` | alternate packed-GEMM tile shapes for T <= 64 |
+| `VLA_HIP_SMOL_PMID=0` | prefix LM / `mm_fc` chunks of 65-128 rows back on `vk_gemm_bf16_packed` (same outputs) |
+| `VLA_HIP_PMID_NTB=1/2/4` | column tiles per block in `vk_gemm_bf16_packed_mid` (default 4 from 256 tiles up, else 2) |
 | `VLA_HIP_WIDE_CFG=1..3` | force the vision GEMM's wave tile (`vk_gemm_packed_wide`: 64x64, 64x32, 32x32 outputs) |
 | `VLA_HIP_TILED_CFG=1..29` | force a tiled-GEMM config (`vk_gemm_bf16_ldw`; 1-4: 64x128, 128x64, 128x128, 64x64; 24-29 use one LDS buffer) |
 | `VLA_HIP_ATTN_WAVES=4/8/12` | waves per block in `vk_attn_kv16` |

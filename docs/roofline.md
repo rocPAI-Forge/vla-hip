@@ -224,7 +224,10 @@ nothing; a perfect overlap would leave about 280 us (309 now). A deeper
 weight ring (8 tiles), a persistent grid looping over column groups and 8
 column tiles without the K split (half the blocks; up to 1.6x slower) did
 not help; 64-column chunks (half the barriers, 46 KB of LDS, 4 waves per
-SIMD instead of 9) help only the widest and longest-K shapes.
+SIMD instead of 9) help only the widest and longest-K shapes. SmolVLA's
+prefix runs it with 4 waves per tile and no K rotation
+(`vk_gemm_bf16_packed_mid`), which is `vk_gemm_bf16_packed`'s summation, so
+its outputs stay bitwise ([smolvla.md](smolvla.md)).
 
 `vk_gemm_packed_wide` is for the ViT's 256 and 512 rows. A block of 4 waves
 owns 32 or 64 rows and 128 or 256 columns, and each wave keeps its 2x2 to

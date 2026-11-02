@@ -293,6 +293,16 @@ int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
 
 /*
+ * vk_gemm_bf16_packed for 64 < T <= 192 on the mid-T kernel (X staged through
+ * LDS for 1-4 column tiles per block) in vk_gemm_bf16_packed's summation
+ * order: 4 waves per tile take interleaved k16 tiles and are added in wave
+ * order, no K rotation, so the outputs are bitwise equal. Needs N % 16,
+ * K % 64 == 0 with K / 64 a multiple of 4 or 5; -1 otherwise.
+ */
+int vk_gemm_bf16_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy,
+                            int N, int K, int T, float beta, hipStream_t s);
+
+/*
  * vk_gemm_packed_ex on bf16 packed weights for any T, built for hundreds to a
  * few thousand rows (VK_EPI_F32, VK_EPI_GELU_BF16(_LUT) or VK_EPI_F16): blocks
  * of 32 or 64 rows x 128 or 256 columns, X staged through LDS, weights read

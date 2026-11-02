@@ -859,10 +859,10 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
  * through LDS 16 * KS * J columns at a time and feeds every wave, so
  * activations are read once per block instead of once per column tile; each
  * wave streams its tile's weights from memory into a ring of PF k16 tiles.
- * With KS = 2 the two waves of a tile take alternate k16 tiles (wave ks gets
- * kt = ks, ks + 2, ...) and the odd tiles' sum is added to the even tiles'.
- * Operands are in k order in both lane halves, as in k_gemm_bf16_packed.
- * Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
+ * The KS waves of a tile take interleaved k16 tiles (wave ks gets kt = ks,
+ * ks + KS, ...), and their sums are added to wave 0's in wave order, as
+ * k_gemm_bf16_packed adds its KS waves'. Operands are in k order in both lane
+ * halves, as there. Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
  */
 template <int RF, int NTB, int KS, int J, int PF, int EPI>
 __global__ void __launch_bounds__(NTB * KS * 32)
@@ -925,7 +925,8 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
 #pragma unroll
         for (int cu = 0; cu < CU; ++cu) {
             const int ch = ch0 + cu;
-            uint16_t *xb = xs + (cu & 1) * BM * LDK;
+            /* the two buffers alternate by chunk, across steps when CU is odd */
+            uint16_t *xb = xs + (CU % 2 ? ch & 1 : cu & 1) * BM * LDK;
 #pragma unroll
             for (int v = 0; v < AV; ++v)
                 if (in_a(v))
@@ -948,25 +949,28 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
         }
     }
     if constexpr (KS > 1) {
-        /* odd k16 tiles' sums onto the even ones', PH fragments at a time */
+        /* waves 1..KS-1's sums onto wave 0's, one wave and PH fragments at a time */
         float *red = smem + (size_t)ntl * PH * 256;
 #pragma unroll
         for (int p = 0; p < RF; p += PH) {
-            __syncthreads();
-            if (ks == 1) {
 #pragma unroll
-                for (int f = 0; f < PH; ++f)
+            for (int w = 1; w < KS; ++w) {
+                __syncthreads();
+                if (ks == w) {
 #pragma unroll
-                    for (int e = 0; e < 8; ++e)
-                        red[(f * 8 + e) * 32 + lane] = acc[p + f][e];
-            }
-            __syncthreads();
-            if (ks == 0) {
+                    for (int f = 0; f < PH; ++f)
 #pragma unroll
-                for (int f = 0; f < PH; ++f)
+                        for (int e = 0; e < 8; ++e)
+                            red[(f * 8 + e) * 32 + lane] = acc[p + f][e];
+                }
+                __syncthreads();
+                if (ks == 0) {
 #pragma unroll
-                    for (int e = 0; e < 8; ++e)
-                        acc[p + f][e] += red[(f * 8 + e) * 32 + lane];
+                    for (int f = 0; f < PH; ++f)
+#pragma unroll
+                        for (int e = 0; e < 8; ++e)
+                            acc[p + f][e] += red[(f * 8 + e) * 32 + lane];
+                }
             }
         }
         if (ks)
@@ -2471,6 +2475,60 @@ extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx,
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)bias; (void)epi; (void)s;
+    return -1;
+#endif
+}
+
+#if VLA_HAVE_WMMA
+template <int RF, int NTB, int PF>
+static void launch_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy,
+                              int N, int K, int T, float beta, hipStream_t s) {
+    k_gemm_bf16_mid<RF, NTB, 4, 1, PF, PK_F32><<<(unsigned)(N / 16 / NTB), NTB * 4 * 32, 0, s>>>(
+        P, X, ldx, Y, ldy, K, T, beta, NULL, 0);
+}
+
+template <int RF>
+static void launch_packed_mid_ntb(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
+                                  int ldy, int N, int K, int T, float beta, int ntb, int pf,
+                                  hipStream_t s) {
+#define PMID(NTB, PF) launch_packed_mid<RF, NTB, PF>(P, X, ldx, Y, ldy, N, K, T, beta, s)
+    if (ntb == 4)
+        pf == 5 ? PMID(4, 5) : PMID(4, 4);
+    else if (ntb == 2)
+        pf == 5 ? PMID(2, 5) : PMID(2, 4);
+    else
+        pf == 5 ? PMID(1, 5) : PMID(1, 4);
+#undef PMID
+}
+#endif
+
+extern "C" int vk_gemm_bf16_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
+                                       int ldy, int N, int K, int T, float beta, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    const int nt = N / 16, nch = K / 64;
+    if (T <= 64 || T > 192 || N % 16 || K % 64 || ldx % 8 || ((uintptr_t)X & 15))
+        return -1;
+    /* one unrolled step of the main loop takes PF chunks (J = 1): PF must divide their count */
+    const int pf = nch % 5 == 0 ? 5 : nch % 4 == 0 ? 4 : 0;
+    if (!pf)
+        return -1;
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("VLA_HIP_PMID_NTB");
+        env = e ? atoi(e) : 0;
+    }
+    /* fewer, wider blocks only pay off on wide outputs (SmolVLA gate|up, 320 tiles) */
+    int ntb = env == 1 || env == 2 || env == 4 ? env : nt >= 256 ? 4 : 2;
+    while (nt % ntb)
+        ntb /= 2;
+    if (T <= 128)
+        launch_packed_mid_ntb<8>(P, X, ldx, Y, ldy, N, K, T, beta, ntb, pf, s);
+    else
+        launch_packed_mid_ntb<12>(P, X, ldx, Y, ldy, N, K, T, beta, ntb, pf, s);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
+    (void)s;
     return -1;
 #endif
 }

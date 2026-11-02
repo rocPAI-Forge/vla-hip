@@ -322,10 +322,19 @@ static void gemm_pk(smol_model *m, const uint16_t *W, const float *scale, const 
         gemm_bf16(m, W, X, ldx, Y, ldy, out, in, T, beta);
         return;
     }
+    static int pmid = -1;
+    if (pmid < 0) {
+        const char *e = getenv("VLA_HIP_SMOL_PMID");
+        pmid = e ? atoi(e) != 0 : 1;
+    }
     for (int r = 0; r < T; r += 128) {
         const int t = T - r < 128 ? T - r : 128;
         const uint16_t *x = X + (size_t)r * ldx;
         float *y = Y + (size_t)r * ldy;
+        /* vk_gemm_bf16_packed_mid must keep vk_gemm_bf16_packed's summation: either may run */
+        if (!scale && pmid && t > 64 &&
+            !vk_gemm_bf16_packed_mid(W, x, ldx, y, ldy, out, in, t, beta, m->stream))
+            continue;
         if (scale ? vk_gemm_i8_packed((const uint8_t *)W, scale, x, ldx, y, ldy, out, in, t, beta,
                                       m->stream)
                   : vk_gemm_bf16_packed(W, x, ldx, y, ldy, out, in, t, beta, m->stream)) {
