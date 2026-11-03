@@ -161,8 +161,11 @@ At ~87% success the binomial spread over 200 episodes is about 4.8 episodes
 (1σ); two seeds of one engine differ by up to 6, and vla.cpp's one run (178)
 sits under 1σ above the mean of vla-hip's four (174.25). On 8 recorded
 requests with the same float views and noise the two engines' arm actions
-differ by a median 5.7e-3 (max|Δ|). The failures move with the noise: of the
-72 initial states that failed in the four vla-hip runs, 48 failed once.
+differ by a median 5.7e-3 (max|Δ|). Runs cover partly different initial
+states (a success makes the env skip one;
+[roofline.md](roofline.md#libero-closed-loop)); the failures move with the
+noise: of the 68 that all four vla-hip runs ran, 26 failed in some run, 21 in
+one only.
 Tomato sauce (task 5) is the hard task in every run, vla.cpp's included
 (9-12 of 20), with a third of all failures. Int8 expert weights cost nothing
 measurable.
@@ -184,9 +187,9 @@ vla-hip's four (1σ = 6.1-7.0 episodes). On 40 requests recorded per suite, 3
 noise draws each, the two engines' arm actions differ by a median 4.7e-3 to
 6.8e-3 (max|Δ|), and two noise draws of one engine by 0.47-0.80; one gripper
 sign differs in the replayed steps of the 360 chunks. The libero_10 gap is
-the seed and trajectory spread, not the numerics. Failures move with the
-noise as on libero_object: of the 155 / 116 / 179 initial states that failed
-in some vla-hip run, 63 / 66 / 42 failed once. The hard tasks are the same in
+the seed and trajectory spread, not the numerics. Of the 66 / 65 / 101
+initial states all four vla-hip runs ran, 56 / 33 / 89 failed in some run,
+21 / 13 / 16 in one only and 5 / 2 / 38 in all four. The hard tasks are the same in
 every run, vla.cpp's included: the black bowl from the table center
 (libero_spatial task 2, 8-12 of 20), the wine bottle on the rack
 (libero_goal task 9, 6-9) and the two mugs on two plates (libero_10 task 4,

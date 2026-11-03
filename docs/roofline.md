@@ -390,11 +390,17 @@ Radeon 8060S) and the client with vla-hip's.
 
 Two seeds of one engine differ by up to 6 episodes, more than the engines
 differ from each other: at ~97% success the binomial spread over 200
-episodes is about 2.4 episodes (1σ). Of the 26 initial states that failed
-at least once, 19 failed in one run only. Two fail in most runs, vla.cpp's
-included: task 0 episode 2 in five of the six (the can slips out of the
-gripper and the policy does not pick it up again within 500 steps), task 3
-episode 15 in four. Int8 DiT weights cost nothing measurable here.
+episodes is about 2.4 episodes (1σ). Runs do not see the same initial
+states: vla.cpp's `LiberoEnv` resets itself inside `step()` when an episode
+succeeds and the client resets again for the next one, so episode e of a task
+runs initial state e plus the number of successes before it (states 0, 2, 4
+when every episode succeeds), and runs with different outcomes cover partly
+different subsets of the task's 50 states. Of the 109 initial states all four
+vla-hip runs ran, 10 failed in some run and 6 in one only. Task 0's initial
+state 4 fails in five of the six runs, vla.cpp's included (the can slips out
+of the gripper and the policy does not pick it up again within 500 steps);
+no other state fails in more than three. Int8 DiT weights cost nothing
+measurable here.
 
 The other three suites use vrfai's per-suite checkpoints (`libero_spatial/`,
 `libero_goal/`, `libero_10/` in `vrfai/gr00tn1d7-libero-gguf`, each with its
@@ -413,9 +419,9 @@ vla.cpp's two runs sit 0.21σ above, 0.55σ below and 1.32σ above the mean of
 vla-hip's four (1σ = 2.4-4.9 episodes). On 40 requests recorded per suite,
 3 noise draws each, the engines' arm actions differ by a median 3.2e-3 to
 1.1e-2 (max|Δ|), 97-143× less than two noise draws of one engine; one
-gripper sign differs in the 16 replayed steps of the 360 chunks. Failures
-move with the noise: of the 20 / 31 / 71 initial states that failed in some
-vla-hip run, 17 / 23 / 43 failed once. The hard tasks are the same in every
+gripper sign differs in the 16 replayed steps of the 360 chunks. Of the
+105 / 127 / 76 initial states all four vla-hip runs ran, 12 / 13 / 23 failed
+in some run, 9 / 7 / 10 in one only and 0 / 1 / 3 in all four. The hard tasks are the same in every
 run, vla.cpp's included: the black bowl on the ramekin (libero_spatial task
 5, 17-19 of 20), the cream cheese in the bowl (libero_goal task 6, 15-18),
 the two mugs on two plates and both moka pots on the stove (libero_10 tasks
