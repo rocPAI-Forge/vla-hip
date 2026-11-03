@@ -407,8 +407,8 @@ which is also why the int8 expert gains only ~2.3 ms here.
   bitwise.
 - Prefix LM GEMMs (T = 113-241): the 65-128-row chunks run the mid-T GEMM in
   the packed kernel's order (above), 0.12-0.20 ms off the prefix phase in
-  the model, about half of what the cold-weight table adds up to (0.37 ms per
-  128-row chunk over 16 layers, even at 1 camera). At 2 cameras the last 49
+  the model, a tenth to a third of what the cold-weight table adds up to
+  (0.70-0.75 ms per 128-row chunk over the 32 layers). At 2 cameras the last 49
   rows still go through the packed kernel's 8-wave order; one 177-row mid-T
   pass would read the weights once but sums those rows in the 4-wave order,
   so it is not bitwise. qkv and o (1.8-3 MB per call) are latency-bound.

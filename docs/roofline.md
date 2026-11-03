@@ -131,7 +131,7 @@ the WMMA lane-half swap via per-lane LDS addresses instead of `v_cndmask`
 (breaks the LDS broadcast between the two lane halves: 1.1–1.7× slower),
 128×256 / 256×128 tiles for gate/up (slower).
 
-## SmolVLA (2 views, 48 tokens, 10 steps): 48.8 ms measured, 32 ms floor
+## SmolVLA (2 views, 48 tokens, 10 steps): 47.1 ms measured, 32 ms floor
 
 ![smolvla roofline](img/smolvla_roofline.svg)
 
@@ -140,7 +140,10 @@ the model is small enough that launch count and per-kernel latency dominate:
 the figure was drawn at 53.0 ms with 4,189 kernels per inference × 1.75 µs ≈
 7 ms of launch floor (floor 24 ms + 7 ms launch = 58% of roofline). The
 2026-10-29 epilogue fusions cut that to 2,901 kernels (≈ 5 ms) and the time to
-48.8 ms (66% of roofline); the figure itself was not regenerated.
+48.8 ms (66% of roofline), and the wide vision GEMM (2026-10-31) to 47.1 ms
+(68%); the mid-T prefix chunks (2026-11-02) took about 0.2 ms more in an
+alternating A/B. The figure was not regenerated. "Measured" is the 2-camera
+ledger figure (`rand2v`, 11 tokens); the floor assumes 48.
 The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
