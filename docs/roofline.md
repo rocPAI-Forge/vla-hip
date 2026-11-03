@@ -396,6 +396,51 @@ included: task 0 episode 2 in five of the six (the can slips out of the
 gripper and the policy does not pick it up again within 500 steps), task 3
 episode 15 in four. Int8 DiT weights cost nothing measurable here.
 
+The other three suites use vrfai's per-suite checkpoints (`libero_spatial/`,
+`libero_goal/`, `libero_10/` in `vrfai/gr00tn1d7-libero-gguf`, each with its
+`dataset_statistics.json`; 2026-11-03) with the same settings. vla.cpp
+publishes all four suites for GR00T N1.7:
+
+| suite | vla-hip BF16, seed 0 / 1 | vla-hip int8 DiT, seed 0 / 1 | vla.cpp CPU, same harness, seed 0 / 1 | vla.cpp on an RTX 3090 |
+|-------|-------------------------:|-----------------------------:|--------------------------------------:|-----------------------:|
+| libero_spatial | 196 / 194 | 191 / 195 | 191 / 198 | 191/200 (95.5%) |
+| libero_goal | 186 / 191 | 193 / 187 | 190 / 185 | 195/200 (97.5%) |
+| libero_10 | 172 / 166 | 174 / 176 | 176 / 181 | 180/200 (90.0%) |
+
+Over the four suites vla-hip BF16 averages 93.2% (int8 DiT 94.1%), vla.cpp's
+CPU engine in the same harness 94.25% and vla.cpp's published runs 95.3%.
+vla.cpp's two runs sit 0.21σ above, 0.55σ below and 1.32σ above the mean of
+vla-hip's four (1σ = 2.4-4.9 episodes). On 40 requests recorded per suite,
+3 noise draws each, the engines' arm actions differ by a median 3.2e-3 to
+1.1e-2 (max|Δ|), 97-143× less than two noise draws of one engine; one
+gripper sign differs in the 16 replayed steps of the 360 chunks. Failures
+move with the noise: of the 20 / 31 / 71 initial states that failed in some
+vla-hip run, 17 / 23 / 43 failed once. The hard tasks are the same in every
+run, vla.cpp's included: the black bowl on the ramekin (libero_spatial task
+5, 17-19 of 20), the cream cheese in the bowl (libero_goal task 6, 15-18),
+the two mugs on two plates and both moka pots on the stove (libero_10 tasks
+4 and 8, 13-20).
+
+The libero_spatial checkpoint is more sensitive to rounding than the others.
+On the gate's input sets, with refs from `./vla-oracle` and each checkpoint,
+libero_goal and libero_10 stay inside the gate bar everywhere (arm max|Δ| ≤
+1.0e-2 BF16, ≤ 1.4e-2 int8), while libero_spatial passes 13 of its 16 arm
+checks: the brightened views reach 3.7e-2 BF16 (cos 0.99990) and 5.2e-2
+int8, the flipped ones 4.9e-2 int8. A summation-order change alone
+(`VLA_HIP_MID_ROT=0`: the prefix GEMMs without the K rotation) moves the BF16
+output on the brightened views by 4.1e-2, as far as vla.cpp is; the
+libero_object checkpoint moves 2-7e-3 on the same inputs. The recorded
+requests agree: the default build sits a mean 2.6e-2 from vla.cpp, the
+rotation-free one 3.2e-2, and the two 2.4e-2 from each other, and the chunks
+that deviate most (10 of 120 above 0.05) do so in all three comparisons. Its
+closed-loop rates match vla.cpp's.
+
+Six GR00T servers at once next to two vla.cpp CPU processes exceeded
+amdgpu's resident system memory limit for SVM mappings (this machine leaves
+~32 GB to the OS; `SVM mapping failed, exceeds resident system memory limit`
+in the kernel log): the servers hung after their first request or segfaulted
+in `libamdhip64`. Three at a time ran clean; the table's runs are those.
+
 The client's tokenizer preset, `nvidia/Cosmos-Reason2-2B`, is gated.
 `Qwen/Qwen3-VL-2B-Instruct` has the same vocabulary and a byte-identical
 chat template (checked against the tokenizer files in
@@ -403,8 +448,8 @@ chat template (checked against the tokenizer files in
 suites) encode to the same ids with both, so these runs use it. 200 episodes take ~20 min with
 vla-hip and ~40 min with vla.cpp's CPU engine on this machine. The same
 harness runs pi0.5 ([pi05.md](pi05.md#libero-closed-loop)) and SmolVLA
-([smolvla.md](smolvla.md#libero-closed-loop)) on all four suites; GR00T
-N1.7's GGUF here is the libero_object checkpoint.
+([smolvla.md](smolvla.md#libero-closed-loop)) on all four suites. The
+GR00T N1.7 latencies above use the libero_object checkpoint.
 
 ### Reference points
 
