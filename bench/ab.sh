@@ -3,14 +3,17 @@
 # process: 30 HIP graph replays (pi0.5, which runs eagerly: 50 calls; phase
 # cases: 20 eager calls with events at the phase boundaries) after its warmups.
 # Before every run the GPU sits idle for IDLE seconds, and the log flags a run
-# that started while another process had /dev/kfd open. Each case runs ROUNDS
-# times and the summary takes the medians. With two builds the runs alternate,
-# A B A B ..., so both see the same thermal and power state, and the summary
-# adds B - A.
+# that started while another process had /dev/kfd open. With -w WAIT a run
+# waits instead: until no other process has /dev/kfd open, then IDLE seconds
+# with none arriving; the script exits 1 when that takes more than WAIT
+# seconds. Neither sees CPU-only jobs (vla.cpp's CPU engine, say), which share
+# the memory bandwidth on this APU. Each case runs ROUNDS times and the
+# summary takes the medians. With two builds the runs alternate, A B A B ...,
+# so both see the same thermal and power state, and the summary adds B - A.
 #
-#   bench/ab.sh [-r ROUNDS] [-i IDLE] [-s SETS] [-o LOG] BIN [BIN2]
+#   bench/ab.sh [-r ROUNDS] [-i IDLE] [-w WAIT] [-s SETS] [-o LOG] BIN [BIN2]
 #
-# Defaults: 3 rounds, 15 s idle, sets smolvla,pi05,gr00t, log in
+# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t, log in
 # outputs/ab/<time>.log. Sets, comma-separated:
 #   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
 #   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
@@ -24,19 +27,20 @@
 # files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, as for the gates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 SETS=smolvla,pi05,gr00t LOG=
+R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
-while getopts "r:i:s:o:h" o; do
+while getopts "r:i:w:s:o:h" o; do
     case $o in
         r) R=$OPTARG ;;
         i) IDLE=$OPTARG ;;
+        w) WAIT=$OPTARG ;;
         s) SETS=$OPTARG ;;
         o) LOG=$OPTARG ;;
         *) usage ;;
     esac
 done
 shift $((OPTIND - 1))
-[ $# -ge 1 ] && [ $# -le 2 ] || usage
+[ $# -ge 1 ] && [ $# -le 2 ] && [[ $WAIT =~ ^[0-9]+$ ]] || usage
 BINS=("$@")
 LAB=(A B)
 S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
@@ -125,8 +129,27 @@ cases=(
     "gr00t_1v_phase|gr00t|$G|$GO||p"
 )
 
+kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }
+# -w: no other /dev/kfd user, then IDLE s with none arriving, within WAIT s
+wait_idle() {
+    local t0=$SECONDS b last=
+    while :; do
+        while b=$(kfd_users) && [ -n "$b" ]; do
+            if [ $((SECONDS - t0)) -ge "$WAIT" ]; then
+                echo "ab: /dev/kfd still held by $b after $WAIT s" >&2
+                exit 1
+            fi
+            [ "$b" = "$last" ] || echo "# waiting: /dev/kfd held by $b" | tee -a "$LOG"
+            last=$b
+            sleep 10
+        done
+        sleep "$IDLE"
+        [ -n "$(kfd_users)" ] || return 0
+    done
+}
+
 {
-    echo "# bench/ab.sh $(date -Iseconds) rounds=$R idle=${IDLE}s sets=$SETS"
+    echo "# bench/ab.sh $(date -Iseconds) rounds=$R idle=${IDLE}s wait=${WAIT}s sets=$SETS"
     for i in "${!BINS[@]}"; do echo "# ${LAB[$i]} = ${BINS[$i]}"; done
 } | tee "$LOG"
 for c in "${cases[@]}"; do
@@ -139,8 +162,8 @@ for c in "${cases[@]}"; do
     esac
     for r in $(seq "$R"); do
         for i in "${!BINS[@]}"; do
-            sleep "$IDLE"
-            busy=$(fuser /dev/kfd 2> /dev/null | xargs || true)
+            if [ "$WAIT" -gt 0 ]; then wait_idle; else sleep "$IDLE"; fi
+            busy=$(kfd_users)
             # shellcheck disable=SC2086
             o=$(env $env "${BINS[$i]}" --gguf "$gguf" --inputs "$dir" "${args[@]}" 2> /dev/null || true)
             if [ "$mode" = p ]; then

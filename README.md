@@ -110,12 +110,17 @@ make HIP_ARCH=gfx1151 test     # kernel checks + gate (needs vla.cpp ref data)
 ./bench/bench.sh
 bench/ab.sh -s smolvla ./vla-hip                 # latencies as the ledgers measure them
 bench/ab.sh -s gr00t /tmp/before/vla-hip ./vla-hip  # alternating A/B of two builds
+bench/ab.sh -w 3600 -s pi05 ./vla-hip            # wait for other /dev/kfd users before each run
 tests/bitwise.sh /tmp/new /tmp/ref               # 36 gate outputs vs another build's
 ```
 
 `bench/ab.sh` runs each case 3 times with the GPU idle for 15 s before each
-run and no other process on `/dev/kfd`, and reports medians; its sets cover
-every latency the docs quote. A change that is not bitwise also gets
+run and reports medians; its sets cover every latency the docs quote. By
+default it flags a run that started while another process had `/dev/kfd`
+open; with `-w SECS` each run waits until no other process has it open and
+the 15 s pass with none arriving, and the script gives up after SECS.
+Neither sees CPU-only jobs such as vla.cpp's CPU engine, which share the
+memory bandwidth on this APU, so stop those first. A change that is not bitwise also gets
 `bench/noise_floor.py`, which compares engines on LIBERO requests recorded with
 `python/vla_hip_server.py --record` ([docs/python.md](docs/python.md#vlacpps-server-protocol)).
 

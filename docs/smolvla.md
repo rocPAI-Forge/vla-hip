@@ -440,6 +440,7 @@ which is also why the int8 expert gains only ~2.3 ms here.
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip vla-oracle tests/test_kernels
 make HIP_ARCH=gfx1151 test        # kernel unit checks + numeric gate
 ./bench/bench.sh                  # graph / eager / CPU table above
+bench/ab.sh -w 3600 -s smolvla ./vla-hip   # the latency rows as the ledger measures them
 # CPU prefix / denoise split: patch the vla.cpp oracle tree once and rebuild
 #   git -C $VLA_CPP_DIR am $PWD/tools/vla.cpp-timing-split.patch
 #   cmake --build $VLA_CPP_DIR/build-cpu -j && make HIP_ARCH=gfx1151 vla-oracle

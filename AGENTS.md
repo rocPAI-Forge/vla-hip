@@ -41,7 +41,10 @@ A change claimed bitwise must give the same 36 outputs as the build before it
 (`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
 on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
 as old, and as far from old as from vla.cpp. Latencies for the ledgers come
-from `bench/ab.sh` (alternating A/B, 15 s idle, median of 3).
+from `bench/ab.sh` (alternating A/B, 15 s idle, median of 3) on a quiet
+machine: `-w SECS` waits for other `/dev/kfd` users to leave; stop CPU-heavy
+jobs such as vla.cpp's CPU engine by hand, since they share the memory
+bandwidth.
 
 After changing arch, always `make clean` before rebuilding.
 

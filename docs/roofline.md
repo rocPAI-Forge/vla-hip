@@ -18,6 +18,9 @@ hipcc -O3 --offload-arch=gfx1151 -o /tmp/hw_probe bench/roofline/hw_probe.hip
 make HIP_ARCH=gfx1151 tests/test_kernels
 python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
     --measure tests/test_kernels --e2e-ms 145 --svg docs/img/MODEL_roofline.svg
+
+# 3. The end-to-end latency for --e2e-ms (sets smolvla, pi05, gr00t)
+bench/ab.sh -w 3600 -s gr00t ./vla-hip
 ```
 
 `roofline.py` builds the GEMM and attention list from GGUF keys (one

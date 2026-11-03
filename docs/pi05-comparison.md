@@ -319,6 +319,8 @@ VLA_HIP_CHUNK=10 ./vla-hip --gguf $G --inputs "$D" --bench 50          # P50 / P
 VLA_HIP_CHUNK=10 ./vla-hip --gguf $G --inputs "$D" --bench 20 --phase  # per-phase ms
 # VLA_HIP_EXPERT_I8=1: int8 expert weights; VLA_HIP_STEPS=5: 5 denoise steps;
 # --inputs tests/data/pi05_2v: the 50-token fixture
+# every vla-hip row above, 3 runs each with 15 s idle, medians:
+bench/ab.sh -w 3600 -s pi05,pi05-shapes ./vla-hip
 ```
 
 P50 moves by about ±2 ms between sessions. Min sits 10–12 ms below P50: the
