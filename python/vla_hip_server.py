@@ -31,6 +31,7 @@ against the oracle on the same machine and simulator.
 import argparse
 import ctypes
 import io
+import json
 import os
 import sys
 import tempfile
@@ -179,9 +180,12 @@ def main():
     ap.add_argument("--record", metavar="DIR", help="save raw requests to DIR/req_NNNN.bin")
     ap.add_argument("--record-every", type=int, default=5, metavar="N")
     ap.add_argument("--record-max", type=int, default=40, metavar="M")
+    ap.add_argument("--timing", metavar="FILE",
+                    help="append one JSON line per request: index, arrival time, total and inference ms")
     args = ap.parse_args()
     if args.record:
         Path(args.record).mkdir(parents=True, exist_ok=True)
+    timing = open(args.timing, "a", buffering=1) if args.timing else None
 
     pb = load_pb(args.proto)
     if args.oracle:
@@ -197,6 +201,7 @@ def main():
     while True:
         msg = sock.recv()
         t0 = time.perf_counter()
+        arrived = time.time()
         if args.record and n % args.record_every == 0 and saved < args.record_max:
             (Path(args.record) / f"req_{n:04d}.bin").write_bytes(msg)
             saved += 1
@@ -223,6 +228,9 @@ def main():
             resp.error = f"{type(e).__name__}: {e}"
         resp.latency_ms_total = (time.perf_counter() - t0) * 1e3
         sock.send(resp.SerializeToString())
+        if timing:
+            timing.write(json.dumps({"n": n, "t": arrived, "ms_total": round(resp.latency_ms_total, 3),
+                                     "ms_inference": round(resp.latency_ms_inference, 3)}) + "\n")
         n += 1
         if n == 1 or n % 100 == 0 or resp.error:
             print(f"vla-hip-server: request {n} {resp.latency_ms_inference:.1f} ms"

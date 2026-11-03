@@ -106,6 +106,7 @@ actions differ about 100-250× less than a noise seed changes them:
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
+- Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 
 ```bash
 make HIP_ARCH=gfx1151 -j$(nproc) vla-hip
@@ -116,6 +117,7 @@ bench/ab.sh -s smolvla ./vla-hip                 # latencies as the ledgers meas
 bench/ab.sh -s gr00t /tmp/before/vla-hip ./vla-hip  # alternating A/B of two builds
 bench/ab.sh -w 3600 -s pi05 ./vla-hip            # wait for other /dev/kfd users before each run
 tests/bitwise.sh /tmp/new /tmp/ref               # 36 gate outputs vs another build's
+bench/libero_video/run_scene.sh pi05 3 12 bf16   # one LIBERO scene, timed per request, for the videos
 ```
 
 `bench/ab.sh` runs each case 3 times with the GPU idle for 15 s before each

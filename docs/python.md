@@ -256,3 +256,70 @@ vla-hip build), and `bench/noise_floor.py cmp REF OLD NEW` prints how far
 each is from the reference and from the other: the check that a new
 summation order stays within the noise floor (k-order WMMA lanes failed it
 on SmolVLA, [smolvla.md](smolvla.md#tried-and-dropped)).
+
+`--timing FILE` appends one JSON line per request: its index `n`, arrival
+time `t` (Unix seconds), `ms_total` (decode and inference: what the client
+waits for, less the transport) and `ms_inference` (`Model.predict` alone).
+With the episode video it rebuilds a closed-loop run on the wall clock: the
+robot waits `ms_total` for each chunk, then executes its actions at the
+control rate (20 Hz in LIBERO).
+
+### Side-by-side LIBERO videos
+
+`bench/libero_video/` runs one LIBERO scene on vla.cpp's CPU engine and on
+vla-hip (BF16, int8) and lays the episodes out on the wall clock, one row per
+model:
+
+![LIBERO-10 task 3: three models on vla.cpp CPU, vla-hip BF16 and int8, 8x speed](img/libero10_grid_t3.gif)
+
+4x-speed previews: [task 3](video/libero10_grid_t3.mp4),
+[task 5](video/libero10_grid_t5.mp4), [task 9](video/libero10_grid_t9.mp4).
+The full 1920×1080 grids (25-28 MB each) are not in the repo; the commands
+below make them. As a GIF the full grid would be 66 MB; the one above is
+1.9 MB at 960 wide and 8x speed.
+
+Each panel holds its frame for every request's measured time (`--timing`),
+then plays the chunk's actions at 20 Hz: the robot waits for the policy, as
+with vla.cpp's synchronous client. The clock stops at LIBERO's success check.
+That check only asks whether the object's position lies inside the goal
+region (no pose, no release, no settling), every step, and the stock env
+ends the episode at the first pass. Here the episode runs 1.5 s on, and the
+panel's last line says whether the check still holds then. A row shares the
+scene (task and initial state) and the noise seed; `find_seed.sh` takes the
+first seed where all three engines pass.
+
+```bash
+# environment as for bench/libero.sh: LIBERO_PY, protoc on PATH, tokenizers,
+# GGUFs (PI05_GGUF, VLA_GGUF, GR00T_GGUF; see the header of run_scene.sh)
+bench/libero_video/run_scene.sh gr00t_n1_7 3 12 bf16   # model, task, initial state, engine
+SEED=3 bench/libero_video/run_scene.sh pi05 3 12 cpu   # noise seed 3, vla.cpp CPU
+bench/libero_video/find_seed.sh pi05 3 12 0 11          # first seed where int8, BF16 and CPU pass
+$LIBERO_PY bench/libero_video/grid.py --task 3 --episode 12 \
+    --seeds pi05=3,smolvla=0,gr00t_n1_7=0 --out grid_t3.mp4   # --models pi05: one row
+bench/libero_video/preview.sh grid_t3.mp4 grid_t3_4x.mp4  # 4x, 1280 wide; a .gif: 8x, 960 wide
+```
+
+Run the scenes one at a time on an idle machine, since their timings go
+into the video. `record_episode.py` drives vla.cpp's client stack and env
+unchanged up to the success check, with the initial state set directly: the
+stock client walks them in order and skips one after every success,
+because `LiberoEnv` resets itself inside `step()` then
+([roofline.md](roofline.md#libero-closed-loop)).
+
+Time to LIBERO's success check, in seconds, on task 3 / 5 / 9 (2026-11-03;
+the black bowl into the bottom drawer and close it, initial state 12; the
+book into the caddy's back compartment, 0; the yellow and white mug into the
+microwave and close it, 14):
+
+| model | vla.cpp CPU (16 threads) | vla-hip BF16 | vla-hip int8 | request per chunk (CPU / BF16 / int8) |
+|-------|-------------------------:|-------------:|-------------:|---------------------------------------|
+| pi0.5 | 70.7 / 91.6 / 71.5 | 26.0 / 25.4 / 21.4 | 24.1 / 24.8 / 20.9 | 1.63-1.66 s / 139 ms / 127 ms |
+| SmolVLA | 23.5 / 20.4 / 26.5 | 12.3 / 10.8 / 16.3 | 12.6 / 11.2 / 16.1 | 0.45-0.54 s / 50 ms / 48 ms |
+| GR00T N1.7 | 18.8 / 16.0 / 21.6 | 12.5 / 10.1 / 13.9 | 12.0 / 9.8 / 13.4 | 0.55 s / 75 ms / 64 ms |
+
+The rest of each time is the actions at 20 Hz, so vla-hip reaches success
+1.5-3.6× sooner than vla.cpp's CPU engine, and BF16 and int8 differ by under
+2 s (their trajectories differ slightly). In task 5, pi0.5's BF16 and int8
+episodes pass the check with the book still tilted in the gripper, and 1.5 s
+later it is out of the back compartment; every other panel keeps its object
+in place.
