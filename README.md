@@ -9,6 +9,29 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
+## On the robot: LIBERO-10 against the clock
+
+Each row is one model on one LIBERO-10 scene with one noise seed, run by
+vla.cpp's CPU engine and by vla-hip in BF16 and with int8 expert weights on
+the same Ryzen AI Max+ 395. The robot waits for every inference (timed per
+request) and acts at 20 Hz; each clock stops at LIBERO's success check, and
+the last line of a panel says whether the object is still in place 1.5 s
+later. vla-hip gets there 1.5-3.6× sooner (pi0.5: 21-26 s against 71-92 s),
+and int8 finishes within 2 s of BF16. Shown at 4× speed;
+[how these are made](docs/python.md#side-by-side-libero-videos).
+
+**Task 3:** put the black bowl in the bottom drawer of the cabinet and close it
+
+![LIBERO-10 task 3: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t3.webp)
+
+**Task 5:** pick up the book and place it in the back compartment of the caddy
+
+![LIBERO-10 task 5: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t5.webp)
+
+**Task 9:** put the yellow and white mug in the microwave and close it
+
+![LIBERO-10 task 9: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t9.webp)
+
 ## Target (v0)
 
 | Item | Choice |
