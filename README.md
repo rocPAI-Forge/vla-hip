@@ -9,6 +9,10 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
+**Latest release: [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0)**
+(2026-11-04): SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's
+CPU engine and checked in the LIBERO closed loop on all four suites.
+
 ## On the robot: LIBERO-10 against the clock
 
 Each row is one model on one LIBERO-10 scene with one noise seed, run by
@@ -17,7 +21,11 @@ the same Ryzen AI Max+ 395. The robot waits for every inference (timed per
 request) and acts at 20 Hz; each clock stops at LIBERO's success check, and
 the last line of a panel says whether the object is still in place 1.5 s
 later. vla-hip gets there 1.5-3.6× sooner (pi0.5: 21-26 s against 71-92 s),
-and int8 finishes within 2 s of BF16. Shown at 4× speed;
+and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
+1920×1080 videos are attached to the release
+([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t3.mp4),
+[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t5.mp4),
+[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t9.mp4));
 [how these are made](docs/python.md#side-by-side-libero-videos).
 
 **Task 3:** put the black bowl in the bottom drawer of the cabinet and close it
@@ -32,15 +40,20 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed;
 
 ![LIBERO-10 task 9: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t9.webp)
 
-## Target (v0)
+## Scope (v0.1.0)
 
-| Item | Choice |
+| Item | v0.1.0 |
 |------|--------|
-| First model | SmolVLA (SigLIP + small LM + flow-matching) |
-| GPU ISAs | `gfx1151` (Strix Halo), then CDNA as needed |
-| Weights | vla.cpp / `vrfai` GGUF as input |
-| Gate | action cosine / `max\|delta\|` vs `vla-cli` CPU |
+| Models | SmolVLA, pi0.5, GR00T N1.7 |
+| GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
+| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite) |
+| Precision | BF16; opt-in int8 (W8A16) action-expert / DiT weights |
+| Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 vs vla.cpp's CPU engine (`make HIP_ARCH=gfx1151 test`) |
+| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol |
 
+Limits: one observation per call (no batching); pi0.5 launches its kernels
+eagerly (a HIP graph would save at most ~0.5 ms there); LIBERO's success
+check is a momentary position test ([docs/python.md](docs/python.md#side-by-side-libero-videos)).
 WAM (world-action models) is a second graph family; do not share kernels with VLA.
 
 ## Status
