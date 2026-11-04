@@ -2,17 +2,19 @@
 """Compare two action files (f32 [chunk, max_action_dim]).
 
     compare.py ref.f32 got.f32 [--real 7] [--cos 0.9999] [--max-delta 3e-2]
-               [--gripper-dim 6 [--gripper-tau 0.8] [--max-ambiguous 5]]
+               [--gripper-dim 6 [--gripper-tau 0.8] [--gripper-center 0]
+                [--max-ambiguous 5]]
 
 Exits non-zero when the gate fails. Only the first --real columns carry values.
 
 --gripper-dim names a binary gripper column (open ~+0.9 / closed ~-0.99). A
 step whose gripper value sits between the two modes on either side
-(|value| < --gripper-tau) can land on either mode from rounding alone, so such
-steps are left out of every check; at most --max-ambiguous of them may occur.
-On the other steps the gripper must have the reference's sign, the remaining
-columns must stay within --max-delta, and the cosine over all real columns
-must reach --cos.
+(|value - center| < --gripper-tau) can land on either mode from rounding
+alone, so such steps are left out of every check; at most --max-ambiguous of
+them may occur. On the other steps the gripper must be on the reference's side
+of --gripper-center (0: the sign; VLA-JEPA's client snaps at 0.5), the
+remaining columns must stay within --max-delta, and the cosine over all real
+columns must reach --cos.
 """
 
 import argparse
@@ -31,6 +33,7 @@ def main():
     ap.add_argument("--max-delta", type=float, default=3e-2)
     ap.add_argument("--gripper-dim", type=int, default=-1)
     ap.add_argument("--gripper-tau", type=float, default=0.8)
+    ap.add_argument("--gripper-center", type=float, default=0.0)
     ap.add_argument("--max-ambiguous", type=int, default=5)
     ap.add_argument("--label", default="")
     args = ap.parse_args()
@@ -46,9 +49,10 @@ def main():
     g = args.gripper_dim
     extra = ""
     if g >= 0:
-        amb = (np.abs(ref[:, g]) < args.gripper_tau) | (np.abs(got[:, g]) < args.gripper_tau)
+        rg, og = ref[:, g] - args.gripper_center, got[:, g] - args.gripper_center
+        amb = (np.abs(rg) < args.gripper_tau) | (np.abs(og) < args.gripper_tau)
         rows = ~amb
-        flips = int((np.sign(ref[rows, g]) != np.sign(got[rows, g])).sum())
+        flips = int((np.sign(rg[rows]) != np.sign(og[rows])).sum())
         value_cols = [j for j in range(args.real) if j != g]
         extra = f"ambiguous_steps={int(amb.sum())} gripper_flips={flips} "
     else:

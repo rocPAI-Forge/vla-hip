@@ -1,14 +1,15 @@
 #!/bin/bash
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
-# DiT weights: OUTDIR/<model>_<set>.<0|1>.f32, 36 outputs (SmolVLA 2 sets,
-# pi0.5 8, GR00T N1.7 8). With REFDIR it compares each output with the file of
-# the same name there and fails on any difference: the check behind "bitwise
-# unchanged" in the ledgers.
+# DiT weights: OUTDIR/<model>_<set>.<0|1>.f32, 52 outputs (SmolVLA 2 sets,
+# pi0.5 8, GR00T N1.7 8, VLA-JEPA 8). With REFDIR it compares each output with
+# the file of the same name there and fails on any difference: the check behind
+# "bitwise unchanged" in the ledgers.
 #
 #   BIN=/tmp/before/vla-hip tests/bitwise.sh /tmp/ref   # the build before a change
 #   tests/bitwise.sh /tmp/new /tmp/ref                  # this build, compared
 #
-# Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, as for the gates.
+# Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, as for
+# the gates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:?usage: tests/bitwise.sh OUTDIR [REFDIR]}
@@ -17,6 +18,7 @@ BIN=${BIN:-./vla-hip}
 S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
 P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
 G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
+J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 mkdir -p "$OUT"
 
 run() { # GGUF INPUTS NAME
@@ -33,6 +35,10 @@ done
 for d in tests/data/gr00t_gate/*/; do
     d=${d%/}
     run "$G" "$d" "gr00t_$(basename "$d")"
+done
+for d in tests/data/vlajepa_gate/*/; do
+    d=${d%/}
+    run "$J" "$d" "vlajepa_$(basename "$d")"
 done
 n=$(find "$OUT" -maxdepth 1 -name '*.f32' | wc -l)
 echo "$n outputs in $OUT"

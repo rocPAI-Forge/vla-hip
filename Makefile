@@ -63,9 +63,10 @@ tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.
 test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/test_kernels
 	./tests/run_gate.sh
-	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh
+	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh tests/run_gate_vlajepa.sh
 	./tests/run_gate_pi05.sh
 	./tests/run_gate_gr00t.sh
+	./tests/run_gate_vlajepa.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh

@@ -237,7 +237,64 @@ def build_gr00t_n1_7(m, a):
     return ops, f'gr00t_n1_7 views={V} lang={lang} T={T} horizon={ah} steps={steps}'
 
 
-BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7}
+def build_vla_jepa(m, a):
+    """VLA-JEPA as vla.cpp runs it: GR00T N1.7's Qwen3-VL tower and mergers, all
+    28 LM layers, then 16 DiT-B layers per flow step over the state token, 32
+    future tokens and the action horizon. Even layers cross-attend to the LM's
+    last hidden states at the 32 <|embodied_action|> tokens, whose K/V are
+    computed once per inference."""
+    g = lambda k, d=None: m.get('vla_jepa.' + k, d)
+    vh, vl, vheads, vi = g('vit_hidden'), g('vit_layers'), g('vit_heads'), g('vit_inter')
+    patch, side, merge = g('patch_size'), g('image_target_size'), g('spatial_merge_size')
+    pflat, vmerged = g('vit_patch_flat'), g('vit_merged_dim')
+    H, L, I = g('lm_hidden'), g('lm_layers'), g('lm_inter')
+    hq, hkv, hd = g('lm_q_heads'), g('lm_kv_heads'), g('lm_head_dim')
+    dh, dl, dheads, dhd = g('dit_hidden'), g('dit_layers'), g('dit_heads'), g('dit_head_dim')
+    ah, ad, nf = g('action_horizon'), g('action_dim'), g('num_future_tokens')
+    cross_dim, out_dim = g('cross_dim'), g('output_dim')
+    steps = a.steps or g('num_inference_timesteps')
+    P = (side // patch) ** 2
+    V, lang = a.views, a.lang or 98          # lang: everything but the image tokens (226 tokens with 2 views)
+    vt, nimg = V * P, V * P // (merge * merge)
+    T = nimg + lang
+    Td = 1 + nf + ah                         # state token + future tokens + action tokens
+    n_cross = (dl + 1) // 2
+    n_self = dl - n_cross
+    f32w = dict(wbytes=4)                    # the encoders and decoder are converted to f32 at load
+    ops = [
+        gemm('vision', 'patch_embed', 1, vt, vh, pflat),
+        gemm('vision', 'vit_qkv', vl, vt, 3 * vh, vh),
+        attn('vision', 'vit_attn', vl, P, P, vh // vheads, vheads * V, vheads * V),
+        gemm('vision', 'vit_o', vl, vt, vh, vh),
+        gemm('vision', 'vit_fc1', vl, vt, vi, vh),
+        gemm('vision', 'vit_fc2', vl, vt, vh, vi),
+        gemm('vision', 'merger_fc1', 4, nimg, vmerged, vmerged),
+        gemm('vision', 'merger_fc2', 4, nimg, H, vmerged),
+        gemm('prefix', 'lm_qkv', L, T, (hq + 2 * hkv) * hd, H),
+        attn('prefix', 'lm_attn', L, T, T, hd, hq, hkv),
+        gemm('prefix', 'lm_o', L, T, H, hq * hd),
+        gemm('prefix', 'lm_gate_up', L, T, 2 * I, H),
+        gemm('prefix', 'lm_down', L, T, H, I),
+        gemm('prefix', 'dit_kv_cond', n_cross, nf, 2 * dh, cross_dim),
+        gemm('denoise', 'act_enc_l1', steps, ah, dh, ad, **f32w),
+        gemm('denoise', 'act_enc_l2', steps, ah, dh, 2 * dh, **f32w),
+        gemm('denoise', 'act_enc_l3', steps, ah, dh, dh, **f32w),
+        gemm('denoise', 'dit_q_cross', n_cross * steps, Td, dh, dh),
+        attn('denoise', 'dit_attn_cross', n_cross * steps, Td, nf, dhd, dheads, dheads),
+        gemm('denoise', 'dit_qkv_self', n_self * steps, Td, 3 * dh, dh),
+        attn('denoise', 'dit_attn_self', n_self * steps, Td, Td, dhd, dheads, dheads),
+        gemm('denoise', 'dit_o', dl * steps, Td, dh, dh),
+        gemm('denoise', 'dit_ff0', dl * steps, Td, 4 * dh, dh),
+        gemm('denoise', 'dit_ff2', dl * steps, Td, dh, 4 * dh),
+        gemm('denoise', 'proj_out2', steps, Td, out_dim, dh),
+        gemm('denoise', 'act_dec_l1', steps, ah, out_dim, out_dim, **f32w),
+        gemm('denoise', 'act_dec_l2', steps, ah, ad, out_dim, **f32w),
+    ]
+    return ops, f'vla_jepa views={V} lang={lang} T={T} horizon={ah} future={nf} steps={steps}'
+
+
+BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
+            'vla_jepa': build_vla_jepa}
 
 
 # --------------------------------------------------------------------------- model

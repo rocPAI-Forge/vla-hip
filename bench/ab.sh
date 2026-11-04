@@ -13,21 +13,23 @@
 #
 #   bench/ab.sh [-r ROUNDS] [-i IDLE] [-w WAIT] [-s SETS] [-o LOG] BIN [BIN2]
 #
-# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t, log in
-# outputs/ab/<time>.log. Sets, comma-separated:
+# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,
+# log in outputs/ab/<time>.log. Sets, comma-separated:
 #   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
 #   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
 #                tokens, BF16 and int8 expert; phases
 #   pi05-shapes  the other pi0.5 rows of docs/pi05-comparison.md: 62 / 144 /
 #                200 tokens, 3 image slots, 5 steps; phases
 #   gr00t        2 views and 1 view, BF16 and int8 DiT; phases
+#   vlajepa      the same for VLA-JEPA
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
-# files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, as for the gates.
+# files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, as for the
+# gates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t LOG=
+R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 while getopts "r:i:w:s:o:h" o; do
     case $o in
@@ -46,6 +48,7 @@ LAB=(A B)
 S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
 P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
 G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
+J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 IN=${AB_INPUTS:-.cache/ab_inputs}
 LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
 mkdir -p "$(dirname "$LOG")"
@@ -84,6 +87,7 @@ EOF
 C10=VLA_HIP_CHUNK=10 I8=VLA_HIP_EXPERT_I8=1 S5=VLA_HIP_STEPS=5
 F=tests/data/pi05_2v
 GF=tests/data/gr00t_gate/front GO=tests/data/gr00t_gate/oneview
+JF=tests/data/vlajepa_gate/front JO=tests/data/vlajepa_gate/oneview
 # name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases
 cases=(
     "smol_1v|smolvla|$S|tests/data/front||g"
@@ -127,6 +131,13 @@ cases=(
     "gr00t_2v_phase|gr00t|$G|$GF||p"
     "gr00t_2v_i8_phase|gr00t|$G|$GF|$I8|p"
     "gr00t_1v_phase|gr00t|$G|$GO||p"
+    "vlajepa_2v|vlajepa|$J|$JF||g"
+    "vlajepa_2v_i8|vlajepa|$J|$JF|$I8|g"
+    "vlajepa_1v|vlajepa|$J|$JO||g"
+    "vlajepa_1v_i8|vlajepa|$J|$JO|$I8|g"
+    "vlajepa_2v_phase|vlajepa|$J|$JF||p"
+    "vlajepa_2v_i8_phase|vlajepa|$J|$JF|$I8|p"
+    "vlajepa_1v_phase|vlajepa|$J|$JO||p"
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }

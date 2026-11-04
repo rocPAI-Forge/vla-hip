@@ -10,8 +10,9 @@ actions; this server only runs the model. Each ``PredictRequest`` carries the
 views (``RGB_U8``, ``F32_RGB_01`` or ``JPEG``) at the model's image side, the
 token ids, the state and optionally the noise; without noise the server draws
 it from a generator seeded with ``--seed``. The reply holds ``Model.predict``'s
-[chunk, action_dim]; for GR00T N1.7 that is the raw normalized [40][132]
-vla-server sends too. ``F32_RGB_01`` views reach the engine as float pixels,
+[chunk, action_dim]; for GR00T N1.7 and VLA-JEPA that is the raw normalized
+[40][132] / [7][7] chunk vla-server sends too. ``F32_RGB_01`` views reach the
+engine as float pixels,
 as in vla-server (vla.cpp's SmolVLA and pi0.5 clients resize with bilinear
 interpolation, so their pixels are not u8 levels).
 

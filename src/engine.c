@@ -48,7 +48,7 @@ vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts)
         ok = m->u.smol = smol_model_load(path, max_views, opts);
     else if (!strcmp(m->arch, "pi05"))
         ok = m->u.pi05 = pi05_model_load(path, max_views, opts);
-    else if (!strcmp(m->arch, "gr00t_n1_7"))
+    else if (!strcmp(m->arch, "gr00t_n1_7") || !strcmp(m->arch, "vla_jepa"))
         ok = m->u.gr00t = gr00t_model_load(path, max_views, opts);
     else
         fprintf(stderr, "vla-hip: unsupported architecture %s\n", m->arch);

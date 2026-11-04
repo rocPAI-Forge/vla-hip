@@ -14,7 +14,8 @@ AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 predicting, outputs bitwise unchanged. First release
 [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
 pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
-in the LIBERO closed loop on all four suites.
+in the LIBERO closed loop on all four suites. On `main` since v0.1.1:
+VLA-JEPA (`vrfai/vla-jepa-libero`), 55.5 ms with 2 views, gated the same way.
 
 ## On the robot: LIBERO-10 against the clock
 
@@ -43,13 +44,13 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ![LIBERO-10 task 9: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t9.webp)
 
-## Scope (v0.1.1)
+## Scope
 
-| Item | v0.1.1 |
+| Item | v0.1.1, and `main` |
 |------|--------|
-| Models | SmolVLA, pi0.5, GR00T N1.7 |
+| Models | SmolVLA, pi0.5, GR00T N1.7; VLA-JEPA on `main` |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
-| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite) |
+| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero` |
 | Precision | BF16; opt-in int8 (W8A16) action-expert / DiT weights |
 | Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 vs vla.cpp's CPU engine (`make HIP_ARCH=gfx1151 test`) |
 | Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol |
@@ -61,8 +62,8 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 
 ## Status
 
-SmolVLA, pi0.5 and GR00T N1.7 run end to end on gfx1151 and pass the CPU
-numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
+SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
+the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
 | model | cameras | HIP p50 | vla.cpp CPU | speedup |
 |-------|---------|---------|-------------|---------|
@@ -73,11 +74,15 @@ numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 120.0 ms | 1783 ms | 14.9x |
 | GR00T N1.7 | 2 | 72.5 ms | 528 ms | 7.3x |
 | GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 61.4 ms | 528 ms | 8.6x |
+| VLA-JEPA | 2 | 55.5 ms | 556 ms | 10.0x |
+| VLA-JEPA, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 53.7 ms | 556 ms | 10.4x |
 
-SmolVLA and GR00T N1.7 replay a HIP graph; pi0.5 launches its kernels eagerly
-(no graph path yet). pi0.5 uses the GGUF's 10 denoise steps and 50-action
-chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps and 40-action
-chunk with the LIBERO chat-template prompt (148 tokens with 2 views). CPU
+SmolVLA, GR00T N1.7 and VLA-JEPA replay a HIP graph; pi0.5 launches its
+kernels eagerly (no graph path yet). pi0.5 uses the GGUF's 10 denoise steps
+and 50-action chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps
+and 40-action chunk with the LIBERO chat-template prompt (148 tokens with 2
+views); VLA-JEPA (`vrfai/vla-jepa-libero`) its 4 steps and 7-action chunk
+with vla.cpp's client prompt (226 tokens with 2 views). CPU
 times vary by up to ~15% between sessions on this machine. GPU times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs.
@@ -103,10 +108,10 @@ GR00T N1.7 path for gfx1151, so there is no FlashRT number on this chip to
 compare with:
 [docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-725-ms-measured-614-with-int8-dit-50-ms-floor).
 
-BF16 is the default. Int8 expert weights are opt-in for all three models (for
-GR00T N1.7 the DiT GEMM weights): action error vs CPU is ~1.6× BF16's for
-pi0.5, 1.5-1.7× for SmolVLA and ~1.4× for GR00T N1.7 (all inside the gate
-bar); see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
+BF16 is the default. Int8 expert weights are opt-in for all four models (for
+GR00T N1.7 and VLA-JEPA the DiT GEMM weights): action error vs CPU is ~1.6×
+BF16's for pi0.5, 1.5-1.7× for SmolVLA, ~1.4× for GR00T N1.7 and ~1.1× for
+VLA-JEPA (all inside the gate bar); see [docs/pi05.md](docs/pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)
 and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
 LIBERO closed loop with vla.cpp's client and settings (`bench/libero.sh`;
@@ -144,7 +149,8 @@ actions differ about 100-250× less than a noise seed changes them:
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
-- Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
+- Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
+- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-555-ms-measured-537-with-int8-dit-28-ms-floor)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 
@@ -156,7 +162,7 @@ make HIP_ARCH=gfx1151 test     # kernel checks + gate (needs vla.cpp ref data)
 bench/ab.sh -s smolvla ./vla-hip                 # latencies as the ledgers measure them
 bench/ab.sh -s gr00t /tmp/before/vla-hip ./vla-hip  # alternating A/B of two builds
 bench/ab.sh -w 3600 -s pi05 ./vla-hip            # wait for other /dev/kfd users before each run
-tests/bitwise.sh /tmp/new /tmp/ref               # 36 gate outputs vs another build's
+tests/bitwise.sh /tmp/new /tmp/ref               # 52 gate outputs vs another build's
 bench/libero_video/run_scene.sh pi05 3 12 bf16   # one LIBERO scene, timed per request, for the videos
 ```
 

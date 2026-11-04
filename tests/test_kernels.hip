@@ -695,7 +695,7 @@ static void bench_wq(int T, int N, int K) {
     }
     hipEvent_t a, b;
     CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
-    const int mid = T > 64 && T <= 192;
+    const int mid = T > 64 && T <= 256;
     for (int q = 0; q < 8; ++q) {
         if ((q == 2 && !plain) || ((q == 3 || q == 5 || q == 6) && !mid) || (q == 4 && T <= 64) ||
             ((q < 2 || q == 7) && T > 192) || (q >= 6 && !grp))
@@ -1188,6 +1188,7 @@ int main(int argc, char **argv) {
     test_gemm(128, 3072, 2048, 2048, 0.f, 3); /* cross K / V over 128 image rows */
     test_gemm(100, 10240, 256, 256, 1.f, 3);  /* no K split */
     test_gemm(192, 1024, 1024, 1024, 0.f, 3);
+    test_gemm(226, 4096, 2048, 2048, 0.f, 3); /* VLA-JEPA LM qkv: 16 row fragments */
     test_gemm(65, 1024, 512, 512, 0.f, 3);
     test_gemm(130, 12288, 256, 256, 1.f, 3); /* 64 k per chunk */
     test_gemm(512, 3072, 1024, 1024, 0.f, 4); /* wide: GR00T ViT qkv, 64 x 64 waves */
@@ -1216,6 +1217,7 @@ int main(int argc, char **argv) {
     test_mid_ex(148, 10240, 512);
     test_mid_ex(80, 1024, 384);
     test_mid_ex(148, 2048, 8192);
+    test_mid_ex(226, 2048, 2048); /* 16 row fragments */
     test_grp(148, 4096, 2048, 0);  /* GR00T LM qkv, K rotation */
     test_grp(148, 2048, 2048, 0);  /* o */
     test_grp(148, 12288, 2048, 0); /* gate|up, 64-column chunks */
@@ -1223,6 +1225,8 @@ int main(int argc, char **argv) {
     test_grp(148, 2048, 8192, 0);  /* VL ff2, 64-column chunks */
     test_grp(82, 2048, 2048, 0);   /* one view */
     test_grp(192, 2048, 2048, 0);  /* 12 row fragments */
+    test_grp(226, 12288, 2048, 0); /* VLA-JEPA gate|up: 16 row fragments, 32-k chunks */
+    test_grp(226, 2048, 6144, 0);  /* down */
     test_grp(128, 3072, 2048, 0);  /* DiT cross K / V over the image rows */
     test_grp(11, 2048, 2048, 0);   /* short prompt: the packed kernel */
     test_grp(64, 4096, 2048, 0);

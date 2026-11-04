@@ -2476,8 +2476,13 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
 #define MID(NTB, KS, J, PF) \
     k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
         P, X, ldx, Y, ldy, K, T, beta, bias, rot)
-    if (cfg == 2) MID(4, 2, 2, 4);
-    else MID(4, 2, 1, 4);
+    /* 64-k chunks beside 16 row fragments would take 72 KB of LDS */
+    if constexpr (RF <= 12)
+        if (cfg == 2) {
+            MID(4, 2, 2, 4);
+            return;
+        }
+    MID(4, 2, 1, 4);
 #undef MID
 }
 
@@ -2494,7 +2499,7 @@ static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *
 template <int G>
 static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
                     int T, float beta, const float *bias, int epi, hipStream_t s) {
-    if (T <= 64 || T > 192 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
+    if (T <= 64 || T > 256 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     if (epi != VK_EPI_F32 && (beta != 0.0f || epi != VK_EPI_GELU_BF16))
         return -1;
@@ -2515,8 +2520,10 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
         launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     else if (T <= 160)
         launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
-    else
+    else if (T <= 192)
         launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+    else
+        launch_mid_epi<16, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 #endif

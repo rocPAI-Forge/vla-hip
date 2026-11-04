@@ -1,7 +1,8 @@
 /*
- * vla-oracle: runs one SmolVLA prediction through vla.cpp's CPU build (libvla)
- * on an inputs directory, with the noise taken from the directory so the result
- * is reproducible. Its actions are the reference vla-hip is gated against.
+ * vla-oracle: runs one prediction through vla.cpp's CPU build (libvla) on an
+ * inputs directory, with the noise taken from the directory so the result is
+ * reproducible. Its actions are the reference vla-hip is gated against.
+ * --config passes a vla.cpp config JSON, e.g. {"runtime": {"weight_dtype": "f32"}}.
  */
 #include "io.h"
 #include "vla.h"
@@ -13,11 +14,11 @@
 static void usage(const char *p) {
     fprintf(stderr,
             "usage: %s --gguf model.gguf --inputs DIR [--out actions.f32] [--bench N]\n"
-            "          [--img-emb emb.f32 --img-views N]\n", p);
+            "          [--img-emb emb.f32 --img-views N] [--config vla.cpp-config.json]\n", p);
 }
 
 int main(int argc, char **argv) {
-    const char *gguf = NULL, *dir = NULL, *out = NULL, *emb_path = NULL;
+    const char *gguf = NULL, *dir = NULL, *out = NULL, *emb_path = NULL, *config = NULL;
     int bench = 0, emb_views = 0;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -28,6 +29,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--bench") && v)     { bench = atoi(v); ++i; }
         else if (!strcmp(a, "--img-emb") && v)   { emb_path = v; ++i; }
         else if (!strcmp(a, "--img-views") && v) { emb_views = atoi(v); ++i; }
+        else if (!strcmp(a, "--config") && v)    { config = v; ++i; }
         else { usage(argv[0]); return 1; }
     }
     if (!gguf || !dir) {
@@ -35,7 +37,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    vla_model *m = vla_model_load(NULL, gguf, NULL);
+    vla_model *m = vla_model_load(NULL, gguf, config);
     if (!m) {
         fprintf(stderr, "oracle: vla_model_load failed\n");
         return 1;

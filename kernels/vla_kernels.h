@@ -284,7 +284,7 @@ int vk_gemm_packed_ex(const void *P, const float *scale, const uint16_t *X, int 
                       hipStream_t s);
 
 /*
- * vk_gemm_packed_ex on bf16 packed weights for 64 < T <= 192 (VK_EPI_F32 or
+ * vk_gemm_packed_ex on bf16 packed weights for 64 < T <= 256 (VK_EPI_F32 or
  * VK_EPI_GELU_BF16): X is staged through LDS and shared by 4-8 column tiles
  * per block, so weights and activations are each read about once. Not the
  * packed kernel's k order. Needs N % 128 == 0, K % 128 == 0; -1 otherwise.

@@ -425,7 +425,7 @@ which is also why the int8 expert gains only ~2.3 ms here.
 | env | effect |
 |-----|--------|
 | `VLA_HIP_EXPERT_I8=1` | int8 expert GEMM weights (W8A16), gated with the BF16 bar |
-| `VLA_HIP_BLOCKING_SYNC=1` | all three models: wait for the GPU on an interrupt instead of spinning, one CPU core less while predicting (same outputs; [pi05-comparison.md](pi05-comparison.md#graph-capture)) |
+| `VLA_HIP_BLOCKING_SYNC=1` | every model: wait for the GPU on an interrupt instead of spinning, one CPU core less while predicting (same outputs; [pi05-comparison.md](pi05-comparison.md#graph-capture)) |
 | `VLA_HIP_BLAS=1` | all GEMMs through hipBLAS (reference path) |
 | `VLA_HIP_ATTN_F32=1` | f32 attention (hipBLAS strided GEMM + softmax) |
 | `VLA_HIP_PACKED_CFG=1..3` | alternate packed-GEMM tile shapes for T <= 64 |

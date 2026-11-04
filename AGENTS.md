@@ -9,8 +9,10 @@ ggml or chase a multi-backend runtime here.
 
 ## Scope
 
-- **Models:** SmolVLA, pi0.5 (`pi05` GGUF arch) and GR00T N1.7 (`gr00t_n1_7`,
-  `vrfai/gr00tn1d7-libero-gguf`; oracle `src/models/gr00tn1d7.cpp`). Same
+- **Models:** SmolVLA, pi0.5 (`pi05` GGUF arch), GR00T N1.7 (`gr00t_n1_7`,
+  `vrfai/gr00tn1d7-libero-gguf`; oracle `src/models/gr00tn1d7.cpp`) and
+  VLA-JEPA (`vla_jepa`, `vrfai/vla-jepa-libero`; oracle
+  `src/models/vla_jepa.cpp`; runs on GR00T N1.7's path in `src/gr00t.c`). Same
   `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
 - **Weights:** consume vla.cpp / `vrfai` GGUF; do not invent a parallel format.
@@ -32,12 +34,15 @@ make clean
 Any numeric change must keep `tests/run_gate.sh` (SmolVLA: BF16 and int8
 expert, graph == eager bitwise, cos / max|delta| vs `ref.f32`),
 `tests/run_gate_pi05.sh` (pi05: 8 input sets, BF16 and int8 expert, gripper
-compared by sign; see `docs/pi05.md#gate`) and `tests/run_gate_gr00t.sh`
+compared by sign; see `docs/pi05.md#gate`), `tests/run_gate_gr00t.sh`
 (GR00T N1.7: 8 input sets, BF16 and int8 DiT, arm dims on all 40 steps,
-gripper by sign, graph == eager bitwise) passing. Performance ledgers:
-`docs/smolvla.md`, `docs/pi05.md`, GR00T N1.7 in `docs/roofline.md`.
+gripper by sign, graph == eager bitwise) and `tests/run_gate_vlajepa.sh`
+(VLA-JEPA: 8 input sets, BF16 and int8 DiT, arm dims on all 7 steps, gripper
+by side of 0.5, graph == eager bitwise) passing. Performance ledgers:
+`docs/smolvla.md`, `docs/pi05.md`, GR00T N1.7 and VLA-JEPA in
+`docs/roofline.md`.
 
-A change claimed bitwise must give the same 36 outputs as the build before it
+A change claimed bitwise must give the same 52 outputs as the build before it
 (`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
 on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
 as old, and as far from old as from vla.cpp. Latencies for the ledgers come
@@ -68,8 +73,8 @@ After changing arch, always `make clean` before rebuilding.
 - Action outputs are robot-critical. Prefer matching the vla.cpp CPU reference
   within the project's fidelity bar over speculative speed-ups.
 - Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the
-  action-expert GEMM weights only (pi0.5, SmolVLA, GR00T N1.7's DiT;
-  activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
+  action-expert GEMM weights only (pi0.5, SmolVLA, the DiTs of GR00T N1.7 and
+  VLA-JEPA; activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
   `docs/roofline.md`. That is not FoldQuant or BitVLA.
 - FoldQuant integer sites and BitVLA ternary kernels remain out of scope for
   v0.

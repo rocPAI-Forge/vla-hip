@@ -4,6 +4,11 @@
  * norm and 4 VL self-attention layers -> an AlternateVLDiT flow-matching head
  * (Euler steps over one state token and the action horizon).
  *
+ * VLA-JEPA (src/models/vla_jepa.cpp) is the same tower and LM, all 28 layers,
+ * without the VL layers: the last hidden states at the 32 <|embodied_action|>
+ * tokens are what a DiT-B cross-attends to, over the state token, 32 learned
+ * future tokens and the action horizon.
+ *
  * Numeric contract follows vla.cpp's CPU path: BF16 weights multiply BF16
  * activations (rounded to nearest even) with f32 accumulation; norms, RoPE,
  * softmax, attention and the residual streams stay f32; the embodiment state
@@ -67,7 +72,8 @@ typedef struct {
 
 typedef struct {
     int self;    /* self-attention on [q|k|v] rows; else cross-attention on precomputed K/V */
-    int enc_txt; /* cross: keys are the text rows of the VL embeddings, else the image rows */
+    int enc_txt; /* cross: keys are the text rows of the VL embeddings, else the image rows
+                    (VLA-JEPA: the conditioning rows) */
     pw wq;       /* self: [q|k|v] rows, cross: q rows */
     pw wkv;      /* cross: [k|v] rows over the VL embedding width */
     pw wo, wff0, wff2;
@@ -101,6 +107,10 @@ struct gr00t_model {
     int steps, buckets, emb_dim, emb_id, max_seq, max_views;
     int expert_i8; /* VLA_HIP_EXPERT_I8=1: DiT GEMM weights in int8 (W8A16) */
     float ln_eps, out_eps;
+    int jepa;            /* vla_jepa GGUF */
+    int nf, emb_token;   /* VLA-JEPA: future tokens, <|embodied_action|> id */
+    const char *dit_blk; /* tensor prefix of the DiT blocks */
+    const char *dit_out; /* of time_emb and proj_out */
 
     /* vision weights and per-view tables tiled max_views times */
     pw patch_w;
@@ -120,6 +130,7 @@ struct gr00t_model {
     float *d_mods;   /* [steps][dit_layers + 1][2 * dit_h] adaLN scale|shift (proj_out: shift|scale) */
     float *d_cat;    /* [steps][ah][2 * emb_dim]: action embedding (per step) | tau (set at load) */
     float *pos_embd; /* [rows][emb_dim], rows 0..ah-1 used */
+    float *d_fut;    /* VLA-JEPA future tokens [nf][dit_h] */
     f32_lin se1, se2, ae1, ae2, ae3, ad1, ad2;
 
     /* per-predict geometry */
@@ -134,6 +145,8 @@ struct gr00t_model {
     size_t scores_floats, tmp_floats;
     float *d_hh, *d_dqkv, *d_xw2, *d_po, *d_dec1, *d_x, *d_state, *d_sh1, *d_sfeat;
     uint16_t *d_nb, *d_dattb, *d_dffb;
+    uint16_t *d_cond;               /* VLA-JEPA conditioning [nf][lm_h] */
+    int32_t *d_emb_idx, *h_emb_idx; /* its prompt positions */
     float *h_emb; /* host [max_seq][lm_h] prompt embeddings */
 };
 
@@ -314,6 +327,18 @@ static void up_emb_lin(gr00t_model *m, const char *pfx, f32_lin *L) {
     free(b);
 }
 
+/* A plain [out][in] linear in f32 (VLA-JEPA's encoders, which vla.cpp also widens). */
+static void up_lin(gr00t_model *m, const char *pfx, f32_lin *L) {
+    char wn[160], bn[160];
+    snprintf(wn, sizeof wn, "%s.weight", pfx);
+    snprintf(bn, sizeof bn, "%s.bias", pfx);
+    const gguf_tensor *W = need_t(m, wn);
+    L->in = (int)W->ne[0];
+    L->out = (int)W->ne[1];
+    L->w = up_f32(m, wn, (int64_t)L->in * L->out);
+    L->b = up_f32(m, bn, L->out);
+}
+
 /* ---------------------------------------------------------------------------- */
 
 /* Y[T][N] = X . W^T (+ bias); acc: Y += (X . W^T + bias), the residual add vla.cpp does. */
@@ -345,13 +370,15 @@ static int gelu_epi(const gr00t_model *m) {
 /*
  * lin on packed weights: Y = X . W^T + bias (acc: Y += ...), or with
  * epi = gelu_epi() Y (bf16) = gelu_tanh(...). Rows go in even blocks of at
- * most 192, the packed GEMMs' limit; blocks of more than 64 rows take the
- * mid-T kernel (bf16 weights).
+ * most 256 where the mid-T kernel takes the shape (bf16 weights, N and K
+ * multiples of 128), else 192, the packed GEMM's limit; blocks of more than 64
+ * rows take the mid-T kernel.
  */
 static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
                   int N, int K, int T, const float *bias, int acc, int epi) {
     const size_t es = epi == VK_EPI_F32 ? 4 : 2;
-    const int nb = (T + 191) / 192, per = ((T + nb - 1) / nb + 15) / 16 * 16;
+    const int cap = !W->scale && N % 128 == 0 && K % 128 == 0 ? 256 : 192;
+    const int nb = (T + cap - 1) / cap, per = ((T + nb - 1) / nb + 15) / 16 * 16;
     for (int r0 = 0; r0 < T; r0 += per) {
         const int t = T - r0 < per ? T - r0 : per;
         const uint16_t *xr = X + (size_t)r0 * ldx;
@@ -538,10 +565,24 @@ static int find_embodiment(const gr00t_model *m, const char *tag) {
     return (int)strtol(p + 1, NULL, 10);
 }
 
+static int64_t cfg_u(const gr00t_model *m, const char *key, int64_t def) {
+    char k[96];
+    snprintf(k, sizeof k, "%s.%s", m->jepa ? "vla_jepa" : "gr00t_n1_7", key);
+    return gguf_u(&m->g, k, def);
+}
+
+static double cfg_f(const gr00t_model *m, const char *key, double def) {
+    char k[96];
+    snprintf(k, sizeof k, "%s.%s", m->jepa ? "vla_jepa" : "gr00t_n1_7", key);
+    return gguf_f(&m->g, k, def);
+}
+
 static void load_config(gr00t_model *m) {
-    gguf_file *g = &m->g;
-#define U(field, key, def) m->field = (int)gguf_u(g, "gr00t_n1_7." key, def)
-#define F(field, key, def) m->field = (float)gguf_f(g, "gr00t_n1_7." key, def)
+    const gguf_kv *arch = gguf_find_kv(&m->g, "general.architecture");
+    m->jepa = arch && arch->s && !strcmp(arch->s, "vla_jepa");
+    const int J = m->jepa;
+#define U(field, key, def) m->field = (int)cfg_u(m, key, def)
+#define F(field, key, def) m->field = (float)cfg_f(m, key, def)
     U(vit_h, "vit_hidden", 1024); U(vit_layers, "vit_layers", 24); U(vit_heads, "vit_heads", 16);
     U(vit_inter, "vit_inter", 4096); U(patch, "patch_size", 16);
     U(temporal, "temporal_patch_size", 2); U(merge, "spatial_merge_size", 2);
@@ -551,7 +592,8 @@ static void load_config(gr00t_model *m) {
     U(ds_idx[2], "deepstack_idx_2", 17);
     F(vit_eps, "vit_ln_eps", 1e-6); F(conn_eps, "connector_ln_eps", 1e-6);
     F(vit_theta, "vit_rope_theta", 10000.0);
-    U(lm_h, "lm_hidden", 2048); U(lm_layers, "lm_layers_used", 16); U(n_q, "lm_q_heads", 16);
+    U(lm_h, "lm_hidden", 2048); U(lm_layers, J ? "lm_layers" : "lm_layers_used", 16);
+    U(n_q, "lm_q_heads", 16);
     U(n_kv, "lm_kv_heads", 8); U(hd, "lm_head_dim", 128); U(lm_inter, "lm_inter", 6144);
     U(vocab, "vocab_size", 151936); U(image_token, "image_token_index", 151655);
     F(rms_eps, "lm_rms_eps", 1e-6); F(rope_base, "lm_rope_theta", 5000000.0);
@@ -559,15 +601,23 @@ static void load_config(gr00t_model *m) {
     U(vlsa_hd, "vlsa_head_dim", 64); U(vlsa_ff, "vlsa_ff_inner", 8192);
     F(vlln_eps, "vlln_eps", 1e-5); F(vlsa_eps, "vlsa_ln_eps", 1e-5);
     U(dit_h, "dit_hidden", 1536); U(dit_layers, "dit_layers", 32); U(dit_heads, "dit_heads", 32);
-    U(dit_hd, "dit_head_dim", 48); U(emb_dim, "input_embedding_dim", 1536);
-    U(ah, "action_horizon", 40); U(ad, "action_dim", 132); U(max_state, "max_state_dim", 132);
+    U(dit_hd, "dit_head_dim", 48); U(emb_dim, "input_embedding_dim", J ? m->dit_h : 1536);
+    U(ah, "action_horizon", 40); U(ad, "action_dim", 132);
+    U(max_state, J ? "state_dim" : "max_state_dim", 132);
     U(steps, "num_inference_timesteps", 4); U(buckets, "num_timestep_buckets", 1000);
     U(max_seq, "max_seq_len", 1024);
-    F(ln_eps, "ln_eps", 1e-5); F(out_eps, "norm_out_eps", 1e-6);
-    m->interleave = gguf_u(g, "gr00t_n1_7.dit_interleave", 1) != 0;
-    m->every2 = 2 * (int)gguf_u(g, "gr00t_n1_7.attend_text_every_n_blocks", 2);
+    F(ln_eps, J ? "dit_ln_eps" : "ln_eps", 1e-5);
+    F(out_eps, J ? "dit_norm_out_eps" : "norm_out_eps", 1e-6);
+    m->interleave = cfg_u(m, "dit_interleave", 1) != 0;
+    m->every2 = 2 * (int)cfg_u(m, "attend_text_every_n_blocks", 2);
+    U(nf, "num_future_tokens", 0); U(emb_token, "embodied_action_token_id", -1);
 #undef U
 #undef F
+    /* VLA-JEPA: no VL layers; the DiT alternates cross (even) and self (odd) layers */
+    if (J)
+        m->vlsa_layers = m->vlsa_heads = m->vlsa_ff = 0;
+    m->dit_blk = J ? "ah.dit" : "aex.dit";
+    m->dit_out = J ? "ah" : "aex.dit";
     /* Qwen3-VL text RoPE sections (t, h, w); vla.cpp sets them for this arch */
     m->sections[0] = 24;
     m->sections[1] = 20;
@@ -586,7 +636,7 @@ static void load_config(gr00t_model *m) {
     m->emb_id = find_embodiment(m, "libero_sim");
     if (m->emb_id < 0)
         m->emb_id = 2;
-    const char *e = getenv("VLA_GR00T_EMBODIMENT");
+    const char *e = J ? NULL : getenv("VLA_GR00T_EMBODIMENT");
     if (e && *e) {
         char *end = NULL;
         const long v = strtol(e, &end, 10);
@@ -601,8 +651,9 @@ static void load_config(gr00t_model *m) {
         m->grid % m->merge || m->patch_flat != 3 * m->temporal * m->patch * m->patch ||
         m->merged != m->vit_h * m->merge * m->merge || m->n_q * m->hd != m->lm_h ||
         m->dit_heads * m->dit_hd != m->dit_h ||
-        m->hd / 2 != m->sections[0] + m->sections[1] + m->sections[2]) {
-        fprintf(stderr, "vla-hip(gr00t): unsupported GR00T N1.7 geometry\n");
+        m->hd / 2 != m->sections[0] + m->sections[1] + m->sections[2] ||
+        (J && (m->nf < 1 || m->emb_token < 0))) {
+        fprintf(stderr, "vla-hip(gr00t): unsupported %s geometry\n", J ? "VLA-JEPA" : "GR00T N1.7");
         exit(2);
     }
 }
@@ -703,6 +754,8 @@ static void load_lm(gr00t_model *m) {
     m->vocab = (int)te->ne[1];
     m->tok_emb = te->data;
 
+    if (m->jepa)
+        return;
     m->vlln_w = up_f32(m, "aex.vlln.weight", D);
     m->vlln_b = up_f32(m, "aex.vlln.bias", D);
     m->vlsa = calloc((size_t)m->vlsa_layers, sizeof(vlsa_layer));
@@ -747,10 +800,14 @@ static void bake_mods(gr00t_model *m, uint16_t **adaln_w, float **adaln_b, uint1
     for (int i = 0; i < S * 256; ++i)
         tpb[i] = f32_to_bf16(tp[i]);
     uint16_t *d_tp = upload(tpb, (size_t)S * 256 * 2);
-    uint16_t *l1w = up_bf16(m, "aex.dit.time_emb.l1.weight", 256);
-    float *l1b = up_f32(m, "aex.dit.time_emb.l1.bias", Dh);
-    uint16_t *l2w = up_bf16(m, "aex.dit.time_emb.l2.weight", Dh);
-    float *l2b = up_f32(m, "aex.dit.time_emb.l2.bias", Dh);
+    char nm[4][96];
+    for (int i = 0; i < 4; ++i)
+        snprintf(nm[i], sizeof nm[i], "%s.time_emb.l%d.%s", m->dit_out, 1 + i / 2,
+                 i % 2 ? "bias" : "weight");
+    uint16_t *l1w = up_bf16(m, nm[0], 256);
+    float *l1b = up_f32(m, nm[1], Dh);
+    uint16_t *l2w = up_bf16(m, nm[2], Dh);
+    float *l2b = up_f32(m, nm[3], Dh);
     float *d_t = dmalloc((size_t)S * Dh * 4);
     uint16_t *d_tb = dmalloc((size_t)S * Dh * 2);
     lin(m, l1w, d_tp, 256, d_t, Dh, Dh, 256, S, NULL, 0);
@@ -777,6 +834,7 @@ static void bake_mods(gr00t_model *m, uint16_t **adaln_w, float **adaln_b, uint1
 static void load_dit(gr00t_model *m) {
     char q[160], k[160], v[160];
     const int Dh = m->dit_h, Dv = m->lm_h, nl = m->dit_layers;
+    const char *bp = m->dit_blk, *op = m->dit_out;
     m->dit = calloc((size_t)nl, sizeof(dit_layer));
     uint16_t **adaln_w = calloc((size_t)nl, sizeof(uint16_t *));
     float **adaln_b = calloc((size_t)nl, sizeof(float *));
@@ -784,10 +842,10 @@ static void load_dit(gr00t_model *m) {
     for (int i = 0; i < nl; ++i) {
         dit_layer *L = &m->dit[i];
         L->self = m->interleave && i % 2 == 1;
-        L->enc_txt = !L->self && i % m->every2 == 0;
-        snprintf(q, sizeof q, "aex.dit.%d.attn_q.weight", i);
-        snprintf(k, sizeof k, "aex.dit.%d.attn_k.weight", i);
-        snprintf(v, sizeof v, "aex.dit.%d.attn_v.weight", i);
+        L->enc_txt = !m->jepa && !L->self && i % m->every2 == 0;
+        snprintf(q, sizeof q, "%s.%d.attn_q.weight", bp, i);
+        snprintf(k, sizeof k, "%s.%d.attn_k.weight", bp, i);
+        snprintf(v, sizeof v, "%s.%d.attn_v.weight", bp, i);
         if (L->self) {
             const char *qkv[3] = { q, k, v };
             L->wq = up_packed(m, qkv, 3, Dh, i8, 0);
@@ -796,9 +854,9 @@ static void load_dit(gr00t_model *m) {
             L->wq = up_packed1(m, q, Dh, i8, 0);
             L->wkv = up_packed(m, kv, 2, Dv, i8, 1);
         }
-        snprintf(q, sizeof q, "aex.dit.%d.attn_q.bias", i);
-        snprintf(k, sizeof k, "aex.dit.%d.attn_k.bias", i);
-        snprintf(v, sizeof v, "aex.dit.%d.attn_v.bias", i);
+        snprintf(q, sizeof q, "%s.%d.attn_q.bias", bp, i);
+        snprintf(k, sizeof k, "%s.%d.attn_k.bias", bp, i);
+        snprintf(v, sizeof v, "%s.%d.attn_v.bias", bp, i);
         if (L->self) {
             const char *qkv[3] = { q, k, v };
             L->bq = up_f32_cat(m, qkv, 3);
@@ -807,22 +865,22 @@ static void load_dit(gr00t_model *m) {
             L->bq = up_f32(m, q, Dh);
             L->bkv = up_f32_cat(m, kv, 2);
         }
-        snprintf(q, sizeof q, "aex.dit.%d.attn_o.weight", i); L->wo = up_packed1(m, q, Dh, i8, 0);
-        snprintf(q, sizeof q, "aex.dit.%d.attn_o.bias", i);   L->bo = up_f32(m, q, Dh);
-        snprintf(q, sizeof q, "aex.dit.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, Dh, i8, 0);
-        snprintf(q, sizeof q, "aex.dit.%d.ff0.bias", i);
+        snprintf(q, sizeof q, "%s.%d.attn_o.weight", bp, i); L->wo = up_packed1(m, q, Dh, i8, 0);
+        snprintf(q, sizeof q, "%s.%d.attn_o.bias", bp, i);   L->bo = up_f32(m, q, Dh);
+        snprintf(q, sizeof q, "%s.%d.ff0.weight", bp, i);    L->wff0 = up_packed1(m, q, Dh, i8, 0);
+        snprintf(q, sizeof q, "%s.%d.ff0.bias", bp, i);
         m->dit_ff = (int)need_t(m, q)->ne[0];
         L->bff0 = up_f32(m, q, m->dit_ff);
-        snprintf(q, sizeof q, "aex.dit.%d.ff2.weight", i);
+        snprintf(q, sizeof q, "%s.%d.ff2.weight", bp, i);
         L->wff2 = up_packed1(m, q, m->dit_ff, i8, 0);
-        snprintf(q, sizeof q, "aex.dit.%d.ff2.bias", i);      L->bff2 = up_f32(m, q, Dh);
-        snprintf(q, sizeof q, "aex.dit.%d.adaln.weight", i);  adaln_w[i] = up_bf16(m, q, Dh);
-        snprintf(q, sizeof q, "aex.dit.%d.adaln.bias", i);    adaln_b[i] = up_f32(m, q, 2 * Dh);
+        snprintf(q, sizeof q, "%s.%d.ff2.bias", bp, i);      L->bff2 = up_f32(m, q, Dh);
+        snprintf(q, sizeof q, "%s.%d.adaln.weight", bp, i);  adaln_w[i] = up_bf16(m, q, Dh);
+        snprintf(q, sizeof q, "%s.%d.adaln.bias", bp, i);    adaln_b[i] = up_f32(m, q, 2 * Dh);
     }
-    uint16_t *po1w = up_bf16(m, "aex.dit.proj_out1.weight", Dh);
-    float *po1b = up_f32(m, "aex.dit.proj_out1.bias", 2 * Dh);
-    m->po2w = up_packed1(m, "aex.dit.proj_out2.weight", Dh, i8, 0);
-    m->po2b = up_f32(m, "aex.dit.proj_out2.bias", 0);
+    snprintf(q, sizeof q, "%s.proj_out1.weight", op); uint16_t *po1w = up_bf16(m, q, Dh);
+    snprintf(q, sizeof q, "%s.proj_out1.bias", op);   float *po1b = up_f32(m, q, 2 * Dh);
+    snprintf(q, sizeof q, "%s.proj_out2.weight", op); m->po2w = up_packed1(m, q, Dh, i8, 0);
+    snprintf(q, sizeof q, "%s.proj_out2.bias", op);   m->po2b = up_f32(m, q, 0);
     bake_mods(m, adaln_w, adaln_b, po1w, po1b);
     for (int i = 0; i < nl; ++i) {
         CHECK_HIP(hipFree(adaln_w[i]));
@@ -833,20 +891,37 @@ static void load_dit(gr00t_model *m) {
     free(adaln_w);
     free(adaln_b);
 
-    up_emb_lin(m, "state_enc.l1", &m->se1);
-    up_emb_lin(m, "state_enc.l2", &m->se2);
-    up_emb_lin(m, "act_enc.W1", &m->ae1);
-    up_emb_lin(m, "act_enc.W2", &m->ae2);
-    up_emb_lin(m, "act_enc.W3", &m->ae3);
-    up_emb_lin(m, "act_dec.l1", &m->ad1);
-    up_emb_lin(m, "act_dec.l2", &m->ad2);
-    const gguf_tensor *pe = need_t(m, "aex.pos_embd");
+    if (m->jepa) {
+        up_lin(m, "ah.state_enc.l1", &m->se1);
+        up_lin(m, "ah.state_enc.l2", &m->se2);
+        up_lin(m, "ah.act_enc.l1", &m->ae1);
+        up_lin(m, "ah.act_enc.l2", &m->ae2);
+        up_lin(m, "ah.act_enc.l3", &m->ae3);
+        up_lin(m, "ah.act_dec.l1", &m->ad1);
+        up_lin(m, "ah.act_dec.l2", &m->ad2);
+        const gguf_tensor *ft = need_t(m, "ah.future_tokens");
+        if (ft->ne[0] != Dh || ft->ne[1] != m->nf) {
+            fprintf(stderr, "vla-hip(gr00t): ah.future_tokens is not [%d][%d]\n", m->nf, Dh);
+            exit(2);
+        }
+        m->d_fut = up_f32(m, "ah.future_tokens", (int64_t)m->nf * Dh);
+    } else {
+        up_emb_lin(m, "state_enc.l1", &m->se1);
+        up_emb_lin(m, "state_enc.l2", &m->se2);
+        up_emb_lin(m, "act_enc.W1", &m->ae1);
+        up_emb_lin(m, "act_enc.W2", &m->ae2);
+        up_emb_lin(m, "act_enc.W3", &m->ae3);
+        up_emb_lin(m, "act_dec.l1", &m->ad1);
+        up_emb_lin(m, "act_dec.l2", &m->ad2);
+    }
+    const char *pn = m->jepa ? "ah.pos_embd" : "aex.pos_embd";
+    const gguf_tensor *pe = need_t(m, pn);
     if (pe->ne[0] != m->emb_dim || pe->ne[1] < m->ah || m->ae1.in != m->ad ||
         m->ae2.in != 2 * m->emb_dim || m->se1.in != m->max_state || m->ad2.out != m->ad) {
         fprintf(stderr, "vla-hip(gr00t): action expert shapes do not match the config\n");
         exit(2);
     }
-    m->pos_embd = up_f32(m, "aex.pos_embd", 0);
+    m->pos_embd = up_f32(m, pn, 0);
 
     /* tau of each step in the second half of the action encoder's input rows */
     const size_t per = (size_t)m->ah * 2 * m->emb_dim;
@@ -863,7 +938,7 @@ static void load_dit(gr00t_model *m) {
 
 static void alloc_activations(gr00t_model *m) {
     const int V = m->max_views, R = V * m->n_patch, H = m->vit_h, D = m->lm_h, S = m->max_seq;
-    const int nimg = V * m->ntok, Dh = m->dit_h, T = m->ah + 1, ff = m->dit_ff;
+    const int nimg = V * m->ntok, Dh = m->dit_h, T = m->ah + 1 + m->nf, ff = m->dit_ff;
     m->d_patch = dmalloc((size_t)R * m->patch_flat * 2);
     m->d_hv    = dmalloc((size_t)R * H * 4);
     m->d_vb    = dmalloc((size_t)R * H * 2);
@@ -895,7 +970,13 @@ static void alloc_activations(gr00t_model *m) {
     m->d_txt_idx = dmalloc((size_t)S * 4);
     for (int i = 0; i < m->dit_layers; ++i)
         if (!m->dit[i].self)
-            m->dit[i].kv = dmalloc((size_t)(m->dit[i].enc_txt ? S : nimg) * 2 * Dh * 4);
+            m->dit[i].kv = dmalloc((size_t)(m->jepa ? m->nf : m->dit[i].enc_txt ? S : nimg) * 2 *
+                                   Dh * 4);
+    if (m->jepa) {
+        m->d_cond = dmalloc((size_t)m->nf * D * 2);
+        m->d_emb_idx = dmalloc((size_t)m->nf * 4);
+        m->h_emb_idx = malloc((size_t)m->nf * 4);
+    }
 
     /* attention scores: vision, LM, VL self-attention and the DiT */
     size_t sc = (size_t)m->vit_heads * m->n_patch * m->n_patch;
@@ -1009,6 +1090,31 @@ static void run_vision(gr00t_model *m) {
     run_merger(m, &m->mg[3], m->d_hv, 1, n, m->d_img_emb);
 }
 
+/* GR00T's VL layer norm and self-attention layers over the LM state, then its image / text rows. */
+static void run_vl(gr00t_model *m) {
+    hipStream_t s = m->stream;
+    const int T = m->seq, D = m->lm_h;
+    /* d_h is the pre-norm "eagle" state the action head reads */
+    vk_layernorm(m->d_h, m->vlln_w, m->vlln_b, m->d_vl, NULL, T, D, m->vlln_eps, s);
+    const int hv = m->vlsa_heads * m->vlsa_hd;
+    for (int l = 0; l < m->vlsa_layers; ++l) {
+        const vlsa_layer *L = &m->vlsa[l];
+        vk_layernorm(m->d_vl, L->ln1w, L->ln1b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
+        lin_p(m, &L->wqkv, m->d_xb, D, m->d_qkv, 3 * hv, 3 * hv, D, T, L->bqkv, 0, VK_EPI_F32);
+        attn(m, m->d_qkv, 3 * hv, m->d_qkv + hv, 3 * hv, m->d_qkv + 2 * hv, 3 * hv, m->d_xb, T,
+             T, m->vlsa_heads, m->vlsa_heads, m->vlsa_hd, 0, 1, 0, 0);
+        lin_p(m, &L->wo, m->d_xb, hv, m->d_vl, D, D, hv, T, L->bo, 1, VK_EPI_F32);
+        vk_layernorm(m->d_vl, L->ln2w, L->ln2b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
+        lin_p(m, &L->wff0, m->d_xb, D, m->d_act, m->vlsa_ff, m->vlsa_ff, D, T, L->bff0, 0,
+              gelu_epi(m));
+        lin_p(m, &L->wff2, m->d_act, m->vlsa_ff, m->d_vl, D, D, m->vlsa_ff, T, L->bff2, 1,
+              VK_EPI_F32);
+    }
+    vk_gather_rows_bf16(m->d_vl, D, m->d_img_idx, m->d_vlimg, D, m->n_img, D, s);
+    if (m->n_txt)
+        vk_gather_rows_bf16(m->d_vl, D, m->d_txt_idx, m->d_vltxt, D, m->n_txt, D, s);
+}
+
 static void run_prefix(gr00t_model *m) {
     hipStream_t s = m->stream;
     const int T = m->seq, D = m->lm_h, qf = m->n_q * m->hd, kv = m->n_kv * m->hd;
@@ -1032,39 +1138,27 @@ static void run_prefix(gr00t_model *m) {
         if (l < 3)
             vk_scatter_rows(m->d_ds[l], D, m->d_img_idx, m->d_h, D, m->n_img, D, 1, s);
     }
-    /* d_h is the pre-norm "eagle" state the action head reads */
-    vk_layernorm(m->d_h, m->vlln_w, m->vlln_b, m->d_vl, NULL, T, D, m->vlln_eps, s);
-    const int hv = m->vlsa_heads * m->vlsa_hd;
-    for (int l = 0; l < m->vlsa_layers; ++l) {
-        const vlsa_layer *L = &m->vlsa[l];
-        vk_layernorm(m->d_vl, L->ln1w, L->ln1b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
-        lin_p(m, &L->wqkv, m->d_xb, D, m->d_qkv, 3 * hv, 3 * hv, D, T, L->bqkv, 0, VK_EPI_F32);
-        attn(m, m->d_qkv, 3 * hv, m->d_qkv + hv, 3 * hv, m->d_qkv + 2 * hv, 3 * hv, m->d_xb, T,
-             T, m->vlsa_heads, m->vlsa_heads, m->vlsa_hd, 0, 1, 0, 0);
-        lin_p(m, &L->wo, m->d_xb, hv, m->d_vl, D, D, hv, T, L->bo, 1, VK_EPI_F32);
-        vk_layernorm(m->d_vl, L->ln2w, L->ln2b, NULL, m->d_xb, T, D, m->vlsa_eps, s);
-        lin_p(m, &L->wff0, m->d_xb, D, m->d_act, m->vlsa_ff, m->vlsa_ff, D, T, L->bff0, 0,
-              gelu_epi(m));
-        lin_p(m, &L->wff2, m->d_act, m->vlsa_ff, m->d_vl, D, D, m->vlsa_ff, T, L->bff2, 1,
-              VK_EPI_F32);
-    }
-    vk_gather_rows_bf16(m->d_vl, D, m->d_img_idx, m->d_vlimg, D, m->n_img, D, s);
-    if (m->n_txt)
-        vk_gather_rows_bf16(m->d_vl, D, m->d_txt_idx, m->d_vltxt, D, m->n_txt, D, s);
+    if (m->jepa) /* the last hidden state at the embodied-action tokens, without a final norm */
+        vk_gather_rows_bf16(m->d_h, D, m->d_emb_idx, m->d_cond, D, m->nf, D, s);
+    else
+        run_vl(m);
     /* cross-attention K / V of the DiT, once per inference */
     for (int i = 0; i < m->dit_layers; ++i) {
         const dit_layer *L = &m->dit[i];
         if (L->self)
             continue;
         const int txt = L->enc_txt && m->n_txt;
-        lin_p(m, &L->wkv, txt ? m->d_vltxt : m->d_vlimg, D, L->kv, 2 * m->dit_h, 2 * m->dit_h, D,
-              txt ? m->n_txt : m->n_img, L->bkv, 0, VK_EPI_F32);
+        const uint16_t *src = m->jepa ? m->d_cond : txt ? m->d_vltxt : m->d_vlimg;
+        const int rows = m->jepa ? m->nf : txt ? m->n_txt : m->n_img;
+        lin_p(m, &L->wkv, src, D, L->kv, 2 * m->dit_h, 2 * m->dit_h, D, rows, L->bkv, 0,
+              VK_EPI_F32);
     }
 }
 
 static void run_denoise(gr00t_model *m) {
     hipStream_t s = m->stream;
-    const int Dh = m->dit_h, T = m->ah + 1, E = m->emb_dim, mw = 2 * Dh, nl = m->dit_layers;
+    const int Dh = m->dit_h, T = m->ah + 1 + m->nf, E = m->emb_dim, mw = 2 * Dh, nl = m->dit_layers;
+    const int a0 = 1 + m->nf; /* first action row, after the state and future tokens */
     const float dt = 1.0f / (float)m->steps;
     lin_f32(m, &m->se1, m->d_state, m->max_state, m->d_sh1, m->se1.out, 1, VK_F32_BIAS_RELU, 0.f);
     lin_f32(m, &m->se2, m->d_sh1, m->se1.out, m->d_sfeat, Dh, 1, VK_F32_BIAS, 0.f);
@@ -1072,9 +1166,11 @@ static void run_denoise(gr00t_model *m) {
         float *cat = m->d_cat + (size_t)st * m->ah * 2 * E;
         lin_f32(m, &m->ae1, m->d_x, m->ad, cat, 2 * E, m->ah, VK_F32_BIAS, 0.f);
         lin_f32(m, &m->ae2, cat, 2 * E, m->d_xw2, E, m->ah, VK_F32_BIAS_SILU, 0.f);
-        lin_f32(m, &m->ae3, m->d_xw2, E, m->d_hh + Dh, Dh, m->ah, VK_F32_STORE, 0.f);
-        vk_bias_pos(m->d_hh + Dh, m->ae3.b, m->pos_embd, m->ah, Dh, s);
+        lin_f32(m, &m->ae3, m->d_xw2, E, m->d_hh + (size_t)a0 * Dh, Dh, m->ah, VK_F32_STORE, 0.f);
+        vk_bias_pos(m->d_hh + (size_t)a0 * Dh, m->ae3.b, m->pos_embd, m->ah, Dh, s);
         vk_copy2d(m->d_sfeat, Dh, m->d_hh, Dh, 1, Dh, s);
+        if (m->nf)
+            vk_copy2d(m->d_fut, Dh, m->d_hh + Dh, Dh, m->nf, Dh, s);
         for (int i = 0; i < nl; ++i) {
             const dit_layer *L = &m->dit[i];
             const float *mod = m->d_mods + ((size_t)st * (nl + 1) + i) * mw;
@@ -1085,7 +1181,7 @@ static void run_denoise(gr00t_model *m) {
                 attn(m, m->d_dqkv, 3 * Dh, m->d_dqkv + Dh, 3 * Dh, m->d_dqkv + 2 * Dh, 3 * Dh,
                      m->d_dattb, T, T, m->dit_heads, m->dit_heads, m->dit_hd, 0, 1, 0, 0);
             } else {
-                const int S = L->enc_txt && m->n_txt ? m->n_txt : m->n_img;
+                const int S = m->jepa ? m->nf : L->enc_txt && m->n_txt ? m->n_txt : m->n_img;
                 lin_p(m, &L->wq, m->d_nb, Dh, m->d_dqkv, Dh, Dh, Dh, T, L->bq, 0, VK_EPI_F32);
                 attn(m, m->d_dqkv, Dh, L->kv, mw, L->kv + Dh, mw, m->d_dattb, T, S, m->dit_heads,
                      m->dit_heads, m->dit_hd, 0, 1, 0, 0);
@@ -1102,9 +1198,9 @@ static void run_denoise(gr00t_model *m) {
         vk_ln_mod_bf16(m->d_hh, mod + Dh, mod, m->d_nb, T, Dh, m->out_eps, s);
         lin_p(m, &m->po2w, m->d_nb, Dh, m->d_po, m->ad1.in, m->ad1.in, Dh, T, m->po2b, 0,
               VK_EPI_F32);
-        /* decode the action rows (the state row's prediction is dropped) */
-        lin_f32(m, &m->ad1, m->d_po + m->ad1.in, m->ad1.in, m->d_dec1, m->ad1.out, m->ah,
-                VK_F32_BIAS_RELU, 0.f);
+        /* decode the action rows (the state and future rows' predictions are dropped) */
+        lin_f32(m, &m->ad1, m->d_po + (size_t)a0 * m->ad1.in, m->ad1.in, m->d_dec1, m->ad1.out,
+                m->ah, VK_F32_BIAS_RELU, 0.f);
         lin_f32(m, &m->ad2, m->d_dec1, m->ad1.out, m->d_x, m->ad, m->ah, VK_F32_EULER, dt);
     }
 }
@@ -1217,12 +1313,23 @@ static int upload_inputs(gr00t_model *m, const vla_inputs_host *in) {
             ids[k] = m->image_token;
     for (int i = 0; i < in->n_tokens; ++i)
         ids[k++] = in->tokens[i];
-    int ni = 0, nt = 0;
+    int ni = 0, nt = 0, ne = 0;
     for (int p = 0; p < seq; ++p) {
         if (ids[p] == m->image_token)
             img_idx[ni++] = p;
         else
             txt_idx[nt++] = p;
+        if (m->jepa && ids[p] == m->emb_token) {
+            if (ne < m->nf)
+                m->h_emb_idx[ne] = p;
+            ++ne;
+        }
+    }
+    if (m->jepa && ne != m->nf) {
+        fprintf(stderr, "vla-hip(gr00t): %d <|embodied_action|> tokens in the prompt, expected %d\n",
+                ne, m->nf);
+        free(ids); free(pp); free(img_idx); free(txt_idx);
+        return -1;
     }
     if (mrope_positions(ids, seq, m->image_token, m->grid / m->merge, pp)) {
         free(ids); free(pp); free(img_idx); free(txt_idx);
@@ -1249,6 +1356,9 @@ static int upload_inputs(gr00t_model *m, const vla_inputs_host *in) {
     CHECK_HIP(hipMemcpyAsync(m->d_pos, pp, (size_t)4 * seq * 4, hipMemcpyHostToDevice, s));
     CHECK_HIP(hipMemcpyAsync(m->d_img_idx, img_idx, (size_t)ni * 4, hipMemcpyHostToDevice, s));
     CHECK_HIP(hipMemcpyAsync(m->d_txt_idx, txt_idx, (size_t)nt * 4, hipMemcpyHostToDevice, s));
+    if (m->jepa)
+        CHECK_HIP(hipMemcpyAsync(m->d_emb_idx, m->h_emb_idx, (size_t)m->nf * 4,
+                                 hipMemcpyHostToDevice, s));
 
     const size_t per = (size_t)m->n_patch * m->patch_flat;
     uint16_t *patches = malloc((size_t)V * per * 2);
@@ -1293,7 +1403,8 @@ static void dump_stages(gr00t_model *m, const char *prefix) {
         }
     }
     dump_f32(prefix, "eagle", m->d_h, D, m->seq);
-    dump_f32(prefix, "vl_embs", m->d_vl, D, m->seq);
+    if (!m->jepa)
+        dump_f32(prefix, "vl_embs", m->d_vl, D, m->seq);
 }
 
 int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *actions,
@@ -1372,6 +1483,6 @@ void gr00t_model_free(gr00t_model *m) {
     gguf_close(&m->g);
     /* Device memory is released with the process; the CLI loads one model. */
     free(m->vit); free(m->lm); free(m->vlsa); free(m->dit);
-    free(m->row); free(m->col); free(m->h_emb);
+    free(m->row); free(m->col); free(m->h_emb); free(m->h_emb_idx);
     free(m);
 }

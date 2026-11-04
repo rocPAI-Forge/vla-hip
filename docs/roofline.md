@@ -1,8 +1,9 @@
 # Roofline model for gfx1151 (Strix Halo)
 
 Measured ceilings, the per-model roofline tool, and what they say about the
-current SmolVLA, pi05 and GR00T N1.7 graphs (the GR00T section is also its
-performance ledger). Use this before optimizing a new model: it
+current SmolVLA, pi05, GR00T N1.7 and VLA-JEPA graphs (the GR00T and
+VLA-JEPA sections are also their performance ledgers). Use this before
+optimizing a new model: it
 tells you which ops are compute-bound, which are bandwidth-bound, and how far
 each is from its floor.
 
@@ -19,7 +20,7 @@ make HIP_ARCH=gfx1151 tests/test_kernels
 python3 bench/roofline/roofline.py MODEL.gguf --views 2 \
     --measure tests/test_kernels --e2e-ms 145 --svg docs/img/MODEL_roofline.svg
 
-# 3. The end-to-end latency for --e2e-ms (sets smolvla, pi05, gr00t)
+# 3. The end-to-end latency for --e2e-ms (sets smolvla, pi05, gr00t, vlajepa)
 bench/ab.sh -w 3600 -s gr00t ./vla-hip
 ```
 
@@ -501,6 +502,117 @@ stream barely helps: the column-group layout lifts the weight loads alone to
 ViT GEMMs (9.4 ms against 6.7 of WMMA time) run at ~71% of WMMA, and the f32
 vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM
 roof, so only narrower weights move it.
+
+## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 55.5 ms measured (53.7 with int8 DiT), 28 ms floor
+
+![vla-jepa roofline](img/vla_jepa_roofline.svg)
+
+Model: `vrfai/vla-jepa-libero` (`vla-jepa.gguf`, BF16, 4.25 GiB, arch
+`vla_jepa`), a conversion of `lerobot/VLA-JEPA-LIBERO` without its V-JEPA
+world model, which the actions do not use. vla.cpp runs it in
+`src/models/vla_jepa.cpp`: GR00T N1.7's Qwen3-VL-2B vision tower and LM
+layers, all 28 of them and no final norm, then a DiT-B head (16 layers, 768
+wide, 12 heads x 64) for each of 4 flow steps over 40 rows: the state token,
+32 learned future tokens and the 7 action tokens. Even layers cross-attend
+to the LM's last hidden states at the prompt's 32 `<|embodied_action|>`
+tokens (their K/V once per inference), odd layers self-attend. The output is
+the normalized [7][7] chunk, which the client un-normalizes with LeRobot's
+processor stats. 226 tokens is the client's prompt with 2 views: the Qwen3-VL
+chat template around the images, the task, 24 `<|action_i|>` tokens and the
+32 embodied ones.
+
+vla-hip runs it on GR00T N1.7's path in `src/gr00t.c`, with the same
+kernels, weight packing and HIP graph. What differs: config keys and tensor
+names, the 32 conditioning rows gathered from the LM state where GR00T has
+its VL layers, the future-token rows in the DiT, and plain f32 encoders
+instead of embodiment slices.
+
+| part | weights (BF16) | floor | measured, BF16 / int8 DiT | bound |
+|------|---------------:|------:|--------------------------:|-------|
+| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 15.2 ms | compute, as GR00T N1.7's |
+| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 31.2 / 30.8 ms | compute: the mid-T GEMMs at 23-27 TFLOP/s |
+| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.8 / 5.5 ms | DRAM (packed GEMMs at ~180 GB/s) |
+| **total** | | **28.0 ms** | **55.5 / 53.7 ms** | |
+
+Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
+and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`). With 1
+view (160 tokens): 39.1 / 38.0 ms. vla.cpp's CPU engine (16 threads) takes
+556 ms (vision 226, prefill 296, denoise 33).
+
+### Ledger (front set, 2 views)
+
+| step | total | vision | prefix | denoise |
+|------|------:|-------:|-------:|--------:|
+| on GR00T N1.7's path: 226 rows in two mid-T blocks (128 + 98), so every LM weight is read twice | 61.8 ms | 15.5 | 38.6 | 6.8 |
+| mid-T GEMM with 16 row fragments: all 226 rows in one block | 55.5 ms | 15.2 | 31.2 | 6.8 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 53.7 ms | 15.2 | 30.8 | 5.5 |
+
+Both builds ran on 2026-11-04 in one alternating run (`bench/ab.sh -s
+vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3 ->
+39.1 ms), its 160 rows already fit one block of 10 fragments. Phases are eager
+(`--phase`).
+
+16 fragments (`k_gemm_bf16_mid<16, ...>`, for 192 < T <= 256): the
+accumulators take 128 of the kernel's 209 VGPRs and the X buffers 40 KB of
+LDS, so the 64-k chunks the widest shapes use up to 192 rows (72 KB) are left
+out there. At 226 rows on cold weights (us per call):
+
+| shape (N x K) | qkv 4096 x 2048 | o 2048 x 2048 | gate\|up 12288 x 2048 | down 2048 x 6144 |
+|---|---:|---:|---:|---:|
+| mid, two blocks (128 + 98 rows) | 172 | 90 | 561 | 264 |
+| wide (the ViT's GEMM) | 155 | 81 | 416 | 221 |
+| mid, one block of 16 fragments | 163 | 82 | 414 | 221 |
+
+That is 880 against 1087 us an LM layer. The wide GEMM ties at this row
+count; the mid one keeps the grouped weights and the dispatch of shorter
+prompts.
+
+Measured and not adopted:
+
+- No branch per fragment (every fragment's WMMA, the LDS rows past T repeating
+  row T - 1): no gain at 16 fragments, and at 10 (GR00T N1.7's 148 rows) the
+  compiler then hoisted every fragment's LDS loads and spilled (256 VGPRs,
+  600 bytes of scratch per lane), 5x slower.
+- Fragment f + 1's operand loads ahead of fragment f's WMMA (two in flight in
+  the ISA): no gain; with two waves per SIMD the other wave already hides the
+  LDS latency.
+- Other blocks for 16 fragments (us per layer, 878 for the one adopted): 2
+  column tiles 1224, no K split 988, 8 column tiles without the K split 899
+  (faster on qkv and gate|up, slower on o and down), a 2-deep weight ring
+  882.
+- The tiled GEMM (`vk_gemm_bf16_ldw`) at 226 rows: 13-23 TFLOP/s.
+
+Left to the floor: every kernel here runs the 226-row prefix GEMMs at about
+half the WMMA peak with the weights read once (880 us a layer, against 465 at
+the WMMA peak and 428 for the weight read). Getting closer needs a kernel
+whose waves reuse each X fragment for more than one column tile.
+
+### Gate
+
+`tests/run_gate_vlajepa.sh` runs the eight input sets of
+`tests/gen_vlajepa_gate.py`: GR00T N1.7's views and tasks with the client's
+VLA-JEPA prompt, and an 8-dim state from N(0, 1), as the client's MEAN_STD
+normalization leaves it. BF16 and int8 DiT weights. Arm dims 0-5 are checked
+on all 7 steps (cos >= 0.9999, max|delta| <= 3e-2). The client clips the
+gripper (dim 6) and snaps it at 0.5, so it is compared by side of 0.5 on the
+steps where both sides sit at a mode (|value - 0.5| >= 0.3); up to 5 of the 7
+steps sit in between on these inputs. Its values are not part of a cosine:
+on front's second step the gripper is 0.81 in vla.cpp's BF16 reference, 0.41
+with vla.cpp's F32 weights and 0.79 / 0.89 in the two builds of the ledger.
+The front set must match bitwise between graph and eager runs. Worst arm
+max|delta| outside noslots: 3.2e-3 BF16, 3.1e-3 int8 (brightened views);
+mean over those seven sets 2.0e-3 BF16, 2.2e-3 int8.
+
+The distance to vla.cpp is BF16 rounding. vla.cpp with F32 weights
+(`vla-oracle --config` on `{"runtime": {"weight_dtype": "f32"}}`) gives a
+third point: on the seven sets with image slots the first build was at arm
+cosine 0.99996-0.99999 (max|delta| 1.0-2.2e-3) from the BF16 reference and
+0.99969-0.99999 (1.4-7.7e-3) from the F32 run, the BF16 reference
+0.99982-0.99999 (0.9-5.4e-3) from the F32 run. noslots puts the image tokens
+ahead of the chat template, a prompt the client never sends, and every BF16
+run lands further out there: vla-hip 0.99991 (1.3e-2) and the BF16 reference
+0.99993 (9.7e-3) from the F32 run, so the two are 0.99980 (1.8e-2) apart. Its
+arm cosine bar is 0.9995.
 
 ## Reading the numbers
 
