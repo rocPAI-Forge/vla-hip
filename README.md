@@ -15,7 +15,9 @@ predicting, outputs bitwise unchanged. First release
 [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
 pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
 in the LIBERO closed loop on all four suites. On `main` since v0.1.1:
-VLA-JEPA (`vrfai/vla-jepa-libero`), 55.5 ms with 2 views, gated the same way.
+VLA-JEPA (`vrfai/vla-jepa-libero`), 55.5 ms with 2 views, gated the same way;
+95-100% on the four LIBERO suites, vla.cpp's CPU engine 93.5-99.75% in the
+same harness.
 
 ## On the robot: LIBERO-10 against the clock
 
@@ -116,10 +118,11 @@ and [docs/smolvla.md](docs/smolvla.md#kernel-choices).
 
 LIBERO closed loop with vla.cpp's client and settings (`bench/libero.sh`;
 vla-hip 2 noise seeds × 200 episodes per suite, vla.cpp's CPU engine through
-the same server on this machine (1 seed for pi0.5 and SmolVLA), vla.cpp's
-published run one run of 200 on an RTX 3090 (all four suites for GR00T
-N1.7, libero_object only for pi0.5 and SmolVLA); GR00T N1.7 runs each suite
-on its own vrfai checkpoint):
+the same server on this machine (1 seed for pi0.5 and SmolVLA, and for
+VLA-JEPA outside libero_object), vla.cpp's published run one run of 200 on an
+RTX 3090 (all four suites for GR00T N1.7, libero_object only for the
+others); GR00T N1.7 runs each suite on its own vrfai checkpoint, VLA-JEPA all
+four on one):
 
 | model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
 |-------|-------|-------------:|-------------:|--------------------------:|------------------:|
@@ -135,13 +138,19 @@ on its own vrfai checkpoint):
 | SmolVLA | libero_spatial | 63.75% | 63.5% | 66.0% | |
 | SmolVLA | libero_goal | 76.0% | 75.5% | 74.0% | |
 | SmolVLA | libero_10 | 43.25% | 45.25% | 38.0% | |
+| VLA-JEPA | libero_object | 100.0% | 99.75% | 99.75% | 100.0% |
+| VLA-JEPA | libero_spatial | 98.25% | 99.25% | 99.0% | |
+| VLA-JEPA | libero_goal | 99.25% | 99.0% | 98.0% | |
+| VLA-JEPA | libero_10 | 95.0% | 95.75% | 93.5% | |
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,
-libero_goal and libero_10 runs of all three models the two engines' arm
-actions differ about 100-250× less than a noise seed changes them:
+libero_goal and libero_10 runs of the first three models the two engines' arm
+actions differ about 100-250× less than a noise seed changes them (VLA-JEPA,
+whose chunk moves little with the noise: 12-14× on all four suites):
 [GR00T N1.7](docs/roofline.md#libero-closed-loop),
-[pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop).
+[pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
+[VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
 
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
@@ -150,7 +159,7 @@ actions differ about 100-250× less than a noise seed changes them:
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
-- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-555-ms-measured-537-with-int8-dit-28-ms-floor)
+- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-555-ms-measured-537-with-int8-dit-28-ms-floor)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 

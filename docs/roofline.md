@@ -614,6 +614,44 @@ run lands further out there: vla-hip 0.99991 (1.3e-2) and the BF16 reference
 0.99993 (9.7e-3) from the F32 run, so the two are 0.99980 (1.8e-2) apart. Its
 arm cosine bar is 0.9995.
 
+### LIBERO closed loop
+
+`ARCH=vla_jepa bench/libero.sh`, as for GR00T N1.7: vla.cpp's client with its
+vla_jepa settings (`eval/run_libero.sh`: tasks 0-9 × 20 episodes per suite,
+the whole 7-action chunk replayed, env seed 42), vla-hip behind
+`python/vla_hip_server.py`, and vla.cpp's CPU engine behind the same server
+(`--oracle`). One checkpoint serves all four suites. The client runs the
+Qwen3-VL processor, which needs transformers >= 5.4 and with it torch >= 2.6
+(transformers 5 disables an older torch without an error), so its python is
+a copy of the LIBERO venv with those two upgraded; it encodes the gate's
+front prompt to the same 226 ids.
+
+| suite | vla-hip BF16, seed 0 / 1 | vla-hip int8 DiT, seed 0 / 1 | vla.cpp CPU, same harness, seed 0 / 1 | vla.cpp on an RTX 3090 |
+|-------|-------------------------:|-----------------------------:|--------------------------------------:|-----------------------:|
+| libero_object | 200 / 200 | 200 / 199 | 199 / 200 | 200/200 (100%) |
+| libero_spatial | 197 / 196 | 198 / 199 | 198 | |
+| libero_goal | 198 / 199 | 198 / 198 | 196 | |
+| libero_10 | 189 / 191 | 191 / 192 | 187 | |
+
+Over the four suites vla-hip BF16 averages 98.1% (int8 DiT 98.4%) and
+vla.cpp's CPU engine 97.5% (seed 0); vla.cpp publishes libero_object only
+for this model. vla.cpp's runs sit 1.5σ below and 0.5σ above (libero_object),
+0.3σ above, 1.7σ below and 1.3σ below the mean of vla-hip's four runs, where
+1σ is only 0.5-3.0 episodes at 95-100% success. The hard tasks are the same
+in every run: both moka pots on the stove (libero_10 task 8, 14-18 of 20),
+the white mug and the chocolate pudding (libero_10 task 6, 18-19) and the
+black bowl on the stove (libero_spatial task 7, 19 in every run).
+
+On 40 requests recorded per suite, 3 noise draws each (`bench/noise_floor.py
+run`), the engines' arm actions differ by a median 0.9-1.3e-3 (max|Δ|, worst
+3.3e-3), 12-14× less
+than two noise draws of one engine (1.1-1.7e-2); GR00T N1.7's ratio is
+97-143×, but VLA-JEPA's chunk moves little with the noise. No gripper value
+crosses 0.5 between the engines in the 7 replayed steps of the 480 chunks
+(`bench/noise_floor.py cmp --gripper-center 0.5 --replay 7`). A vla-hip run
+took 36 min on libero_object and 62 min on libero_10, two at a time next to
+one CPU run; the CPU runs 47-110 min.
+
 ## Reading the numbers
 
 - `floor` is `max(FLOPs / WMMA peak, bytes / DRAM bandwidth)` per op, with bytes

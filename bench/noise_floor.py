@@ -18,8 +18,9 @@ then run each engine on them with the same noise and compare:
 1000, 1001, ...: the same noise for every engine) and saves the action chunks.
 ``cmp`` prints, over the arm dims of every chunk, the mean / worst max|delta|
 and the mean 1 - cos of old vs the reference, new vs the reference and new vs
-old, and the gripper's sign flips against the reference over the replayed
-steps. A new summation order is noise when new sits about as far from the
+old, and the gripper's flips against the reference over the replayed steps
+(across ``--gripper-center``: 0 is the sign; VLA-JEPA's client snaps at 0.5).
+A new summation order is noise when new sits about as far from the
 reference as old does, and as far from old as from the reference; on SmolVLA,
 k-order WMMA lanes doubled 1 - cos (1.9e-5 -> 3.8e-5) and were dropped
 (docs/smolvla.md).
@@ -76,10 +77,11 @@ def cmp(a):
     for label, x, y in (("old vs ref", old, ref), ("new vs ref", new, ref), ("new vs old", new, old)):
         d = np.array([dist(x[k], y[k]) for k in keys])
         print(f"  {label:10s}  {d[:, 0].mean():.2e} / {d[:, 0].max():.2e}   {d[:, 1].mean():.1e}")
-    g, r = a.gripper, a.replay
+    g, r, c0 = a.gripper, a.replay, a.gripper_center
     for label, x in (("old", old), ("new", new)):
-        flips = sum(int(np.sum(np.sign(x[k][:r, g]) != np.sign(ref[k][:r, g]))) for k in keys)
-        print(f"  gripper (dim {g}) sign flips vs ref in the first {r} steps, {label}: {flips}")
+        flips = sum(int(np.sum(np.sign(x[k][:r, g] - c0) != np.sign(ref[k][:r, g] - c0)))
+                    for k in keys)
+        print(f"  gripper (dim {g}) flips across {c0:g} vs ref in the first {r} steps, {label}: {flips}")
 
 
 def main():
@@ -99,7 +101,10 @@ def main():
     c.add_argument("new")
     c.add_argument("--arm", default="0-5", help="arm dims, first-last")
     c.add_argument("--gripper", type=int, default=6)
-    c.add_argument("--replay", type=int, default=10, help="steps executed per chunk (GR00T: 16)")
+    c.add_argument("--gripper-center", type=float, default=0.0,
+                   help="the gripper's decision boundary (VLA-JEPA: 0.5)")
+    c.add_argument("--replay", type=int, default=10,
+                   help="steps executed per chunk (GR00T: 16, VLA-JEPA: 7)")
     a = ap.parse_args()
     run(a) if a.cmd == "run" else cmp(a)
 
