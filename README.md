@@ -140,7 +140,7 @@ actions differ about 100-250× less than a noise seed changes them:
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
-- CPU use while predicting, two cores by default and about 0.1 with `VLA_HIP_BLOCKING_SYNC=1 AMD_DIRECT_DISPATCH=0` (same outputs; HIP graphs do not change it; ROCm 7.2.1 deprecates the second variable): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
+- CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the three models and the GR00T N1.7 ledger: [docs/roofline.md](docs/roofline.md)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)

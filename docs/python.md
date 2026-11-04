@@ -267,12 +267,10 @@ control rate (20 Hz in LIBERO).
 While a prediction runs, the process keeps two CPU cores busy waiting for the
 GPU. On a robot computer whose APU also runs perception or planning, start
 the server (or any process that loads the binding) with
-`VLA_HIP_BLOCKING_SYNC=1 AMD_DIRECT_DISPATCH=0`: about 0.1 core, the same
-actions and a p50 within −2.4% to +1.4% of the default, as long as the other
-software leaves a few hardware threads free. When it keeps every thread
-busy, set only `VLA_HIP_BLOCKING_SYNC=1` (one core). `AMD_DIRECT_DISPATCH` is
-a ROCm variable that ROCm 7.2.1 deprecates but still honors. Measurements and
-the cause are in [pi05-comparison.md](pi05-comparison.md#graph-capture).
+`VLA_HIP_BLOCKING_SYNC=1`: one core less, the same actions, and a p50 within
+−0.9% to +0.5% of the default on an idle CPU (+2 to +6% with every CPU thread
+busy). The other core is a polling thread of the ROCm runtime; measurements
+and the cause are in [pi05-comparison.md](pi05-comparison.md#graph-capture).
 
 ### Side-by-side LIBERO videos
 

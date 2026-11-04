@@ -19,8 +19,8 @@ struct vla_hip {
 };
 
 vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts) {
-    /* Device-wide. The runtime's own polling thread only stops with
-     * AMD_DIRECT_DISPATCH=0 in the environment before HIP initializes. */
+    /* Device-wide. Only the calling thread's wait changes: under direct
+     * dispatch a ROCm runtime thread keeps polling while the GPU works. */
     const char *eb = getenv("VLA_HIP_BLOCKING_SYNC");
     if (eb && *eb && strcmp(eb, "0") && hipSetDeviceFlags(hipDeviceScheduleBlockingSync) != hipSuccess)
         fprintf(stderr, "vla-hip: VLA_HIP_BLOCKING_SYNC: hipSetDeviceFlags failed, GPU waits keep spinning\n");

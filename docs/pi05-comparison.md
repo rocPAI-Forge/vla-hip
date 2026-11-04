@@ -282,15 +282,18 @@ prefix runs ~2.5 ms faster, presumably on package power the spinning cores
 no longer draw, and its eager denoise ~1 ms slower; its p95 rises by
 1–2.3 ms. With every hardware thread busy, `AMD_DIRECT_DISPATCH=0` alone costs
 SmolVLA 109%, GR00T N1.7 34% and pi0.5 4% (p95 +28%); with 16 or 30 busy
-threads the pair costs 0.5–4.4%. So `VLA_HIP_BLOCKING_SYNC=1` costs little
-under every load measured; add `AMD_DIRECT_DISPATCH=0` only where the robot's
-other software leaves a few hardware threads free.
+threads the pair costs 0.5–4.4%.
 
-ROCm 7.2.1 deprecates `AMD_DIRECT_DISPATCH`. It still works there, and the
+`VLA_HIP_BLOCKING_SYNC=1` is the setting to use: it costs little under every
+load measured and rests on a standard HIP call. `AMD_DIRECT_DISPATCH=0` is not
+a recommendation. ROCm 7.2.1 deprecates it; it still works there, and the
 queue-thread path is still in the develop branch of ROCm's CLR, but a later
-release may drop it and leave only the core `VLA_HIP_BLOCKING_SYNC=1` saves.
-The polling itself is in ROCr, not vla-hip: a minimal HIP program that keeps
-one stream busy shows the same thread at ~90% of a core.
+release may drop it, and it slows inference down badly once the CPU is
+saturated. On ROCm 7.2 it is worth a try only where the robot's other
+software leaves a few hardware threads free. The polling itself is in ROCr,
+not vla-hip: a minimal HIP program that keeps one stream busy shows the same
+thread at ~90% of a core. Every other number in these docs uses HIP's
+defaults, direct dispatch and spinning waits.
 
 ## Can 10 denoise steps go under 100 ms?
 
