@@ -9,9 +9,12 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0)**
-(2026-11-04): SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's
-CPU engine and checked in the LIBERO closed loop on all four suites.
+**Latest release: [v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)**
+(2026-11-04): opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while
+predicting, outputs bitwise unchanged. First release
+[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
+pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
+in the LIBERO closed loop on all four suites.
 
 ## On the robot: LIBERO-10 against the clock
 
@@ -22,7 +25,7 @@ request) and acts at 20 Hz; each clock stops at LIBERO's success check, and
 the last line of a panel says whether the object is still in place 1.5 s
 later. vla-hip gets there 1.5-3.6× sooner (pi0.5: 21-26 s against 71-92 s),
 and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
-1920×1080 videos are attached to the release
+1920×1080 videos are attached to the v0.1.0 release
 ([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t3.mp4),
 [task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t5.mp4),
 [task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t9.mp4));
@@ -40,9 +43,9 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ![LIBERO-10 task 9: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t9.webp)
 
-## Scope (v0.1.0)
+## Scope (v0.1.1)
 
-| Item | v0.1.0 |
+| Item | v0.1.1 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7 |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
