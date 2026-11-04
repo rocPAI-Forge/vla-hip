@@ -223,6 +223,27 @@ costs ~1.75 µs vs ~1.94 µs per stream launch (`bench/roofline/hw_probe.hip`),
 so capturing the ~2,300 kernels of one inference would save at most ~0.5 ms.
 The ~4 ms launch floor shrinks only with fusion.
 
+Measured with a model that has both paths (2026-11-04, v0.1.0; `./vla-hip
+--bench 30` p50 / p95 after 15 s of idle GPU; the load is 32 shell busy
+loops, the host's thread count):
+
+| run | CPU idle | 32 busy CPU threads |
+|-----|---------:|--------------------:|
+| pi0.5, eager (2 views, 10×50) | 132.8 / 137.3 ms | 250.7 / 252.9 ms (+89%) |
+| GR00T N1.7, HIP graph (2 views) | 73.0 / 73.4 ms | 119.4 / 120.1 ms (+64%) |
+| GR00T N1.7, eager (`--no-graph`) | 73.2 / 73.6 ms | 123.1 / 126.6 ms (+68%) |
+
+With the CPU idle the graph saves 0.2 ms, as the launch costs predict. With
+the CPU saturated it saves 3.7 ms (3%), the eager launches now waiting for
+CPU time, but the graph run is itself 64% slower: the APU's CPU and GPU
+share the package power. During pi0.5 inference `rocm-smi` reads ~84 W of
+socket package power in both cases, with the GPU clock at ~2340 MHz when the
+CPU is idle and ~1150 MHz when it is busy. A pi0.5 graph would therefore buy
+~0.4% on an idle host and about 2-3% on a saturated one, against one
+captured graph per geometry (views, prompt length, which varies with the
+state bins, chunk size, and the frame-cache path). On a robot computer the
+bigger lever is keeping host CPU load off the inference APU.
+
 ## Can 10 denoise steps go under 100 ms?
 
 All rows eager, 10 actions:
@@ -266,7 +287,7 @@ Levers, measured at 10 actions unless marked:
 | Kernel work done on 2026-10-28: one-buffer prefix GEMM tiles, one-wave prefix attention | −1.6 to −3.7 ms (same-session A/B) | bitwise |
 | Kernel work done on 2026-11-01: ViT GEMMs on the wide GEMM, qkv bias / fc1 GELU in its epilogue | −4 to −8 ms (same-session A/B) | bitwise |
 | Further kernel work: prefix attention at 144–200 tokens, norm fusion | −1 to −3 ms (estimate); the prefix sits at the power cap | mostly bitwise |
-| HIP graph capture | ≤ −0.5 ms (estimate) | none |
+| HIP graph capture | ≤ −0.5 ms with the host CPU idle, ~2-3% with it saturated (GR00T N1.7 measures −0.2 / −3.7 ms; [Graph capture](#graph-capture)) | none |
 
 At 5 steps with int8 and a 50-token prompt it is 102.0 ms. The frame cache brings the mean per call
 under 100 ms, but every other chunk then acts on the previous observation; the
