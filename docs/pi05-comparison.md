@@ -247,15 +247,24 @@ bigger lever is keeping host CPU load off the inference APU.
 Nor does a graph lower vla-hip's own CPU use. While a prediction runs the
 process keeps two cores busy with or without one (GR00T N1.7: 1.97 cores
 replaying the graph, 1.75 eager), and the time goes to waiting, not
-launching. The calling thread spins until the GPU is done (HIP's default),
-and a thread of the ROCm runtime (`libhsa-runtime64`) calls
-`AMDKFD_IOC_WAIT_EVENTS` in a loop while GPU work is in flight (about 640,000
-calls in a run of 60 predictions under `strace`, mostly kernel time). Neither
-costs anything while the GPU is idle. `VLA_HIP_BLOCKING_SYNC=1` makes the
-calling thread sleep on an interrupt (`hipDeviceScheduleBlockingSync`).
-`AMD_DIRECT_DISPATCH=0`, a ROCm runtime variable that has to be set before
-the process initializes HIP, hands the launches to the runtime's queue thread,
-and the polling stops. The outputs stay bitwise identical with the first
+launching. The calling thread spins until the GPU is done (HIP's default
+active wait). The other core is a thread of the ROCm runtime. Under direct
+dispatch, HIP's default on Linux since ROCm 4.4, the calling thread writes
+the AQL packets itself and command completion comes back through callbacks:
+ROCclr registers 2-3 `hsa_amd_signal_async_handler`s per prediction, and
+ROCr's `AsyncEventsLoop` (`libhsa-runtime64`) waits for them with
+`AMDKFD_IOC_WAIT_EVENTS`. Each wait passes `last_event_age` 1 for an event
+whose age in KFD is already higher, so KFD counts it as fired and returns at
+once; it writes the age back, and the next wait passes 1 again (gdb on the
+ioctl, ROCm 7.2.1). That is about 96,000 waits of ~3 µs in a run of 10
+predictions, against 8 GPU interrupts per prediction, mostly kernel time.
+Neither thread costs anything while the GPU is idle. `VLA_HIP_BLOCKING_SYNC=1`
+makes the calling thread sleep on an interrupt
+(`hipDeviceScheduleBlockingSync`). `AMD_DIRECT_DISPATCH=0`, a ROCm runtime
+variable read when the process initializes HIP, brings back one queue thread
+per stream that submits the commands and waits for them itself; no callbacks
+are registered and the polling stops (3,816 ioctls in a whole 10-prediction
+run, 395 µs on average). The outputs stay bitwise identical with the first
 alone and with both (36 of 36, `tests/bitwise.sh`). CPU time per prediction
 over its latency (2026-11-04; `time ./vla-hip --bench 130` less
 `--bench 30`, per call), and the p50 change from the default:
@@ -276,6 +285,12 @@ SmolVLA 109%, GR00T N1.7 34% and pi0.5 4% (p95 +28%); with 16 or 30 busy
 threads the pair costs 0.5–4.4%. So `VLA_HIP_BLOCKING_SYNC=1` costs little
 under every load measured; add `AMD_DIRECT_DISPATCH=0` only where the robot's
 other software leaves a few hardware threads free.
+
+ROCm 7.2.1 deprecates `AMD_DIRECT_DISPATCH`. It still works there, and the
+queue-thread path is still in the develop branch of ROCm's CLR, but a later
+release may drop it and leave only the core `VLA_HIP_BLOCKING_SYNC=1` saves.
+The polling itself is in ROCr, not vla-hip: a minimal HIP program that keeps
+one stream busy shows the same thread at ~90% of a core.
 
 ## Can 10 denoise steps go under 100 ms?
 

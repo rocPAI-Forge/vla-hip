@@ -270,8 +270,9 @@ the server (or any process that loads the binding) with
 `VLA_HIP_BLOCKING_SYNC=1 AMD_DIRECT_DISPATCH=0`: about 0.1 core, the same
 actions and a p50 within −2.4% to +1.4% of the default, as long as the other
 software leaves a few hardware threads free. When it keeps every thread
-busy, set only `VLA_HIP_BLOCKING_SYNC=1` (one core). Measurements are in
-[pi05-comparison.md](pi05-comparison.md#graph-capture).
+busy, set only `VLA_HIP_BLOCKING_SYNC=1` (one core). `AMD_DIRECT_DISPATCH` is
+a ROCm variable that ROCm 7.2.1 deprecates but still honors. Measurements and
+the cause are in [pi05-comparison.md](pi05-comparison.md#graph-capture).
 
 ### Side-by-side LIBERO videos
 
