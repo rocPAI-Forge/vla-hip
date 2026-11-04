@@ -156,3 +156,7 @@ memory bandwidth on this APU, so stop those first. A change that is not bitwise 
 Inputs are a directory of raw files: `image<i>.rgb` (u8 HWC), `tokens.i32`,
 `state.f32`, `noise.f32`. Design notes, the performance ledger and runtime
 switches are in [docs/smolvla.md](docs/smolvla.md).
+
+## License
+
+Apache License 2.0 ([LICENSE](LICENSE)), as vla.cpp.
