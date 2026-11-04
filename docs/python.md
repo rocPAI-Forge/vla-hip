@@ -264,6 +264,15 @@ With the episode video it rebuilds a closed-loop run on the wall clock: the
 robot waits `ms_total` for each chunk, then executes its actions at the
 control rate (20 Hz in LIBERO).
 
+While a prediction runs, the process keeps two CPU cores busy waiting for the
+GPU. On a robot computer whose APU also runs perception or planning, start
+the server (or any process that loads the binding) with
+`VLA_HIP_BLOCKING_SYNC=1 AMD_DIRECT_DISPATCH=0`: about 0.1 core, the same
+actions and a p50 within −2.4% to +1.4% of the default, as long as the other
+software leaves a few hardware threads free. When it keeps every thread
+busy, set only `VLA_HIP_BLOCKING_SYNC=1` (one core). Measurements are in
+[pi05-comparison.md](pi05-comparison.md#graph-capture).
+
 ### Side-by-side LIBERO videos
 
 `bench/libero_video/` runs one LIBERO scene on vla.cpp's CPU engine and on

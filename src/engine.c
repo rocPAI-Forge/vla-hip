@@ -4,6 +4,7 @@
 #include "pi05_internal.h"
 #include "smolvla_internal.h"
 
+#include <hip/hip_runtime_api.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,11 @@ struct vla_hip {
 };
 
 vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts) {
+    /* Device-wide. The runtime's own polling thread only stops with
+     * AMD_DIRECT_DISPATCH=0 in the environment before HIP initializes. */
+    const char *eb = getenv("VLA_HIP_BLOCKING_SYNC");
+    if (eb && *eb && strcmp(eb, "0") && hipSetDeviceFlags(hipDeviceScheduleBlockingSync) != hipSuccess)
+        fprintf(stderr, "vla-hip: VLA_HIP_BLOCKING_SYNC: hipSetDeviceFlags failed, GPU waits keep spinning\n");
     gguf_file g;
     if (gguf_open(&g, path)) {
         fprintf(stderr, "vla-hip: cannot open %s\n", path);

@@ -244,6 +244,39 @@ captured graph per geometry (views, prompt length, which varies with the
 state bins, chunk size, and the frame-cache path). On a robot computer the
 bigger lever is keeping host CPU load off the inference APU.
 
+Nor does a graph lower vla-hip's own CPU use. While a prediction runs the
+process keeps two cores busy with or without one (GR00T N1.7: 1.97 cores
+replaying the graph, 1.75 eager), and the time goes to waiting, not
+launching. The calling thread spins until the GPU is done (HIP's default),
+and a thread of the ROCm runtime (`libhsa-runtime64`) calls
+`AMDKFD_IOC_WAIT_EVENTS` in a loop while GPU work is in flight (about 640,000
+calls in a run of 60 predictions under `strace`, mostly kernel time). Neither
+costs anything while the GPU is idle. `VLA_HIP_BLOCKING_SYNC=1` makes the
+calling thread sleep on an interrupt (`hipDeviceScheduleBlockingSync`).
+`AMD_DIRECT_DISPATCH=0`, a ROCm runtime variable that has to be set before
+the process initializes HIP, hands the launches to the runtime's queue thread,
+and the polling stops. The outputs stay bitwise identical with the first
+alone and with both (36 of 36, `tests/bitwise.sh`). CPU time per prediction
+over its latency (2026-11-04; `time ./vla-hip --bench 130` less
+`--bench 30`, per call), and the p50 change from the default:
+
+| run | default | `VLA_HIP_BLOCKING_SYNC=1` | and `AMD_DIRECT_DISPATCH=0` |
+|-----|--------:|--------------------------:|----------------------------:|
+| SmolVLA, HIP graph (1 view) | 2.00 cores | 1.03 | 0.08 |
+| GR00T N1.7, HIP graph (2 views) | 1.96 cores | 1.05 | 0.09 |
+| pi0.5, eager (2 views, 10×50) | 1.95 cores | 1.02 | 0.14 |
+| p50, CPU idle (`bench/ab.sh`, all three sets) | | −0.9 to +0.5% | −2.4 to +1.4% |
+| p50, 32 busy CPU threads (single runs) | | +2 to +6% | +31 to +144% |
+
+On an idle CPU the pair even speeds pi0.5 up by 0.8–2.4%: its power-capped
+prefix runs ~2.5 ms faster, presumably on package power the spinning cores
+no longer draw, and its eager denoise ~1 ms slower; its p95 rises by
+1–2.3 ms. With every hardware thread busy, `AMD_DIRECT_DISPATCH=0` alone costs
+SmolVLA 109%, GR00T N1.7 34% and pi0.5 4% (p95 +28%); with 16 or 30 busy
+threads the pair costs 0.5–4.4%. So `VLA_HIP_BLOCKING_SYNC=1` costs little
+under every load measured; add `AMD_DIRECT_DISPATCH=0` only where the robot's
+other software leaves a few hardware threads free.
+
 ## Can 10 denoise steps go under 100 ms?
 
 All rows eager, 10 actions:
