@@ -290,10 +290,20 @@ a recommendation. ROCm 7.2.1 deprecates it; it still works there, and the
 queue-thread path is still in the develop branch of ROCm's CLR, but a later
 release may drop it, and it slows inference down badly once the CPU is
 saturated. On ROCm 7.2 it is worth a try only where the robot's other
-software leaves a few hardware threads free. The polling itself is in ROCr,
-not vla-hip: a minimal HIP program that keeps one stream busy shows the same
-thread at ~90% of a core. Every other number in these docs uses HIP's
-defaults, direct dispatch and spinning waits.
+software leaves a few hardware threads free.
+
+The polling is a ROCr bug, not vla-hip's. Four queue signals share one KFD
+event, and `AsyncEventsLoop` compacts its event list for the wait without
+compacting the matching ages, so a pending completion handler's event goes in
+with a stale age and every wait returns at once (a minimal HIP program that
+keeps one stream busy shows the same thread at ~90% of a core). ROCr commits
+c06ea68a5 and 78b874d460 fix it in TheRock 10.0 and later, not in ROCm
+7.2.x. With both applied to ROCm 7.2.1's ROCr, GR00T N1.7 under
+`VLA_HIP_BLOCKING_SYNC=1` uses 0.09 cores per prediction at the same p50,
+without `AMD_DIRECT_DISPATCH=0`. The backport request is
+[ROCm/rocm-systems#15004](https://github.com/ROCm/rocm-systems/issues/15004).
+Every other number in these docs uses HIP's defaults, direct dispatch and
+spinning waits.
 
 ## Can 10 denoise steps go under 100 ms?
 
