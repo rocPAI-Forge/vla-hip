@@ -270,13 +270,23 @@ control rate (20 Hz in LIBERO).
 vla-hip (BF16, int8) and lays the episodes out on the wall clock, one row per
 model:
 
-![LIBERO-10 task 3: three models on vla.cpp CPU, vla-hip BF16 and int8, 8x speed](img/libero10_grid_t3.gif)
+LIBERO-10 task 3, the black bowl into the bottom drawer and close it
+(previews at 4x speed, animated WebP at the grids' 1920×1080):
 
-4x-speed previews: [task 3](video/libero10_grid_t3.mp4),
-[task 5](video/libero10_grid_t5.mp4), [task 9](video/libero10_grid_t9.mp4).
-The full 1920×1080 grids (25-28 MB each) are not in the repo; the commands
-below make them. As a GIF the full grid would be 66 MB; the one above is
-1.9 MB at 960 wide and 8x speed.
+![LIBERO-10 task 3: three models on vla.cpp CPU, vla-hip BF16 and int8, 4x speed](img/libero10_grid_t3.webp)
+
+Task 5, the book into the caddy's back compartment:
+
+![LIBERO-10 task 5: three models on vla.cpp CPU, vla-hip BF16 and int8, 4x speed](img/libero10_grid_t5.webp)
+
+Task 9, the yellow and white mug into the microwave and close it:
+
+![LIBERO-10 task 9: three models on vla.cpp CPU, vla-hip BF16 and int8, 4x speed](img/libero10_grid_t9.webp)
+
+The full-speed MP4 grids (25-28 MB each) are not in the repo; the commands
+below make them. WebP keeps full size and color at 2.5-3.2 MB per grid, where
+a GIF needs 1280 wide and 8x speed for 4.9 MB (no inter-frame compression,
+256 colors) and is 66 MB at full size and speed.
 
 Each panel holds its frame for every request's measured time (`--timing`),
 then plays the chunk's actions at 20 Hz: the robot waits for the policy, as
@@ -296,7 +306,7 @@ SEED=3 bench/libero_video/run_scene.sh pi05 3 12 cpu   # noise seed 3, vla.cpp C
 bench/libero_video/find_seed.sh pi05 3 12 0 11          # first seed where int8, BF16 and CPU pass
 $LIBERO_PY bench/libero_video/grid.py --task 3 --episode 12 \
     --seeds pi05=3,smolvla=0,gr00t_n1_7=0 --out grid_t3.mp4   # --models pi05: one row
-bench/libero_video/preview.sh grid_t3.mp4 grid_t3_4x.mp4  # 4x, 1280 wide; a .gif: 8x, 960 wide
+bench/libero_video/preview.sh grid_t3.mp4 grid_t3.webp   # 4x WebP, 1920 wide (or .gif / .mp4)
 ```
 
 Run the scenes one at a time on an idle machine, since their timings go
