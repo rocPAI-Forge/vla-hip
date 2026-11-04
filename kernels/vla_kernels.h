@@ -293,6 +293,22 @@ int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
                        int K, int T, float beta, const float *bias, int epi, hipStream_t s);
 
 /*
+ * vk_pack_bf16's tiles in groups of VK_PACK_GROUP column tiles, the tiles of
+ * a group adjacent at every k16 step, so each vk_gemm_packed_mid block reads
+ * one contiguous range instead of VK_PACK_GROUP ranges K * 32 bytes apart.
+ * Needs N % (16 * VK_PACK_GROUP) == 0. The _grp GEMMs read only this layout
+ * and give the same sums as vk_gemm_packed_mid / vk_gemm_packed_ex (bf16) on
+ * vk_pack_bf16 weights, bit for bit.
+ */
+#define VK_PACK_GROUP 4
+int vk_pack_bf16_grp(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s);
+int vk_gemm_packed_mid_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
+                           int N, int K, int T, float beta, const float *bias, int epi,
+                           hipStream_t s);
+int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+                          int K, int T, float beta, const float *bias, int epi, hipStream_t s);
+
+/*
  * vk_gemm_bf16_packed for 64 < T <= 192 on the mid-T kernel (X staged through
  * LDS for 1-4 column tiles per block) in vk_gemm_bf16_packed's summation
  * order: 4 waves per tile take interleaved k16 tiles and are added in wave

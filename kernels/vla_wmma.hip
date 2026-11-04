@@ -496,6 +496,25 @@ __global__ void k_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K) {
 }
 
 /*
+ * k_pack_bf16's tiles in groups of G column tiles: tile (nt, kt) at
+ * ((nt / G * K / 16 + kt) * G + nt % G) * 256, so the G tiles of a k16 step
+ * are adjacent and a block that owns a group streams one contiguous range
+ * (G = 1 is k_pack_bf16's order).
+ */
+template <int G>
+__global__ void k_pack_bf16_grp(const uint16_t *W, uint16_t *P, int N, int K) {
+    /* walks the tiles in k_pack_bf16's order, so W is read the same way */
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)N * K)
+        return;
+    const int kk = (int)(i % 16), c = (int)((i / 16) % 16);
+    const int64_t tile = i / 256;
+    const int KT = K / 16, kt = (int)(tile % KT), nt = (int)(tile / KT);
+    P[(((int64_t)(nt / G) * KT + kt) * G + nt % G) * 256 + c * 16 + kk] =
+        W[(int64_t)(nt * 16 + c) * K + kt * 16 + kk];
+}
+
+/*
  * Same fragment-major order with one byte per weight: u = q + 128 for
  * q = rint(w / scale[n]) in [-127, 127], scale[n] = max_k |w[n][k]| / 127.
  */
@@ -608,7 +627,7 @@ __device__ __forceinline__ uint16_t f2h_w(float x) {
     return *reinterpret_cast<const uint16_t *>(&h);
 }
 
-template <int KS, int RF, int NF, typename WT = uint16_t, int EPI = PK_F32>
+template <int KS, int RF, int NF, typename WT = uint16_t, int EPI = PK_F32, int G = 1>
 __global__ void __launch_bounds__(KS * 32)
 k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
                    const uint16_t *__restrict__ X, int ldx, void *__restrict__ Yv, int ldy, int N,
@@ -619,8 +638,10 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int c = lane & 15, rowg = lane >> 4;
     const int nt0 = blockIdx.x * NF, KT = K / 16;
-    const WT *pb = P + (size_t)nt0 * KT * 256 + c * 16;
-    const size_t tile_stride = (size_t)KT * 256;
+    /* G > 1: k_pack_bf16_grp's groups; NF divides G, so a block stays in its group */
+    const WT *pb = P + ((size_t)(nt0 / G) * KT * G + nt0 % G) * 256 + c * 16;
+    const size_t tile_stride = G == 1 ? (size_t)KT * 256 : 256;
+    constexpr int KST = G * 256; /* between the k16 tiles of a column tile */
     const uint16_t *xr[RF];
 #pragma unroll
     for (int f = 0; f < RF; ++f)
@@ -661,7 +682,7 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
             for (int u = 0; u < KU; ++u) {
 #pragma unroll
                 for (int j = 0; j < NF; ++j)
-                    b[u][j] = F::load(pb + j * tile_stride + (size_t)(ku * KU + u) * 256);
+                    b[u][j] = F::load(pb + j * tile_stride + (size_t)(ku * KU + u) * KST);
 #pragma unroll
                 for (int f = 0; f < RF; ++f)
                     a[u][f] = ld_v16(xr[f] + (ku * KU + u) * 16);
@@ -692,7 +713,7 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
         if (wave < KT) {
 #pragma unroll
             for (int j = 0; j < NF; ++j)
-                cur[j] = F::load(pb + j * tile_stride + (size_t)wave * 256);
+                cur[j] = F::load(pb + j * tile_stride + (size_t)wave * KST);
         }
         for (int kt = wave; kt < KT; kt += KS) {
             v16s a[RF];
@@ -704,7 +725,7 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
             if (kt + KS < KT) {
 #pragma unroll
                 for (int j = 0; j < NF; ++j)
-                    nxt[j] = F::load(pb + j * tile_stride + (size_t)(kt + KS) * 256);
+                    nxt[j] = F::load(pb + j * tile_stride + (size_t)(kt + KS) * KST);
             }
             mma1(a, cur, nrf);
 #pragma unroll
@@ -864,7 +885,7 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
  * k_gemm_bf16_packed adds its KS waves'. Operands are in k order in both lane
  * halves, as there. Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
  */
-template <int RF, int NTB, int KS, int J, int PF, int EPI>
+template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1>
 __global__ void __launch_bounds__(NTB * KS * 32)
 k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                 void *__restrict__ Yv, int ldy, int K, int T, float beta,
@@ -884,7 +905,8 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     const int ntl = wave % NTB, ks = wave / NTB, c = lane & 15, rowg = lane >> 4;
     const int nt = blockIdx.x * NTB + ntl, KT = K / 16, nch = K / BK, ntw = KT / KS;
     const int nrf = (T + 15) / 16;
-    const uint16_t *pb = P + (size_t)nt * KT * 256 + c * 16 + ks * 256;
+    /* G > 1: k_pack_bf16_grp's groups; with NTB = G a block streams one contiguous range */
+    const uint16_t *pb = P + ((size_t)(nt / G) * KT * G + nt % G) * 256 + c * 16 + ks * G * 256;
     /*
      * rot: blocks start their k loop at different chunks, so concurrent blocks
      * do not read the same offset of column tiles a power of two apart
@@ -894,7 +916,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     /* weight tile of the wave's position q (clamped at the end), relative to pb */
     auto wtile = [&](int q) {
         q = min(q, ntw - 1);
-        return (size_t)(chunk(q / J) * J + q % J) * KS * 256;
+        return (size_t)(chunk(q / J) * J + q % J) * KS * G * 256;
     };
 
     const int lr = tid / TPR, lk = (tid % TPR) * 8;
@@ -2331,6 +2353,19 @@ extern "C" int vk_pack_bf16(const uint16_t *W, uint16_t *P, int N, int K, hipStr
 #endif
 }
 
+extern "C" int vk_pack_bf16_grp(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (N % (16 * VK_PACK_GROUP) || K % 16)
+        return -1;
+    const int64_t n = (int64_t)N * K;
+    k_pack_bf16_grp<VK_PACK_GROUP><<<(unsigned)((n + 255) / 256), 256, 0, s>>>(W, P, N, K);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)W; (void)P; (void)N; (void)K; (void)s;
+    return -1;
+#endif
+}
+
 extern "C" int vk_quant_pack_i8(const uint16_t *W, uint8_t *P, float *scale, int N, int K,
                                 hipStream_t s) {
 #if VLA_HAVE_WMMA
@@ -2347,13 +2382,13 @@ extern "C" int vk_quant_pack_i8(const uint16_t *W, uint8_t *P, float *scale, int
 }
 
 #if VLA_HAVE_WMMA
-template <typename WT, int EPI>
+template <typename WT, int EPI, int G = 1>
 static void launch_packed(const WT *P, const float *wscale, const uint16_t *X, int ldx, void *Y,
                           int ldy, int N, int K, int T, float beta, const float *bias, int cfg,
                           hipStream_t s) {
     const int nt = N / 16;
 #define PK(KS, RF, NF) \
-    k_gemm_bf16_packed<KS, RF, NF, WT, EPI><<<(unsigned)(nt / NF), KS * 32, 0, s>>>( \
+    k_gemm_bf16_packed<KS, RF, NF, WT, EPI, G><<<(unsigned)(nt / NF), KS * 32, 0, s>>>( \
         P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, vk_rope_out{})
     if (T > 128) {
         PK(4, 12, 1);
@@ -2372,11 +2407,11 @@ static void launch_packed(const WT *P, const float *wscale, const uint16_t *X, i
 #undef PK
 }
 
-template <typename WT>
+template <typename WT, int G = 1>
 static int gemm_packed(const WT *P, const float *wscale, const uint16_t *X, int ldx, void *Y,
                        int ldy, int N, int K, int T, float beta, const float *bias, int epi,
                        hipStream_t s) {
-    if (N % 16 || K % (16 * (int)sizeof(WT)) || T <= 0 || T > 192 || ldx % 8 ||
+    if (N % (16 * G) || K % (16 * (int)sizeof(WT)) || T <= 0 || T > 192 || ldx % 8 ||
         ((uintptr_t)X & 15))
         return -1;
     if (epi != VK_EPI_F32 && (beta != 0.0f || (epi != VK_EPI_GELU_BF16 && epi != VK_EPI_GELU_BF16_LUT)))
@@ -2388,11 +2423,11 @@ static int gemm_packed(const WT *P, const float *wscale, const uint16_t *X, int 
     }
     /* VLA_HIP_PACKED_CFG picks a variant for tuning; 0 is the measured default */
     if (epi == VK_EPI_GELU_BF16)
-        launch_packed<WT, PK_GELU>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_packed<WT, PK_GELU, G>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
     else if (epi == VK_EPI_GELU_BF16_LUT)
-        launch_packed<WT, PK_GELU_LUT>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_packed<WT, PK_GELU_LUT, G>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
     else
-        launch_packed<WT, PK_F32>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_packed<WT, PK_F32, G>(P, wscale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 #endif
@@ -2413,8 +2448,21 @@ extern "C" int vk_gemm_packed_ex(const void *P, const float *scale, const uint16
 #endif
 }
 
+extern "C" int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y,
+                                     int ldy, int N, int K, int T, float beta, const float *bias,
+                                     int epi, hipStream_t s) {
 #if VLA_HAVE_WMMA
-template <int RF, int EPI>
+    return gemm_packed<uint16_t, VK_PACK_GROUP>(P, (const float *)NULL, X, ldx, Y, ldy, N, K, T,
+                                                beta, bias, epi, s);
+#else
+    (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
+    (void)bias; (void)epi; (void)s;
+    return -1;
+#endif
+}
+
+#if VLA_HAVE_WMMA
+template <int RF, int EPI, int G = 1>
 static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                        int K, int T, float beta, const float *bias, int cfg, hipStream_t s) {
     const int nt = N / 16;
@@ -2426,28 +2474,26 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
     /* column tiles are K * 32 bytes apart: rotate when that is a power of two */
     const int rot = krot >= 0 ? krot : (K & (K - 1)) == 0;
 #define MID(NTB, KS, J, PF) \
-    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
+    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
         P, X, ldx, Y, ldy, K, T, beta, bias, rot)
     if (cfg == 2) MID(4, 2, 2, 4);
     else MID(4, 2, 1, 4);
 #undef MID
 }
 
-template <int RF>
+template <int RF, int G = 1>
 static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                            int K, int T, float beta, const float *bias, int epi, int cfg,
                            hipStream_t s) {
     if (epi == VK_EPI_GELU_BF16)
-        launch_mid<RF, PK_GELU>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_GELU, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
     else
-        launch_mid<RF, PK_F32>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_F32, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
 }
-#endif
 
-extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
-                                  int N, int K, int T, float beta, const float *bias, int epi,
-                                  hipStream_t s) {
-#if VLA_HAVE_WMMA
+template <int G>
+static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
+                    int T, float beta, const float *bias, int epi, hipStream_t s) {
     if (T <= 64 || T > 192 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     if (epi != VK_EPI_F32 && (beta != 0.0f || epi != VK_EPI_GELU_BF16))
@@ -2466,12 +2512,32 @@ extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx,
      */
     const int cfg = env == 1 || env == 2 ? env : N >= 12288 || K >= 8192 ? 2 : 1;
     if (T <= 128)
-        launch_mid_epi<8>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     else if (T <= 160)
-        launch_mid_epi<10>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     else
-        launch_mid_epi<12>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+#endif
+
+extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
+                                  int N, int K, int T, float beta, const float *bias, int epi,
+                                  hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_mid<1>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, s);
+#else
+    (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
+    (void)bias; (void)epi; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_packed_mid_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y,
+                                      int ldy, int N, int K, int T, float beta, const float *bias,
+                                      int epi, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_mid<VK_PACK_GROUP>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, s);
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)bias; (void)epi; (void)s;

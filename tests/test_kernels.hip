@@ -439,6 +439,41 @@ static void test_packed_mid_eq(int T, int N, int K, float beta) {
 }
 
 /*
+ * The _grp GEMMs on vk_pack_bf16_grp weights == vk_gemm_packed_mid (T > 64)
+ * or vk_gemm_packed_ex (T <= 64, or force_packed) on vk_pack_bf16 weights,
+ * bitwise, with the residual-add and GELU epilogues.
+ */
+static void test_grp(int T, int N, int K, int force_packed) {
+    std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K), g((size_t)T * N);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> y0((size_t)T * N), b(N);
+    for (auto &v : y0) v = frand();
+    for (auto &v : b) v = frand() * 0.5f;
+    uint16_t *dw = dev(w), *dx = dev(xb), *g0 = dev(g), *g1 = dev(g), *p0, *p1;
+    CK(hipMalloc(&p0, w.size() * 2));
+    CK(hipMalloc(&p1, w.size() * 2));
+    int rc = vk_pack_bf16(dw, p0, N, K, 0) | vk_pack_bf16_grp(dw, p1, N, K, 0);
+    float *db = dev(b), *y1 = dev(y0), *y2 = dev(y0);
+    const int mid = T > 64 && !force_packed;
+    auto run = [&](const uint16_t *p, int grp, void *Y, float beta, int epi) {
+        if (mid)
+            return grp ? vk_gemm_packed_mid_grp(p, dx, K, Y, N, N, K, T, beta, db, epi, 0)
+                       : vk_gemm_packed_mid(p, dx, K, Y, N, N, K, T, beta, db, epi, 0);
+        return grp ? vk_gemm_packed_ex_grp(p, dx, K, Y, N, N, K, T, beta, db, epi, 0)
+                   : vk_gemm_packed_ex(p, NULL, dx, K, Y, N, N, K, T, beta, db, epi, 0);
+    };
+    rc |= run(p0, 0, y1, 1.f, VK_EPI_F32) | run(p1, 1, y2, 1.f, VK_EPI_F32);
+    rc |= run(p0, 0, g0, 0.f, VK_EPI_GELU_BF16) | run(p1, 1, g1, 0.f, VK_EPI_GELU_BF16);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "%s_grp T=%d N=%d K=%d", mid ? "mid" : "packed_ex", T, N, K);
+    report_bitwise(what, ndiff_dev(y1, y2, y0.size()) + ndiff_dev(g0, g1, g.size()), rc);
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(g0)); CK(hipFree(g1)); CK(hipFree(p0));
+    CK(hipFree(p1)); CK(hipFree(db)); CK(hipFree(y1)); CK(hipFree(y2));
+}
+
+/*
  * vk_gemm_packed_wide's bias epilogues == its plain sum + vk_residual_add (bias,
  * beta 1), + vk_bias_gelu_bf16 (GELU, and with the fp16 table) and + vk_bias
  * (f32, and rounded to fp16), bitwise. With xo every output also equals
@@ -639,13 +674,18 @@ static void bench_wq(int T, int N, int K) {
     const int copies = nc ? atoi(nc) : (int)(256.0e6 / (wb.size() * 1.0)) + 1;
     const char *pl = getenv("BENCH_PLAIN");
     const int plain = pl && *pl && *pl != '0';
-    std::vector<uint16_t *> wp(copies), wu(copies, nullptr);
+    std::vector<uint16_t *> wp(copies), wu(copies, nullptr), wg(copies, nullptr);
     std::vector<uint8_t *> qp(copies);
+    const int grp = N % (16 * VK_PACK_GROUP) == 0;
     for (int c = 0; c < copies; ++c) {
         uint16_t *w = dev(wb, 0);
         CK(hipMalloc(&wp[c], wb.size() * 2));
         CK(hipMalloc(&qp[c], wb.size()));
         vk_pack_bf16(w, wp[c], N, K, 0);
+        if (grp) {
+            CK(hipMalloc(&wg[c], wb.size() * 2));
+            vk_pack_bf16_grp(w, wg[c], N, K, 0);
+        }
         vk_quant_pack_i8(w, qp[c], ds, N, K, 0);
         CK(hipDeviceSynchronize());
         if (plain)
@@ -656,11 +696,13 @@ static void bench_wq(int T, int N, int K) {
     hipEvent_t a, b;
     CK(hipEventCreate(&a)); CK(hipEventCreate(&b));
     const int mid = T > 64 && T <= 192;
-    for (int q = 0; q < 6; ++q) {
-        if ((q == 2 && !plain) || ((q == 3 || q == 5) && !mid) || (q == 4 && T <= 64) ||
-            (q < 2 && T > 192))
+    for (int q = 0; q < 8; ++q) {
+        if ((q == 2 && !plain) || ((q == 3 || q == 5 || q == 6) && !mid) || (q == 4 && T <= 64) ||
+            ((q < 2 || q == 7) && T > 192) || (q >= 6 && !grp))
             continue;
         auto run = [&](int i) {
+            if (q == 7) return vk_gemm_packed_ex_grp(wg[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+            if (q == 6) return vk_gemm_packed_mid_grp(wg[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
             if (q == 5) return vk_gemm_bf16_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
             if (q == 4) return vk_gemm_packed_wide(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0, 0);
             if (q == 3) return vk_gemm_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
@@ -680,7 +722,9 @@ static void bench_wq(int T, int N, int K) {
         CK(hipEventElapsedTime(&ms, a, b));
         const double us = ms * 1e3 / iters;
         printf("bench %s T=%d N=%-5d K=%-5d %7.2f us  %6.1f GB/s  %5.1f TFLOP/s\n",
-               q == 5   ? "pmid_bf16  "
+               q == 7   ? "packed_grp "
+               : q == 6 ? "mid_grp    "
+               : q == 5 ? "pmid_bf16  "
                : q == 4 ? "wide_bf16  "
                : q == 3 ? "mid_bf16   "
                : q == 2 ? "plain_bf16 "
@@ -693,6 +737,7 @@ static void bench_wq(int T, int N, int K) {
         CK(hipFree(wp[c]));
         CK(hipFree(qp[c]));
         if (wu[c]) CK(hipFree(wu[c]));
+        if (wg[c]) CK(hipFree(wg[c]));
     }
     CK(hipFree(dx)); CK(hipFree(dy)); CK(hipFree(ds));
 }
@@ -1171,6 +1216,18 @@ int main(int argc, char **argv) {
     test_mid_ex(148, 10240, 512);
     test_mid_ex(80, 1024, 384);
     test_mid_ex(148, 2048, 8192);
+    test_grp(148, 4096, 2048, 0);  /* GR00T LM qkv, K rotation */
+    test_grp(148, 2048, 2048, 0);  /* o */
+    test_grp(148, 12288, 2048, 0); /* gate|up, 64-column chunks */
+    test_grp(148, 2048, 6144, 0);  /* down, no rotation */
+    test_grp(148, 2048, 8192, 0);  /* VL ff2, 64-column chunks */
+    test_grp(82, 2048, 2048, 0);   /* one view */
+    test_grp(192, 2048, 2048, 0);  /* 12 row fragments */
+    test_grp(128, 3072, 2048, 0);  /* DiT cross K / V over the image rows */
+    test_grp(11, 2048, 2048, 0);   /* short prompt: the packed kernel */
+    test_grp(64, 4096, 2048, 0);
+    test_grp(100, 1600, 960, 1);   /* packed kernel, 2 column tiles per block */
+    test_grp(160, 2048, 2048, 1);  /* packed kernel, 192-row path */
     test_packed_mid_eq(113, 1600, 960, 0.f); /* SmolVLA prefix qkv, 1 camera */
     test_packed_mid_eq(128, 960, 960, 1.f);  /* o */
     test_packed_mid_eq(128, 5120, 960, 0.f); /* gate|up (2 column tiles per packed block) */

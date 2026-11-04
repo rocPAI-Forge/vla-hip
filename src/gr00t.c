@@ -34,10 +34,14 @@
 #define DM_SLACK ((size_t)512 << 10)
 #define DM_SLACK_W ((size_t)64 << 10)
 
-/* Weights for the packed GEMM: vk_pack_bf16, or vk_quant_pack_i8 when scale is set. */
+/*
+ * Weights for the packed GEMM: vk_pack_bf16, vk_pack_bf16_grp when grp is
+ * set, or vk_quant_pack_i8 when scale is set.
+ */
 typedef struct {
     void *p;
     float *scale;
+    int grp;
 } pw;
 
 typedef struct {
@@ -207,13 +211,18 @@ static uint16_t *up_bf16(gr00t_model *m, const char *name, int64_t in) {
     return up_bf16_cat(m, &name, 1, in);
 }
 
-/* up_bf16_cat repacked for the packed GEMM, in int8 when i8. */
-static pw up_packed(gr00t_model *m, const char *const *names, int n, int64_t in, int i8) {
+/*
+ * up_bf16_cat repacked for the packed GEMM, in int8 when i8. grp: for weights
+ * the mid-T GEMM reads (prefix rows), in vk_pack_bf16_grp's column groups
+ * when bf16 and the rows allow it.
+ */
+static pw up_packed(gr00t_model *m, const char *const *names, int n, int64_t in, int i8,
+                    int grp) {
     int64_t rows = 0;
     for (int i = 0; i < n; ++i)
         rows += need_t(m, names[i])->ne[1];
     uint16_t *w = up_bf16_cat(m, names, n, in);
-    pw r = { NULL, NULL };
+    pw r = { NULL, NULL, 0 };
     int err;
     if (i8) {
         r.p = dmalloc_s((size_t)(rows * in), DM_SLACK_W);
@@ -221,7 +230,9 @@ static pw up_packed(gr00t_model *m, const char *const *names, int n, int64_t in,
         err = vk_quant_pack_i8(w, r.p, r.scale, (int)rows, (int)in, m->stream);
     } else {
         r.p = dmalloc_s((size_t)(rows * in) * 2, DM_SLACK_W);
-        err = vk_pack_bf16(w, r.p, (int)rows, (int)in, m->stream);
+        r.grp = grp && rows % (16 * VK_PACK_GROUP) == 0;
+        err = r.grp ? vk_pack_bf16_grp(w, r.p, (int)rows, (int)in, m->stream)
+                    : vk_pack_bf16(w, r.p, (int)rows, (int)in, m->stream);
     }
     if (err) {
         fprintf(stderr, "vla-hip(gr00t): cannot pack %s (%lld x %lld)\n", names[0],
@@ -233,8 +244,8 @@ static pw up_packed(gr00t_model *m, const char *const *names, int n, int64_t in,
     return r;
 }
 
-static pw up_packed1(gr00t_model *m, const char *name, int64_t in, int i8) {
-    return up_packed(m, &name, 1, in, i8);
+static pw up_packed1(gr00t_model *m, const char *name, int64_t in, int i8, int grp) {
+    return up_packed(m, &name, 1, in, i8, grp);
 }
 
 /* f32 biases concatenated into one device vector. */
@@ -346,6 +357,16 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
         const uint16_t *xr = X + (size_t)r0 * ldx;
         void *yr = (char *)Y + (size_t)r0 * ldy * es;
         const float beta = acc ? 1.f : 0.f;
+        if (W->grp) {
+            if (t > 64 && !vk_gemm_packed_mid_grp(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias,
+                                                  epi, m->stream))
+                continue;
+            if (!vk_gemm_packed_ex_grp(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias, epi,
+                                       m->stream))
+                continue;
+            fprintf(stderr, "vla-hip(gr00t): packed GEMM %dx%d (T=%d) unsupported\n", N, K, t);
+            exit(3);
+        }
         if (!W->scale && t > 64 &&
             !vk_gemm_packed_mid(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias, epi, m->stream))
             continue;
@@ -360,8 +381,8 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
 /* lin_p for the ViT's hundreds of rows: all of them in one vk_gemm_packed_wide call. */
 static void lin_v(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy,
                   int N, int K, int T, const float *bias, int acc, int epi) {
-    if (vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi, 0,
-                            m->stream))
+    if (W->grp || vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi,
+                                      0, m->stream))
         lin_p(m, W, X, ldx, Y, ldy, N, K, T, bias, acc, epi);
 }
 
@@ -589,12 +610,12 @@ static void load_config(gr00t_model *m) {
 static void load_vision(gr00t_model *m) {
     char a[160], b[64];
     const int H = m->vit_h, P = m->n_patch;
-    m->patch_w = up_packed1(m, "vit.patch_embd.weight", m->patch_flat, 0);
+    m->patch_w = up_packed1(m, "vit.patch_embd.weight", m->patch_flat, 0, 0);
     m->patch_b = up_f32(m, "vit.patch_embd.bias", H);
     m->vit = calloc((size_t)m->vit_layers, sizeof(vit_layer));
     for (int i = 0; i < m->vit_layers; ++i) {
         vit_layer *L = &m->vit[i];
-#define WP(dst, nm, in) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_packed1(m, a, in, 0)
+#define WP(dst, nm, in) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_packed1(m, a, in, 0, 0)
 #define V32(dst, nm, n) snprintf(a, sizeof a, "vit.blk.%d." nm, i); L->dst = up_f32(m, a, n)
         WP(wqkv, "attn_qkv.weight", H);   V32(bqkv, "attn_qkv.bias", 3 * H);
         WP(wo, "attn_o.weight", H);       V32(bo, "attn_o.bias", H);
@@ -614,9 +635,9 @@ static void load_vision(gr00t_model *m) {
         const int nn = j < 3 ? m->merged : H; /* deepstack norms after the merge, the merger before */
         snprintf(a, sizeof a, "%s.norm.weight", b); M->nw = up_f32(m, a, nn);
         snprintf(a, sizeof a, "%s.norm.bias", b);   M->nb = up_f32(m, a, nn);
-        snprintf(a, sizeof a, "%s.fc1.weight", b);  M->w1 = up_packed1(m, a, m->merged, 0);
+        snprintf(a, sizeof a, "%s.fc1.weight", b);  M->w1 = up_packed1(m, a, m->merged, 0, 1);
         snprintf(a, sizeof a, "%s.fc1.bias", b);    M->b1 = up_f32(m, a, m->merged);
-        snprintf(a, sizeof a, "%s.fc2.weight", b);  M->w2 = up_packed1(m, a, m->merged, 0);
+        snprintf(a, sizeof a, "%s.fc2.weight", b);  M->w2 = up_packed1(m, a, m->merged, 0, 1);
         snprintf(a, sizeof a, "%s.fc2.bias", b);    M->b2 = up_f32(m, a, m->lm_h);
     }
 
@@ -660,15 +681,15 @@ static void load_lm(gr00t_model *m) {
         snprintf(k, sizeof k, "vlm.blk.%d.attn_k.weight", i);
         snprintf(v, sizeof v, "vlm.blk.%d.attn_v.weight", i);
         const char *qkv[3] = { q, k, v };
-        L->wqkv = up_packed(m, qkv, 3, D, 0);
+        L->wqkv = up_packed(m, qkv, 3, D, 0, 1);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_o.weight", i);
-        L->wo = up_packed1(m, q, (int64_t)m->n_q * m->hd, 0);
+        L->wo = up_packed1(m, q, (int64_t)m->n_q * m->hd, 0, 1);
         snprintf(q, sizeof q, "vlm.blk.%d.ffn_gate.weight", i);
         snprintf(k, sizeof k, "vlm.blk.%d.ffn_up.weight", i);
         const char *gu[2] = { q, k };
-        L->wgu = up_packed(m, gu, 2, D, 0);
+        L->wgu = up_packed(m, gu, 2, D, 0, 1);
         snprintf(q, sizeof q, "vlm.blk.%d.ffn_down.weight", i);
-        L->wdown = up_packed1(m, q, m->lm_inter, 0);
+        L->wdown = up_packed1(m, q, m->lm_inter, 0, 1);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_norm.weight", i);   L->attn_norm = up_f32(m, q, D);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_q_norm.weight", i); L->q_norm = up_f32(m, q, m->hd);
         snprintf(q, sizeof q, "vlm.blk.%d.attn_k_norm.weight", i); L->k_norm = up_f32(m, q, m->hd);
@@ -691,17 +712,17 @@ static void load_lm(gr00t_model *m) {
         snprintf(k, sizeof k, "aex.vlsa.%d.attn_k.weight", i);
         snprintf(v, sizeof v, "aex.vlsa.%d.attn_v.weight", i);
         const char *qkv[3] = { q, k, v };
-        L->wqkv = up_packed(m, qkv, 3, D, 0);
+        L->wqkv = up_packed(m, qkv, 3, D, 0, 1);
         snprintf(q, sizeof q, "aex.vlsa.%d.attn_q.bias", i);
         snprintf(k, sizeof k, "aex.vlsa.%d.attn_k.bias", i);
         snprintf(v, sizeof v, "aex.vlsa.%d.attn_v.bias", i);
         L->bqkv = up_f32_cat(m, qkv, 3);
-        snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.weight", i); L->wo = up_packed1(m, q, D, 0);
+        snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.weight", i); L->wo = up_packed1(m, q, D, 0, 1);
         snprintf(q, sizeof q, "aex.vlsa.%d.attn_o.bias", i);   L->bo = up_f32(m, q, D);
-        snprintf(q, sizeof q, "aex.vlsa.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, D, 0);
+        snprintf(q, sizeof q, "aex.vlsa.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, D, 0, 1);
         snprintf(q, sizeof q, "aex.vlsa.%d.ff0.bias", i);      L->bff0 = up_f32(m, q, m->vlsa_ff);
         snprintf(q, sizeof q, "aex.vlsa.%d.ff2.weight", i);
-        L->wff2 = up_packed1(m, q, m->vlsa_ff, 0);
+        L->wff2 = up_packed1(m, q, m->vlsa_ff, 0, 1);
         snprintf(q, sizeof q, "aex.vlsa.%d.ff2.bias", i);      L->bff2 = up_f32(m, q, D);
         snprintf(q, sizeof q, "aex.vlsa.%d.norm1.weight", i);  L->ln1w = up_f32(m, q, D);
         snprintf(q, sizeof q, "aex.vlsa.%d.norm1.bias", i);    L->ln1b = up_f32(m, q, D);
@@ -769,11 +790,11 @@ static void load_dit(gr00t_model *m) {
         snprintf(v, sizeof v, "aex.dit.%d.attn_v.weight", i);
         if (L->self) {
             const char *qkv[3] = { q, k, v };
-            L->wq = up_packed(m, qkv, 3, Dh, i8);
+            L->wq = up_packed(m, qkv, 3, Dh, i8, 0);
         } else {
             const char *kv[2] = { k, v };
-            L->wq = up_packed1(m, q, Dh, i8);
-            L->wkv = up_packed(m, kv, 2, Dv, i8);
+            L->wq = up_packed1(m, q, Dh, i8, 0);
+            L->wkv = up_packed(m, kv, 2, Dv, i8, 1);
         }
         snprintf(q, sizeof q, "aex.dit.%d.attn_q.bias", i);
         snprintf(k, sizeof k, "aex.dit.%d.attn_k.bias", i);
@@ -786,21 +807,21 @@ static void load_dit(gr00t_model *m) {
             L->bq = up_f32(m, q, Dh);
             L->bkv = up_f32_cat(m, kv, 2);
         }
-        snprintf(q, sizeof q, "aex.dit.%d.attn_o.weight", i); L->wo = up_packed1(m, q, Dh, i8);
+        snprintf(q, sizeof q, "aex.dit.%d.attn_o.weight", i); L->wo = up_packed1(m, q, Dh, i8, 0);
         snprintf(q, sizeof q, "aex.dit.%d.attn_o.bias", i);   L->bo = up_f32(m, q, Dh);
-        snprintf(q, sizeof q, "aex.dit.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, Dh, i8);
+        snprintf(q, sizeof q, "aex.dit.%d.ff0.weight", i);    L->wff0 = up_packed1(m, q, Dh, i8, 0);
         snprintf(q, sizeof q, "aex.dit.%d.ff0.bias", i);
         m->dit_ff = (int)need_t(m, q)->ne[0];
         L->bff0 = up_f32(m, q, m->dit_ff);
         snprintf(q, sizeof q, "aex.dit.%d.ff2.weight", i);
-        L->wff2 = up_packed1(m, q, m->dit_ff, i8);
+        L->wff2 = up_packed1(m, q, m->dit_ff, i8, 0);
         snprintf(q, sizeof q, "aex.dit.%d.ff2.bias", i);      L->bff2 = up_f32(m, q, Dh);
         snprintf(q, sizeof q, "aex.dit.%d.adaln.weight", i);  adaln_w[i] = up_bf16(m, q, Dh);
         snprintf(q, sizeof q, "aex.dit.%d.adaln.bias", i);    adaln_b[i] = up_f32(m, q, 2 * Dh);
     }
     uint16_t *po1w = up_bf16(m, "aex.dit.proj_out1.weight", Dh);
     float *po1b = up_f32(m, "aex.dit.proj_out1.bias", 2 * Dh);
-    m->po2w = up_packed1(m, "aex.dit.proj_out2.weight", Dh, i8);
+    m->po2w = up_packed1(m, "aex.dit.proj_out2.weight", Dh, i8, 0);
     m->po2b = up_f32(m, "aex.dit.proj_out2.bias", 0);
     bake_mods(m, adaln_w, adaln_b, po1w, po1b);
     for (int i = 0; i < nl; ++i) {
