@@ -364,7 +364,8 @@ def main():
 
     v = res["vla"][0]
     print(f"{a.load} load, {a.hz:g} Hz, {len(v)} VLA calls, {os.environ.get('VLA_HIP_STEPS', '4')} steps, "
-          f"int8 DiT {os.environ.get('VLA_HIP_EXPERT_I8', '0')}")
+          f"int8 DiT {os.environ.get('VLA_HIP_EXPERT_I8', '0')}, "
+          f"FFN only {os.environ.get('VLA_HIP_GR00T_I8_FFN', '0')}")
     print(f"  vla: observation to action p50 {pct(v[:, 1], 50):.1f} p99 {pct(v[:, 1], 99):.1f} "
           f"max {v[:, 1].max():.1f} ms; engine p50 {pct(v[:, 2], 50):.1f} p99 {pct(v[:, 2], 99):.1f}; "
           f"render and state p50 {pct(v[:, 0], 50):.2f} p99 {pct(v[:, 0], 99):.2f}")

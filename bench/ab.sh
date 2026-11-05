@@ -22,7 +22,8 @@
 #                200 tokens, 3 image slots, 5 steps; phases
 #   gr00t        2 views and 1 view, BF16 and int8 DiT; phases
 #   gr00t-sonic  GR00T N1.7 on the GEAR-SONIC checkpoint: one ego view, 73
-#                and 76 tokens, BF16 and int8 DiT, 4 and 2 steps; phases
+#                and 76 tokens, BF16, int8 DiT and int8 DiT FFN only, 4 and
+#                2 steps; phases
 #   vlajepa      the same for VLA-JEPA
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
@@ -95,7 +96,7 @@ C10=VLA_HIP_CHUNK=10 I8=VLA_HIP_EXPERT_I8=1 S5=VLA_HIP_STEPS=5
 F=tests/data/pi05_2v
 GF=tests/data/gr00t_gate/front GO=tests/data/gr00t_gate/oneview
 GSQ=tests/data/gr00t_sonic/squat GSL=tests/data/gr00t_sonic/do_a_forward_lunge
-SON=VLA_GR00T_EMBODIMENT=unitree_g1_sonic S2=VLA_HIP_STEPS=2
+SON=VLA_GR00T_EMBODIMENT=unitree_g1_sonic S2=VLA_HIP_STEPS=2 FFN=VLA_HIP_GR00T_I8_FFN=1
 JF=tests/data/vlajepa_gate/front JO=tests/data/vlajepa_gate/oneview
 # name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases
 cases=(
@@ -144,6 +145,8 @@ cases=(
     "sonic_i8|gr00t-sonic|$GS|$GSQ|$SON $I8|g"
     "sonic_s2|gr00t-sonic|$GS|$GSQ|$SON $S2|g"
     "sonic_s2_i8|gr00t-sonic|$GS|$GSQ|$SON $S2 $I8|g"
+    "sonic_i8ffn|gr00t-sonic|$GS|$GSQ|$SON $I8 $FFN|g"
+    "sonic_s2_i8ffn|gr00t-sonic|$GS|$GSQ|$SON $S2 $I8 $FFN|g"
     "sonic_t76|gr00t-sonic|$GS|$GSL|$SON|g"
     "sonic_phase|gr00t-sonic|$GS|$GSQ|$SON|p"
     "sonic_s2_i8_phase|gr00t-sonic|$GS|$GSQ|$SON $S2 $I8|p"

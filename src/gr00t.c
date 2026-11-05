@@ -106,6 +106,7 @@ struct gr00t_model {
     int dit_h, dit_layers, dit_heads, dit_hd, dit_ff, interleave, every2, ah, ad, max_state;
     int steps, buckets, emb_dim, emb_id, max_seq, max_views;
     int expert_i8; /* VLA_HIP_EXPERT_I8=1: DiT GEMM weights in int8 (W8A16) */
+    int i8_ffn;    /* VLA_HIP_GR00T_I8_FFN=1 with it: the FFN weights only */
     float ln_eps, out_eps;
     int jepa;            /* vla_jepa GGUF */
     int nf, emb_token;   /* VLA-JEPA: future tokens, <|embodied_action|> id */
@@ -632,6 +633,8 @@ static void load_config(gr00t_model *m) {
         m->max_seq = cap;
     const char *q8 = getenv("VLA_HIP_EXPERT_I8");
     m->expert_i8 = q8 && *q8 && *q8 != '0';
+    const char *qf = getenv("VLA_HIP_GR00T_I8_FFN");
+    m->i8_ffn = m->expert_i8 && qf && *qf && *qf != '0';
     /* Bench-only override, vla.cpp's runtime.num_steps (GGUF default: 4). */
     const char *es = getenv("VLA_HIP_STEPS");
     if (es && *es) {
@@ -848,7 +851,7 @@ static void load_dit(gr00t_model *m) {
     m->dit = calloc((size_t)nl, sizeof(dit_layer));
     uint16_t **adaln_w = calloc((size_t)nl, sizeof(uint16_t *));
     float **adaln_b = calloc((size_t)nl, sizeof(float *));
-    const int i8 = m->expert_i8;
+    const int i8 = m->expert_i8, i8a = i8 && !m->i8_ffn; /* i8a: attention and proj_out2 */
     for (int i = 0; i < nl; ++i) {
         dit_layer *L = &m->dit[i];
         L->self = m->interleave && i % 2 == 1;
@@ -858,11 +861,11 @@ static void load_dit(gr00t_model *m) {
         snprintf(v, sizeof v, "%s.%d.attn_v.weight", bp, i);
         if (L->self) {
             const char *qkv[3] = { q, k, v };
-            L->wq = up_packed(m, qkv, 3, Dh, i8, 0);
+            L->wq = up_packed(m, qkv, 3, Dh, i8a, 0);
         } else {
             const char *kv[2] = { k, v };
-            L->wq = up_packed1(m, q, Dh, i8, 0);
-            L->wkv = up_packed(m, kv, 2, Dv, i8, 1);
+            L->wq = up_packed1(m, q, Dh, i8a, 0);
+            L->wkv = up_packed(m, kv, 2, Dv, i8a, 1);
         }
         snprintf(q, sizeof q, "%s.%d.attn_q.bias", bp, i);
         snprintf(k, sizeof k, "%s.%d.attn_k.bias", bp, i);
@@ -875,7 +878,7 @@ static void load_dit(gr00t_model *m) {
             L->bq = up_f32(m, q, Dh);
             L->bkv = up_f32_cat(m, kv, 2);
         }
-        snprintf(q, sizeof q, "%s.%d.attn_o.weight", bp, i); L->wo = up_packed1(m, q, Dh, i8, 0);
+        snprintf(q, sizeof q, "%s.%d.attn_o.weight", bp, i); L->wo = up_packed1(m, q, Dh, i8a, 0);
         snprintf(q, sizeof q, "%s.%d.attn_o.bias", bp, i);   L->bo = up_f32(m, q, Dh);
         snprintf(q, sizeof q, "%s.%d.ff0.weight", bp, i);    L->wff0 = up_packed1(m, q, Dh, i8, 0);
         snprintf(q, sizeof q, "%s.%d.ff0.bias", bp, i);
@@ -889,7 +892,7 @@ static void load_dit(gr00t_model *m) {
     }
     snprintf(q, sizeof q, "%s.proj_out1.weight", op); uint16_t *po1w = up_bf16(m, q, Dh);
     snprintf(q, sizeof q, "%s.proj_out1.bias", op);   float *po1b = up_f32(m, q, 2 * Dh);
-    snprintf(q, sizeof q, "%s.proj_out2.weight", op); m->po2w = up_packed1(m, q, Dh, i8, 0);
+    snprintf(q, sizeof q, "%s.proj_out2.weight", op); m->po2w = up_packed1(m, q, Dh, i8a, 0);
     snprintf(q, sizeof q, "%s.proj_out2.bias", op);   m->po2b = up_f32(m, q, 0);
     bake_mods(m, adaln_w, adaln_b, po1w, po1b);
     for (int i = 0; i < nl; ++i) {

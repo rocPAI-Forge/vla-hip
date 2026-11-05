@@ -12,8 +12,9 @@ the code is in commit `d784211`.
 |-|-----------------------------------:|--------:|
 | BF16, 4 flow steps, idle GPU p50 | 123 ms | **61.4 ms** engine, 62.4 ms observation to action |
 | BF16, 4 steps, at 5 Hz in the closed loop, p50 (p99) | 123 (124) ms | 64.6 (65.6) ms observation to action, next to a rebuilt loop's load |
-| int8 DiT, 2 steps, idle GPU p50 | 81 ms | **36.0 ms** engine, 37.0 ms observation to action |
-| int8 DiT, 2 steps, at 5 Hz in the closed loop, p50 (p99) | 81 (118) ms | 39.1 (40.1) ms observation to action, next to a rebuilt loop's load |
+| the same for 30 minutes, p50 (p99) | 123 (177) ms | 64.7 (66.0) ms over 9,000 calls |
+| int8 DiT FFN, 2 steps, idle GPU p50 | 81 ms | **38.0 ms** engine with the same int8 scope (36.0 with int8 for every DiT GEMM) |
+| int8 DiT FFN, 2 steps, at 5 Hz in the closed loop, p50 (p99) | 81 (118) ms | 40.9 (41.6) ms observation to action, next to a rebuilt loop's load |
 | open-loop motion-token MSE, BF16, 4 steps | 0.0022-0.0027 | 0.00242 / 0.00269 (two noise seeds) |
 | share on the recorded FSQ grid point | ~71% | 71.4% / 70.9% |
 
@@ -30,7 +31,7 @@ What the PyTorch ROCm baseline fixes, and where vla-hip takes it from:
 | preprocessing | Isaac-GR00T pinned to 3df8b38 | that commit's eval path, re-implemented in `bench/gr00t_sonic.py` |
 | output | 40 steps x (64-d motion token + 2 x 7 hand joints) | the first 78 of the 132 dims, unnormalized |
 | flow steps | 4; 2 in the optional configuration | 4; 2 with `VLA_HIP_STEPS=2` |
-| int8 | DiT FFN weights (Triton), optional | DiT GEMM weights, `VLA_HIP_EXPERT_I8=1` |
+| int8 | DiT FFN weights (Triton), optional | DiT FFN weights with `VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1`; every DiT GEMM weight with `VLA_HIP_EXPERT_I8=1` alone |
 | statistic | idle GPU p50; p50 / p99 of the closed loop at 2.5 and 5 Hz | engine p50 (`bench/ab.sh`); observation to action back to back and at 2.5 / 5 Hz |
 | accuracy | open-loop token MSE and FSQ match over 269 samples of 54 episodes | the same measures over 270 samples, 5 per episode |
 
@@ -130,8 +131,17 @@ row, scale = max|W[n]| / 127, Q = rint(W / scale). The GEMM multiplies BF16
 activations by the int8 weights and applies the row scale (W8A16). It covers,
 in all 32 DiT layers, the self-attention Q/K/V, the cross-attention Q and K/V,
 the output projection and both FFN matrices, plus `proj_out2`. The vision
-tower, LM, VL self-attention and the embodiment MLPs stay BF16 / f32. The PyTorch ROCm baseline's optional int8 covers the DiT FFN only (Triton kernels), so the two
-int8 rows are close but not the same configuration.
+tower, LM, VL self-attention and the embodiment MLPs stay BF16 / f32.
+
+The PyTorch ROCm baseline's optional int8 covers the DiT FFN only (Triton kernels).
+`VLA_HIP_GR00T_I8_FFN=1` next to `VLA_HIP_EXPERT_I8=1` gives that scope: the
+two FFN matrices of every DiT layer go int8 (604M of the 832M weights a flow
+step reads, 72.6%), attention, cross-attention K/V and `proj_out2` stay BF16.
+How the PyTorch ROCm baseline quantizes them (scale granularity, rounding) is in a report
+it cites and that is not public, so the scope matches and the scheme may not.
+The GR00T gate runs this mode on its 16 sets too (LIBERO arm max|Δ| 1.6e-3 to
+1.1e-2, SONIC sets below), and the default and full-int8 outputs stay bit for
+bit what they were (`tests/bitwise.sh`, 52 outputs).
 
 GR00T took its step count from the GGUF only (`num_inference_timesteps` 4).
 `VLA_HIP_STEPS=N` (1..4) now overrides it, as `VLA_HIP_STEPS` already does
@@ -200,20 +210,20 @@ backdrop over a tiled floor, between the letterbox bars.
 weights) with the embodiment set. All 78 dims on all 40 steps, in the
 normalized space the engines return:
 
-| prompt | BF16 cos | max\|Δ\| | int8 DiT cos | max\|Δ\| |
-|--------|---------:|---------:|-------------:|---------:|
-| dance | 0.9999996 | 1.4e-3 | 0.9999982 | 2.9e-3 |
-| dance the macarena | 0.9999992 | 2.7e-3 | 0.9999982 | 3.3e-3 |
-| do a forward lunge | 0.9999995 | 2.5e-3 | 0.9999989 | 3.3e-3 |
-| jump on one leg | 0.9999992 | 2.5e-3 | 0.9999980 | 3.3e-3 |
-| kick | 0.9999803 | 1.6e-2 | 0.9999796 | 1.6e-2 |
-| squat | 0.9999993 | 2.3e-3 | 0.9999986 | 2.9e-3 |
-| stand | 0.9999996 | 1.3e-3 | 0.9999987 | 2.6e-3 |
-| walk and turn around | 0.9999994 | 1.7e-3 | 0.9999980 | 3.8e-3 |
+| prompt | BF16 cos | max\|Δ\| | int8 DiT cos | max\|Δ\| | int8 DiT FFN cos | max\|Δ\| |
+|--------|---------:|---------:|-------------:|---------:|-----------------:|---------:|
+| dance | 0.9999996 | 1.4e-3 | 0.9999982 | 2.9e-3 | 0.9999991 | 2.3e-3 |
+| dance the macarena | 0.9999992 | 2.7e-3 | 0.9999982 | 3.3e-3 | 0.9999988 | 2.8e-3 |
+| do a forward lunge | 0.9999995 | 2.5e-3 | 0.9999989 | 3.3e-3 | 0.9999993 | 3.8e-3 |
+| jump on one leg | 0.9999992 | 2.5e-3 | 0.9999980 | 3.3e-3 | 0.9999986 | 3.1e-3 |
+| kick | 0.9999803 | 1.6e-2 | 0.9999796 | 1.6e-2 | 0.9999798 | 1.6e-2 |
+| squat | 0.9999993 | 2.3e-3 | 0.9999986 | 2.9e-3 | 0.9999990 | 2.2e-3 |
+| stand | 0.9999996 | 1.3e-3 | 0.9999987 | 2.6e-3 | 0.9999992 | 2.0e-3 |
+| walk and turn around | 0.9999994 | 1.7e-3 | 0.9999980 | 3.8e-3 | 0.9999990 | 2.5e-3 |
 
 Every set passes the GR00T gate's arm bar (cos >= 0.9999, max|Δ| <= 3e-2).
-The kick frame is the sensitive one, for BF16 and int8 alike.
-`tests/run_gate_gr00t.sh` runs these 16 checks whenever `GR00T_SONIC_GGUF`
+The kick frame is the sensitive one, in all three modes.
+`tests/run_gate_gr00t.sh` runs these 24 checks whenever `GR00T_SONIC_GGUF`
 (default `/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf`) exists, and
 `make HIP_ARCH=gfx1151 test` passed with them.
 
@@ -234,7 +244,13 @@ set (73 tokens) unless noted; 2026-11-05, log
 | `sonic_i8` | int8 DiT, 4 steps | 49.72 | 50.32 |
 | `sonic_s2` | BF16, 2 steps | 42.07 | 42.23 |
 | `sonic_s2_i8` | int8 DiT, 2 steps | **36.04** | 36.95 |
+| `sonic_i8ffn` | int8 DiT FFN only, 4 steps | 53.29 | 53.70 |
+| `sonic_s2_i8ffn` | int8 DiT FFN only, 2 steps | **38.02** | 38.62 |
 | `sonic_t76` | BF16, 4 steps, 76 tokens (do a forward lunge) | 61.59 | 63.02 |
+
+The two FFN-only rows come from a second session (21:13, log
+`outputs/ab/sonic-ffn-20261105.log`), whose other cases landed within 0.15
+ms of the first's.
 
 Phases (eager calls with events at the boundaries, `--phase`): vision 9.81,
 prefix 12.21, denoise 39.44 ms (BF16, 4 steps); 9.82 / 11.68 / 14.15 ms
@@ -327,7 +343,15 @@ rendering and observation building):
 | BF16, 4 steps | 2.5 Hz | 124 (163) | 65.8 (67.1) | 63.8 (64.8) | 64.4 (65.5) | 1.9x |
 | BF16, 4 steps | 5 Hz | 123 (124) | 65.7 (67.3) | 63.9 (64.9) | 64.6 (65.6) | 1.9x |
 | int8 DiT, 2 steps | 2.5 Hz | | 40.1 (41.4) | 38.0 (39.0) | 38.8 (39.9) | |
-| int8 DiT, 2 steps | 5 Hz | 81 (118) | 40.1 (41.6) | 38.2 (39.1) | 39.1 (40.1) | 2.1x |
+| int8 DiT, 2 steps | 5 Hz | | 40.1 (41.6) | 38.2 (39.1) | 39.1 (40.1) | |
+| int8 DiT FFN only, 2 steps | 2.5 Hz | | 41.9 (42.9) | 40.0 (41.4) | 40.8 (41.7) | |
+| int8 DiT FFN only, 2 steps | 5 Hz | 81 (118) | 41.9 (43.6) | 40.1 (43.2) | 40.9 (41.6) | 2.0x |
+
+The PyTorch ROCm baseline's int8 row has the FFN-only scope, so its speedup is taken
+against that row (against int8 for every DiT GEMM it would be 2.1x). One call
+of the FFN-only `none` run at 5 Hz took 167 ms (the `render` run's slowest
+74.5 ms) with no other `/dev/kfd` user seen; the other runs' slowest calls
+stay within 2 ms of their p99.
 
 What the load does:
 
@@ -363,19 +387,41 @@ The VLA's times do not depend on that. What is still not the PyTorch ROCm baseli
 - **Recorder**: the PyTorch ROCm baseline's orchestrator can record an mp4 with its own
   renderer; whether it ran during the timed runs is not said.
 
+### Thirty minutes at 5 Hz
+
+The PyTorch ROCm baseline's acceptance runs last 30 minutes. The same, with the full load
+(`CONFIGS=bf16_4 LOADS=full RATES=5 RUN_SECONDS=1800 bench/gr00t_sonic_loop.sh`,
+then `CONFIGS=i8ffn_2`; 2026-11-05 21:29 and 21:59, no other `/dev/kfd` user):
+
+| | BF16, 4 steps | int8 DiT FFN, 2 steps | the PyTorch ROCm baseline, BF16, 4 steps |
+|-|--------------:|----------------------:|----------------------------:|
+| VLA calls | 9,000 | 9,000 | 9,011 chunks |
+| observation to action p50 / p99 / max, ms | 64.7 / 66.0 / 75.6 | 40.9 / 41.8 / 49.8 | 123 / 177 / - |
+| engine p50 / p99, ms | 63.3 / 64.5 | 39.5 / 40.4 | |
+| wbc ticks, past 20 ms | 90,005, 0 | 90,003, 0 | 90,676, 0 |
+| decoder p99.9 / max, ms | 1.93 / 4.73 | 1.76 / 4.16 | 2.42 / - |
+| bus cycles, past 1 ms | 1,800,071, 3,306 | 1,800,047, 3,175 | 1,813,576, 0 |
+| bus exec p99.9 / max, µs | 250 / 1838 | 260 / 610 | 302 / 500 |
+
+Over half an hour vla-hip's p50 stays where the 45 s runs put it (64.7
+against 64.6, 40.9 against 40.9) and its p99 within 1.4 ms of the p50, where
+the PyTorch ROCm baseline's p99 sits 54 ms above its p50. The bus overruns are this
+machine's real-time setup (section above), 0.18% of the cycles in both runs.
+
 ### Against the PyTorch ROCm baseline
 
 | configuration | the PyTorch ROCm baseline | vla-hip | speedup |
 |---------------|-------------:|--------:|--------:|
 | BF16, 4 steps, idle GPU p50 | 123 (287 before its optimization) | 61.4 engine / 62.4 observation to action | 2.0x (4.7x over 287) |
 | BF16, 4 steps, closed loop at 2.5 Hz, p50 (p99) | 124 (163) | 64.4 (65.5) next to the rebuilt loop; 65.6 (66.7) alone | 1.9x |
-| BF16, 4 steps, closed loop at 5 Hz, p50 (p99) | 123 (124); 30 min: 123 (177) | 64.6 (65.6); 65.7 (66.9) alone | 1.9x |
-| int8 DiT, 2 steps, idle GPU p50 | 81 | 36.0 / 37.0 | 2.25x |
-| int8 DiT, 2 steps, closed loop at 5 Hz, p50 (p99) | 81 (118) | 39.1 (40.1); 40.3 (41.5) alone | 2.1x |
+| BF16, 4 steps, closed loop at 5 Hz, p50 (p99) | 123 (124) | 64.6 (65.6); 65.7 (66.9) alone | 1.9x |
+| BF16, 4 steps, closed loop at 5 Hz for 30 minutes, p50 (p99) | 123 (177) | 64.7 (66.0) | 1.9x (p99 2.7x) |
+| int8 DiT FFN, 2 steps, idle GPU p50 | 81 | 38.0 engine; 36.0 with int8 for every DiT GEMM | 2.1x (2.25x) |
+| int8 DiT FFN, 2 steps, closed loop at 5 Hz, p50 (p99) | 81 (118) | 40.9 (41.6) next to the rebuilt loop; 39.1 (40.1) with int8 for every DiT GEMM | 2.0x (2.1x) |
 
 What still differs:
 
-- **int8 scope**: the DiT FFN there, every DiT GEMM weight here (section 6).
+- **int8 scheme**: the same FFN-only scope (`VLA_HIP_GR00T_I8_FFN`), but the PyTorch ROCm baseline's scale granularity and rounding are not public (section 6).
 - **The loop**: rebuilt from public parts (previous section), not the PyTorch ROCm baseline's own, and without its real-time setup.
 - **Timer**: the PyTorch ROCm baseline does not say where its VLA timer starts; its
   closed-loop rows give the rendering and observation building (3.8 ms)
@@ -399,7 +445,13 @@ seed:
 | vla-hip BF16, 4 steps | 0.00242, 71.4% | 0.00269, 70.9% |
 | vla-hip int8 DiT, 4 steps | 0.00242, 71.3% | 0.00269, 70.9% |
 | vla-hip int8 DiT, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
+| vla-hip int8 DiT FFN only, 4 steps | 0.00242, 71.4% | 0.00269, 70.9% |
+| vla-hip int8 DiT FFN only, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
 | the PyTorch ROCm baseline, BF16, 4 steps (269 samples) | 0.0022-0.0027 over repeated runs, ~71% | |
+
+Int8 weights do not move these measures at the digits shown; two flow steps
+lower both the MSE and the grid share a little. The PyTorch ROCm baseline finds its
+optional configuration "within run-to-run scatter".
 
 The model card quotes 0.001-0.003. The PyTorch ROCm baseline's third measure, the
 deviation of the decoded joint targets (0.030 rad), needs the SONIC decoder
@@ -450,12 +502,15 @@ tests/run_gate_gr00t.sh
 bench/ab.sh -s gr00t-sonic -w 900 ./vla-hip
 $PY bench/gr00t_sonic.py timing
 VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py timing
+VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py timing
 taskset -c 0-7 $PY bench/gr00t_sonic.py timing --hz 0,5
 
 # 6. open-loop accuracy
 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
+VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 $PY bench/gr00t_sonic.py openloop
+VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 ```
 
 The closed loop's parts and runs (section 9):
@@ -523,8 +578,9 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `bench/ab.sh`, set `gr00t-sonic` | the engine cases (`GR00T_SONIC_GGUF`) |
 | `tests/run_gate_gr00t.sh` | the 16 checks against vla.cpp |
-| `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA |
+| `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN` |
 | `outputs/ab/sonic-20261105-183336.log` | the `bench/ab.sh` run (not in git) |
 | `bench/gr00t_sonic_loop.py`, `bench/gr00t_sonic_loop.sh` | the rebuilt closed loop and its 12 runs |
 | `/home/amd/HF-MODELS/gear-sonic/` | the SONIC decoder (`model_decoder.release.onnx`), its configs, `g1/` (MJCF and meshes) |
 | `outputs/sonic/loop-20261105.log` | the closed-loop runs (not in git) |
+| `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log` | the FFN-only and 30-minute closed-loop runs (not in git) |

@@ -567,7 +567,8 @@ preprocessing of Isaac-GR00T 3df8b38, the commit the PyTorch ROCm baseline pins
 | configuration | document: idle GPU p50 | document: closed loop, 2.5 / 5 Hz, p50 (p99) | vla-hip engine (HIP graph p50) | vla-hip observation to action, back to back / 5 Hz, p50 (p99) | speedup, idle / 5 Hz |
 |---------------|-----------------------:|---------------------------------------------:|-------------------------------:|---------------------------------------------------------------:|---------------------:|
 | BF16, 4 steps | 123 (287 before its optimization) | 124 (163) / 123 (124) | **61.4** | 62.4 (66.5) / 65.7 (66.9) | **2.0x** / 1.9x |
-| int8 DiT, 2 steps | 81 | 81 (118) at 5 Hz | **36.0** | 37.0 (38.6) / 40.3 (41.5) | **2.25x** / 2.0x |
+| int8 DiT FFN only (the PyTorch ROCm baseline's scope), 2 steps | 81 | 81 (118) at 5 Hz | **38.0** | - / 41.9 (43.6) | **2.1x** / 1.9x |
+| int8 DiT, every GEMM, 2 steps | | | 36.0 | 37.0 (38.6) / 40.3 (41.5) | |
 
 vla-hip also runs int8 DiT at 4 steps in 49.7 and BF16 at 2 steps in 42.1;
 the longest prompt (76 tokens) takes 61.6. Phases (eager): vision 9.8,
@@ -583,9 +584,9 @@ right before the inference, as the PyTorch ROCm baseline's VLA does, wakes it an
 about 2 ms of that back. Next to a rebuilt closed loop's load (the decoder at
 50 Hz on core 14, a 1 kHz MuJoCo bus loop on core 15, a 640x480 EGL render
 before each inference), observation to action is 64.6 (65.6) ms at 5 Hz BF16
-and 39.1 (40.1) ms with int8 DiT at 2 steps, against the PyTorch ROCm baseline's 123 (124)
-and 81 (118). Pinning to cores 0-7, where the PyTorch ROCm baseline runs its VLA, changes
-nothing.
+and 40.9 (41.6) ms with int8 for the DiT FFN at 2 steps (39.1 (40.1) with
+int8 for every DiT GEMM), against the PyTorch ROCm baseline's 123 (124) and 81 (118).
+Pinning to cores 0-7, where the PyTorch ROCm baseline runs its VLA, changes nothing.
 
 The same outputs. Over 270 frames (5 per episode, each with 40 recorded
 frames ahead), the PyTorch ROCm baseline's open-loop measure, MSE of the 40 x 64 motion
@@ -604,8 +605,9 @@ checked by `tests/run_gate_gr00t.sh` when the GGUF exists), all 78 dims on
 every step: cos >= 0.99998, max|Δ| <= 1.6e-2 on the kick frame and <= 3.8e-3
 on the other seven, BF16 and int8 DiT alike.
 
-What still differs: the PyTorch ROCm baseline's int8 covers the DiT FFN only (Triton),
-vla-hip's every DiT GEMM weight. Its closed loop is its own; the one here is
+What still differs: `VLA_HIP_GR00T_I8_FFN=1` gives the PyTorch ROCm baseline's int8 scope
+(the DiT FFN only; it uses Triton kernels), not necessarily its scale
+granularity and rounding. Its closed loop is its own; the one here is
 rebuilt from public parts (`bench/gr00t_sonic_loop.py`) without its
 SCHED_FIFO, isolated cores and PM QoS. ROCm 7.2.4 and a PREEMPT_RT 6.18
 kernel there, ROCm 7.2.1 and a generic 7.0 kernel here.

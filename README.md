@@ -118,8 +118,9 @@ compare with:
 On GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 (one 640x480 ego
 view), the PyTorch ROCm baseline runs PyTorch on this chip in
 123 ms, 81 ms with int8 DiT FFN weights and 2 flow steps; vla-hip takes 61.4
-ms on frames of the same training data, 36.0 ms with int8 DiT weights and 2
-steps, with the same open-loop token error:
+ms on frames of the same training data, 38.0 ms with int8 DiT FFN weights and 2
+steps (36.0 with int8 for every DiT GEMM), with the same open-loop token
+error, and 64.6 / 40.9 ms at 5 Hz next to a rebuilt closed loop's load:
 [docs/roofline.md](docs/roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip).
 
 BF16 is the default. Int8 expert weights are opt-in for all four models (for
