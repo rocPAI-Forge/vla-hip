@@ -36,7 +36,8 @@ expert, graph == eager bitwise, cos / max|delta| vs `ref.f32`),
 `tests/run_gate_pi05.sh` (pi05: 8 input sets, BF16 and int8 expert, gripper
 compared by sign; see `docs/pi05.md#gate`), `tests/run_gate_gr00t.sh`
 (GR00T N1.7: 8 input sets, BF16 and int8 DiT, arm dims on all 40 steps,
-gripper by sign, graph == eager bitwise) and `tests/run_gate_vlajepa.sh`
+gripper by sign, graph == eager bitwise; plus 8 GEAR-SONIC sets, all 78
+dims, when `GR00T_SONIC_GGUF` exists) and `tests/run_gate_vlajepa.sh`
 (VLA-JEPA: 8 input sets, BF16 and int8 DiT, arm dims on all 7 steps, gripper
 by side of 0.5, graph == eager bitwise) passing. Performance ledgers:
 `docs/smolvla.md`, `docs/pi05.md`, GR00T N1.7 and VLA-JEPA in

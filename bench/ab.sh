@@ -21,13 +21,16 @@
 #   pi05-shapes  the other pi0.5 rows of docs/pi05-comparison.md: 62 / 144 /
 #                200 tokens, 3 image slots, 5 steps; phases
 #   gr00t        2 views and 1 view, BF16 and int8 DiT; phases
+#   gr00t-sonic  GR00T N1.7 on the GEAR-SONIC checkpoint: one ego view, 73
+#                and 76 tokens, BF16 and int8 DiT, 4 and 2 steps; phases
 #   vlajepa      the same for VLA-JEPA
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
-# files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, as for the
-# gates. Each pi0.5 shape, and SmolVLA's 3 cameras at 48 tokens, reruns the
-# work of a measurement elsewhere (FlashRT, NVIDIA, VLA-HWBench):
+# files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, GR00T_SONIC_GGUF,
+# VLA_JEPA_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
+# 48 tokens and the gr00t-sonic set rerun the work of a measurement elsewhere
+# (FlashRT, NVIDIA, VLA-HWBench, the PyTorch ROCm baseline):
 # docs/pi05-comparison.md, "Matching the work", says which and what still
 # differs.
 set -euo pipefail
@@ -51,6 +54,7 @@ LAB=(A B)
 S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
 P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
 G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
+GS=${GR00T_SONIC_GGUF:-/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 IN=${AB_INPUTS:-.cache/ab_inputs}
 LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
@@ -90,6 +94,8 @@ EOF
 C10=VLA_HIP_CHUNK=10 I8=VLA_HIP_EXPERT_I8=1 S5=VLA_HIP_STEPS=5
 F=tests/data/pi05_2v
 GF=tests/data/gr00t_gate/front GO=tests/data/gr00t_gate/oneview
+GSQ=tests/data/gr00t_sonic/squat GSL=tests/data/gr00t_sonic/do_a_forward_lunge
+SON=VLA_GR00T_EMBODIMENT=unitree_g1_sonic S2=VLA_HIP_STEPS=2
 JF=tests/data/vlajepa_gate/front JO=tests/data/vlajepa_gate/oneview
 # name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases
 cases=(
@@ -134,6 +140,13 @@ cases=(
     "gr00t_2v_phase|gr00t|$G|$GF||p"
     "gr00t_2v_i8_phase|gr00t|$G|$GF|$I8|p"
     "gr00t_1v_phase|gr00t|$G|$GO||p"
+    "sonic|gr00t-sonic|$GS|$GSQ|$SON|g"
+    "sonic_i8|gr00t-sonic|$GS|$GSQ|$SON $I8|g"
+    "sonic_s2|gr00t-sonic|$GS|$GSQ|$SON $S2|g"
+    "sonic_s2_i8|gr00t-sonic|$GS|$GSQ|$SON $S2 $I8|g"
+    "sonic_t76|gr00t-sonic|$GS|$GSL|$SON|g"
+    "sonic_phase|gr00t-sonic|$GS|$GSQ|$SON|p"
+    "sonic_s2_i8_phase|gr00t-sonic|$GS|$GSQ|$SON $S2 $I8|p"
     "vlajepa_2v|vlajepa|$J|$JF||g"
     "vlajepa_2v_i8|vlajepa|$J|$JF|$I8|g"
     "vlajepa_1v|vlajepa|$J|$JO||g"

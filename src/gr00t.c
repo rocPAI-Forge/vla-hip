@@ -632,6 +632,16 @@ static void load_config(gr00t_model *m) {
         m->max_seq = cap;
     const char *q8 = getenv("VLA_HIP_EXPERT_I8");
     m->expert_i8 = q8 && *q8 && *q8 != '0';
+    /* Bench-only override, vla.cpp's runtime.num_steps (GGUF default: 4). */
+    const char *es = getenv("VLA_HIP_STEPS");
+    if (es && *es) {
+        const int st = atoi(es);
+        if (st < 1 || st > m->steps) {
+            fprintf(stderr, "vla-hip(gr00t): VLA_HIP_STEPS=%d invalid (1..%d)\n", st, m->steps);
+            exit(2);
+        }
+        m->steps = st;
+    }
 
     m->emb_id = find_embodiment(m, "libero_sim");
     if (m->emb_id < 0)

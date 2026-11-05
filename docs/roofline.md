@@ -545,6 +545,75 @@ ViT GEMMs (9.4 ms against 6.7 of WMMA time) run at ~71% of WMMA, and the f32
 vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM
 roof, so only narrower weights move it.
 
+### GEAR-SONIC checkpoint: against the SONIC demo's PyTorch on this chip
+
+The PyTorch ROCm baseline drives NVIDIA's GEAR-SONIC whole-body controller with GR00T
+N1.7 fine-tuned for the Unitree G1 (`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`,
+embodiment `unitree_g1_sonic`), in PyTorch on ROCm 7.2.4 (BF16, SDPA) on a
+Ryzen AI MAX+ 395 / Radeon 8060S, the chip here. vla.cpp's converter
+(`scripts/convert_gr00t_n1_7_to_gguf.py`) turns the checkpoint into a GGUF
+whose 60 numeric keys and 1030 tensor shapes equal the libero_object one's;
+only the embodiment mapping, processor config and statistics differ. Its
+input is one 640x480 ego view, a prompt of one to five words and a 46-d
+state; its output the first 78 of the 132 dims (a 64-d motion token, 2 x 7
+hand joints) for 40 steps. `bench/gr00t_sonic.py` builds the observations
+from the training data (`wsagi/SONIC-VLA-BonesSeed-V2`) with the eval
+preprocessing of Isaac-GR00T 3df8b38, the commit the PyTorch ROCm baseline pins
+(letterbox to square, 256 px, centre crop of 0.95, Qwen3-VL chat template:
+72-76 tokens; per-group q01 / q99 state normalization). vla-hip runs it with
+`VLA_GR00T_EMBODIMENT=unitree_g1_sonic`; `VLA_HIP_STEPS=2` gives the PyTorch ROCm baseline's 2 flow steps. Times in ms, vla-hip on 2026-11-05 (ececb8c plus
+`VLA_HIP_STEPS` for GR00T):
+
+| configuration | document: idle GPU p50 | document: closed loop, 2.5 / 5 Hz, p50 (p99) | vla-hip engine (HIP graph p50) | vla-hip observation to action, back to back / 5 Hz, p50 (p99) | speedup, idle / 5 Hz |
+|---------------|-----------------------:|---------------------------------------------:|-------------------------------:|---------------------------------------------------------------:|---------------------:|
+| BF16, 4 steps | 123 (287 before its optimization) | 124 (163) / 123 (124) | **61.4** | 62.4 (66.5) / 65.7 (66.9) | **2.0x** / 1.9x |
+| int8 DiT, 2 steps | 81 | 81 (118) at 5 Hz | **36.0** | 37.0 (38.6) / 40.3 (41.5) | **2.25x** / 2.0x |
+
+vla-hip also runs int8 DiT at 4 steps in 49.7 and BF16 at 2 steps in 42.1;
+the longest prompt (76 tokens) takes 61.6. Phases (eager): vision 9.8,
+prefix 12.2, denoise 39.4 (int8 DiT, 2 steps: 9.8 / 11.7 / 14.2). Engine:
+`bench/ab.sh -s gr00t-sonic`. Observation to action: `bench/gr00t_sonic.py
+timing`, one 640x480 frame of the squat episode through the preprocessing,
+noise, `vla_hip_predict` and unnormalizing, 100 calls back to back, then 60 s
+at 2.5 and 5 Hz (2.5 Hz: 65.6 (66.7), int8 DiT at 2 steps 40.2 (41.3)).
+Paced calls cost about 3 ms more than back-to-back ones, in the engine too
+(64.0 at 5 Hz against 61.5); the PyTorch ROCm baseline's 5 Hz p50 equals its idle one.
+Pinning to cores 0-7, where the PyTorch ROCm baseline runs its VLA, changes nothing.
+
+The same outputs. Over 270 frames (5 per episode, each with 40 recorded
+frames ahead), the PyTorch ROCm baseline's open-loop measure, MSE of the 40 x 64 motion
+token values against the recorded ones and the share that lands on the
+recorded 1/16 grid point:
+
+| | noise seed 0 | seed 1 |
+|-|-------------:|-------:|
+| vla-hip BF16, 4 steps | 0.00242, 71.4% | 0.00269, 70.9% |
+| vla-hip int8 DiT, 4 steps | 0.00242, 71.3% | 0.00269, 70.9% |
+| vla-hip int8 DiT, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
+| the PyTorch ROCm baseline (269 samples, BF16, 4 steps) | 0.0022-0.0027 over repeated runs, ~71% | |
+
+Against vla.cpp's CPU engine on one frame per prompt (`tests/data/gr00t_sonic`,
+checked by `tests/run_gate_gr00t.sh` when the GGUF exists), all 78 dims on
+every step: cos >= 0.99998, max|Δ| <= 1.6e-2 on the kick frame and <= 3.8e-3
+on the other seven, BF16 and int8 DiT alike.
+
+What still differs: the PyTorch ROCm baseline's int8 covers the DiT FFN only (Triton),
+vla-hip's every DiT GEMM weight. Its closed-loop rows ran next to the WBC
+decoder (CPU core 14), the 1 kHz bus emulation with MuJoCo (core 15) and EGL
+rendering on the same GPU; vla-hip's paced rows run the VLA alone. ROCm 7.2.4
+and a PREEMPT_RT 6.18 kernel there, ROCm 7.2.1 and a generic 7.0 kernel here.
+
+```bash
+# checkpoint and dataset are public; the converter needs torch, safetensors and vla.cpp's gguf-py
+PYTHONPATH=$VLA_CPP/build-cpu/_deps/llama-src/gguf-py python3 \
+    $VLA_CPP/scripts/convert_gr00t_n1_7_to_gguf.py --ckpt $CKPT --out $GR00T_SONIC_GGUF
+bench/ab.sh -s gr00t-sonic ./vla-hip
+# numpy, opencv, pyarrow and av (the LIBERO client venv has them)
+python3 bench/gr00t_sonic.py timing --gguf $GR00T_SONIC_GGUF
+VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 python3 bench/gr00t_sonic.py timing --gguf $GR00T_SONIC_GGUF
+python3 bench/gr00t_sonic.py openloop --gguf $GR00T_SONIC_GGUF
+```
+
 ## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 52.9 ms measured (51.7 with int8 DiT), 28 ms floor
 
 ![vla-jepa roofline](img/vla_jepa_roofline.svg)

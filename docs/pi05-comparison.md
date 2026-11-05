@@ -160,6 +160,10 @@ The other models' external comparisons follow the same rules:
   the GGUF's 40 (`gr00t_2v`), so the DiT has 41 rows per step here against
   17 there; [roofline.md](roofline.md#reference-points) sets the stages side
   by side.
+- **GR00T N1.7's GEAR-SONIC checkpoint** against the PyTorch of the PyTorch ROCm baseline on this chip: the same checkpoint and training
+  frames, one 640x480 ego view, 73 tokens, 40 actions, 4 or 2 flow steps;
+  set `gr00t-sonic` and `bench/gr00t_sonic.py`, in
+  [roofline.md](roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip).
 - **VLA-JEPA** has only vla.cpp's CPU engine to compare with, on the same
   inputs.
 

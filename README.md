@@ -110,6 +110,12 @@ for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run. FlashRT has no
 GR00T N1.7 path for gfx1151, so there is no FlashRT number on this chip to
 compare with:
 [docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-713-ms-measured-601-with-int8-dit-50-ms-floor).
+On GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 (one 640x480 ego
+view), the PyTorch ROCm baseline runs PyTorch on this chip in
+123 ms, 81 ms with int8 DiT FFN weights and 2 flow steps; vla-hip takes 61.4
+ms on frames of the same training data, 36.0 ms with int8 DiT weights and 2
+steps, with the same open-loop token error:
+[docs/roofline.md](docs/roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip).
 
 BF16 is the default. Int8 expert weights are opt-in for all four models (for
 GR00T N1.7 and VLA-JEPA the DiT GEMM weights): action error vs CPU is ~1.6×
