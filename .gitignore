@@ -5,6 +5,7 @@ checkpoints/
 outputs/
 misc/
 .cache/
+.rocprofv3/
 
 # Python
 __pycache__/
