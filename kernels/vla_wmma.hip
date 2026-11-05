@@ -874,9 +874,11 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
 }
 
 /*
- * Y[T][N] (+)= X[T][K] . W^T from packed bf16 W for 64 < T <= RF * 16 (the
- * rows between the weight-streaming kernels and the tiled ones). A block of
- * NTB * KS waves owns NTB adjacent 16-column tiles and all T rows. X goes
+ * Y[T][N] (+)= X[T][K] . W^T from packed bf16 W for 64 < T <= RH * RF * 16
+ * (the rows between the weight-streaming kernels and the tiled ones). A block
+ * of NTB * KS waves owns NTB adjacent 16-column tiles and all T rows, or with
+ * RH > 1 one RF * 16-row slice of them; a tile's sums do not depend on RF or
+ * RH, since the K rotation follows the column group. X goes
  * through LDS 16 * KS * J columns at a time and feeds every wave, so
  * activations are read once per block instead of once per column tile; each
  * wave streams its tile's weights from memory into a ring of PF k16 tiles.
@@ -885,7 +887,7 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
  * k_gemm_bf16_packed adds its KS waves'. Operands are in k order in both lane
  * halves, as there. Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
  */
-template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1>
+template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1, int RH = 1>
 __global__ void __launch_bounds__(NTB * KS * 32)
 k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                 void *__restrict__ Yv, int ldy, int K, int T, float beta,
@@ -901,9 +903,23 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     __shared__ __align__(16) float smem[XSF > RDF ? XSF : RDF];
     uint16_t *xs = reinterpret_cast<uint16_t *>(smem);
 
+    /*
+     * RH > 1: RH adjacent blocks share one group of column tiles, BM rows
+     * each, so they stream the same weights at the same time (the second read
+     * comes from L2) and the grid has RH times the blocks
+     */
+    const int grp = RH > 1 ? (int)blockIdx.x / RH : (int)blockIdx.x;
+    if constexpr (RH > 1) {
+        const int r0 = (int)blockIdx.x % RH * BM;
+        if (r0 >= T)
+            return;
+        X += (size_t)r0 * ldx;
+        Yv = static_cast<char *>(Yv) + (size_t)r0 * ldy * (EPI == PK_GELU ? 2 : 4);
+        T = min(T - r0, BM);
+    }
     const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31;
     const int ntl = wave % NTB, ks = wave / NTB, c = lane & 15, rowg = lane >> 4;
-    const int nt = blockIdx.x * NTB + ntl, KT = K / 16, nch = K / BK, ntw = KT / KS;
+    const int nt = grp * NTB + ntl, KT = K / 16, nch = K / BK, ntw = KT / KS;
     const int nrf = (T + 15) / 16;
     /* G > 1: k_pack_bf16_grp's groups; with NTB = G a block streams one contiguous range */
     const uint16_t *pb = P + ((size_t)(nt / G) * KT * G + nt % G) * 256 + c * 16 + ks * G * 256;
@@ -911,7 +927,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
      * rot: blocks start their k loop at different chunks, so concurrent blocks
      * do not read the same offset of column tiles a power of two apart
      */
-    const int k0 = rot ? (int)((blockIdx.x * 7u) % (unsigned)nch) : 0;
+    const int k0 = rot ? (int)(((unsigned)grp * 7u) % (unsigned)nch) : 0;
     auto chunk = [&](int r) { return k0 + r < nch ? k0 + r : k0 + r - nch; };
     /* weight tile of the wave's position q (clamped at the end), relative to pb */
     auto wtile = [&](int q) {
@@ -2462,7 +2478,7 @@ extern "C" int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int l
 }
 
 #if VLA_HAVE_WMMA
-template <int RF, int EPI, int G = 1>
+template <int RF, int EPI, int G = 1, int RH = 1>
 static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                        int K, int T, float beta, const float *bias, int cfg, hipStream_t s) {
     const int nt = N / 16;
@@ -2474,10 +2490,10 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
     /* column tiles are K * 32 bytes apart: rotate when that is a power of two */
     const int rot = krot >= 0 ? krot : (K & (K - 1)) == 0;
 #define MID(NTB, KS, J, PF) \
-    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G><<<(unsigned)(nt / NTB), NTB * KS * 32, 0, s>>>( \
-        P, X, ldx, Y, ldy, K, T, beta, bias, rot)
-    /* 64-k chunks beside 16 row fragments would take 72 KB of LDS */
-    if constexpr (RF <= 12)
+    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G, RH> \
+        <<<(unsigned)(nt / NTB * RH), NTB * KS * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T, beta, \
+                                                              bias, rot)
+    if constexpr (RH == 1) /* gemm_mid gives row-split grids 32-k chunks */
         if (cfg == 2) {
             MID(4, 2, 2, 4);
             return;
@@ -2486,14 +2502,14 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
 #undef MID
 }
 
-template <int RF, int G = 1>
+template <int RF, int G = 1, int RH = 1>
 static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                            int K, int T, float beta, const float *bias, int epi, int cfg,
                            hipStream_t s) {
     if (epi == VK_EPI_GELU_BF16)
-        launch_mid<RF, PK_GELU, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_GELU, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
     else
-        launch_mid<RF, PK_F32, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_F32, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
 }
 
 template <int G>
@@ -2523,7 +2539,14 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
     else if (T <= 192)
         launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
     else
-        launch_mid_epi<16, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        /*
+         * two 128-row blocks per column group in one grid (VLA-JEPA's 226
+         * rows: 848 vs 886 us an LM layer for one 256-row block, whose
+         * registers leave 3 blocks per WGP), 32-k chunks: 64-k ones took
+         * gate|up 415 vs 388 us. Below 192 rows the second block's few rows
+         * would stream the weights for little work (GR00T's 148: qkv 153 vs 95)
+         */
+        launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 #endif

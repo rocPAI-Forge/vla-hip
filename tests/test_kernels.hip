@@ -419,6 +419,31 @@ static void test_mid_ex(int T, int N, int K) {
     CK(hipFree(tmp)); CK(hipFree(y1)); CK(hipFree(y2));
 }
 
+/*
+ * vk_gemm_packed_mid on T > 192 rows (two row blocks per column group in one
+ * grid) == the same GEMM on rows [0, 128) and [128, T) apart, bitwise: a row's
+ * sums do not depend on its block. Shapes whose 128-row path also takes 32-k
+ * chunks (N < 12288, K < 8192).
+ */
+static void test_mid_rows(int T, int N, int K) {
+    std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> y0((size_t)T * N, 0.f);
+    float *sc;
+    uint16_t *p = (uint16_t *)pack_dev(w, N, K, 0, &sc), *dx = dev(xb);
+    float *y1 = dev(y0), *y2 = dev(y0);
+    int rc = vk_gemm_packed_mid(p, dx, K, y1, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+    rc |= vk_gemm_packed_mid(p, dx, K, y2, N, N, K, 128, 0.f, NULL, VK_EPI_F32, 0);
+    rc |= vk_gemm_packed_mid(p, dx + (size_t)128 * K, K, y2 + (size_t)128 * N, N, N, K, T - 128,
+                             0.f, NULL, VK_EPI_F32, 0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "mid_rows T=%d N=%d K=%d", T, N, K);
+    report_bitwise(what, ndiff_dev(y1, y2, y0.size()), rc);
+    CK(hipFree(p)); CK(hipFree(dx)); CK(hipFree(y1)); CK(hipFree(y2));
+}
+
 /* vk_gemm_bf16_packed_mid == vk_gemm_bf16_packed, bitwise: the same summation order. */
 static void test_packed_mid_eq(int T, int N, int K, float beta) {
     std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K);
@@ -1188,7 +1213,7 @@ int main(int argc, char **argv) {
     test_gemm(128, 3072, 2048, 2048, 0.f, 3); /* cross K / V over 128 image rows */
     test_gemm(100, 10240, 256, 256, 1.f, 3);  /* no K split */
     test_gemm(192, 1024, 1024, 1024, 0.f, 3);
-    test_gemm(226, 4096, 2048, 2048, 0.f, 3); /* VLA-JEPA LM qkv: 16 row fragments */
+    test_gemm(226, 4096, 2048, 2048, 0.f, 3); /* VLA-JEPA LM qkv: two 128-row blocks */
     test_gemm(65, 1024, 512, 512, 0.f, 3);
     test_gemm(130, 12288, 256, 256, 1.f, 3); /* 64 k per chunk */
     test_gemm(512, 3072, 1024, 1024, 0.f, 4); /* wide: GR00T ViT qkv, 64 x 64 waves */
@@ -1217,7 +1242,9 @@ int main(int argc, char **argv) {
     test_mid_ex(148, 10240, 512);
     test_mid_ex(80, 1024, 384);
     test_mid_ex(148, 2048, 8192);
-    test_mid_ex(226, 2048, 2048); /* 16 row fragments */
+    test_mid_ex(226, 2048, 2048); /* two row blocks */
+    test_mid_rows(226, 4096, 2048); /* VLA-JEPA LM qkv */
+    test_mid_rows(240, 2048, 6144); /* down */
     test_grp(148, 4096, 2048, 0);  /* GR00T LM qkv, K rotation */
     test_grp(148, 2048, 2048, 0);  /* o */
     test_grp(148, 12288, 2048, 0); /* gate|up, 64-column chunks */
@@ -1225,7 +1252,7 @@ int main(int argc, char **argv) {
     test_grp(148, 2048, 8192, 0);  /* VL ff2, 64-column chunks */
     test_grp(82, 2048, 2048, 0);   /* one view */
     test_grp(192, 2048, 2048, 0);  /* 12 row fragments */
-    test_grp(226, 12288, 2048, 0); /* VLA-JEPA gate|up: 16 row fragments, 32-k chunks */
+    test_grp(226, 12288, 2048, 0); /* VLA-JEPA gate|up: two row blocks, 32-k chunks */
     test_grp(226, 2048, 6144, 0);  /* down */
     test_grp(128, 3072, 2048, 0);  /* DiT cross K / V over the image rows */
     test_grp(11, 2048, 2048, 0);   /* short prompt: the packed kernel */

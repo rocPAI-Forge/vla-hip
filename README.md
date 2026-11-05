@@ -15,7 +15,7 @@ predicting, outputs bitwise unchanged. First release
 [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
 pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
 in the LIBERO closed loop on all four suites. On `main` since v0.1.1:
-VLA-JEPA (`vrfai/vla-jepa-libero`), 55.5 ms with 2 views, gated the same way;
+VLA-JEPA (`vrfai/vla-jepa-libero`), 53.3 ms with 2 views, gated the same way;
 95-100% on the four LIBERO suites, vla.cpp's CPU engine 93.5-99.75% in the
 same harness.
 
@@ -73,7 +73,7 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | SmolVLA | 2 | 548.4 ms | 47.1 ms | 44.5 ms | 11.7x / 12.3x |
 | pi0.5 | 2 | 1783 ms | 133.5 ms | 120.0 ms | 13.4x / 14.9x |
 | GR00T N1.7 | 2 | 537 ms | 72.5 ms | 61.4 ms | 7.4x / 8.8x |
-| VLA-JEPA | 2 | 543 ms | 55.5 ms | 53.7 ms | 9.8x / 10.1x |
+| VLA-JEPA | 2 | 543 ms | 53.3 ms | 51.9 ms | 10.2x / 10.5x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
 for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. The
@@ -159,7 +159,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
-- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-555-ms-measured-537-with-int8-dit-28-ms-floor)
+- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-533-ms-measured-519-with-int8-dit-28-ms-floor)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 

@@ -525,7 +525,7 @@ ViT GEMMs (9.4 ms against 6.7 of WMMA time) run at ~71% of WMMA, and the f32
 vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM
 roof, so only narrower weights move it.
 
-## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 55.5 ms measured (53.7 with int8 DiT), 28 ms floor
+## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 53.3 ms measured (51.9 with int8 DiT), 28 ms floor
 
 ![vla-jepa roofline](img/vla_jepa_roofline.svg)
 
@@ -551,39 +551,40 @@ instead of embodiment slices.
 
 | part | weights (BF16) | floor | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 15.2 ms | compute, as GR00T N1.7's |
-| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 31.2 / 30.8 ms | compute: the mid-T GEMMs at 23-27 TFLOP/s |
-| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.8 / 5.5 ms | DRAM (packed GEMMs at ~180 GB/s) |
-| **total** | | **28.0 ms** | **55.5 / 53.7 ms** | |
+| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 15.6 / 15.3 ms | compute, as GR00T N1.7's |
+| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 30.3 / 29.8 ms | compute: the mid-T GEMMs at 23-29 TFLOP/s |
+| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.9 / 5.6 ms | DRAM (packed GEMMs at ~180 GB/s) |
+| **total** | | **28.0 ms** | **53.3 / 51.9 ms** | |
 
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
 and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
 
 ### Against vla.cpp's CPU engine
 
-vla-hip: `bench/ab.sh -s vlajepa` on 2026-11-04 (HIP graph p50, median of
-3; phases eager with `--phase`). vla.cpp: `vla-oracle --bench 5` on
-2026-11-05, mean, 16 threads; it times the LM and the action head as
-separate graphs. Times in ms.
+vla-hip: `bench/ab.sh -s vlajepa` on 2026-11-05 (the row-split row of the
+ledger below; HIP graph p50, median of 3; phases eager with `--phase`).
+vla.cpp: `vla-oracle --bench 5` on 2026-11-05, mean, 16 threads; it times
+the LM and the action head as separate graphs. Times in ms.
 
 | case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
-| front | 2 | 226 | 542.8 | **55.5** | 53.7 | **9.8x** / 10.1x |
-| oneview | 1 | 160 | 343.6 | **39.1** | 38.0 | **8.8x** / 9.0x |
+| front | 2 | 226 | 542.8 | **53.3** | 51.9 | **10.2x** / 10.5x |
+| oneview | 1 | 160 | 343.6 | **39.6** | 38.0 | **8.7x** / 9.0x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
-| vision (24 ViT layers + 4 mergers) | 219.1 | 15.2 | 15.2 | 14.4x | 109.6 | 9.9 | 11.1x |
-| prefix (28 LM layers) | 290.5 | 31.2 | 30.8 | 9.3x | 200.5 | 22.1 | 9.1x |
-| denoise (4 steps x 16 DiT layers) | 32.1 | 6.8 | 5.5 | 4.7x | 32.8 | 6.8 | 4.8x |
-| **sum of phases** | **541.8** | **53.1** | **51.6** | 10.2x | **342.9** | **38.7** | 8.9x |
+| vision (24 ViT layers + 4 mergers) | 219.1 | 15.6 | 15.3 | 14.1x | 109.6 | 9.8 | 11.2x |
+| prefix (28 LM layers) | 290.5 | 30.3 | 29.8 | 9.6x | 200.5 | 22.2 | 9.0x |
+| denoise (4 steps x 16 DiT layers) | 32.1 | 6.9 | 5.6 | 4.7x | 32.8 | 6.8 | 4.8x |
+| **sum of phases** | **541.8** | **52.8** | **50.7** | 10.3x | **342.9** | **38.8** | 8.8x |
 
 - vla-hip's prefix phase also computes the DiT's cross-attention K/V
   (about 0.3 ms), which vla.cpp does in its head graph.
 - The end-to-end rows (30 graph replays) and the phase rows (20 eager calls)
-  are separate runs. Back to back on 2026-11-05 the graph and eager totals
-  agree within 0.6 ms (54.4 / 53.8 ms with 2 views): the GPU never idles, so
-  the HIP graph saves nothing measurable here.
+  are separate runs. Back to back on 2026-11-05 (one 256-row block, the build
+  before the row split) the graph and eager totals agree within 0.6 ms
+  (54.4 / 53.8 ms with 2 views): the GPU never idles, so the HIP graph saves
+  nothing measurable here.
 - Vision grows with the views on both sides (about 110 ms a view on the CPU,
   5 ms on the GPU) and gains the most. Prefix grows with the tokens. Denoise
   does not depend on the views and gains the least: on the GPU it streams
@@ -593,49 +594,71 @@ separate graphs. Times in ms.
 
 | step | total | vision | prefix | denoise |
 |------|------:|-------:|-------:|--------:|
-| on GR00T N1.7's path: 226 rows in two mid-T blocks (128 + 98), so every LM weight is read twice | 61.8 ms | 15.5 | 38.6 | 6.8 |
+| on GR00T N1.7's path: 226 rows in two mid-T launches (128 + 98), so every LM weight is read twice | 61.8 ms | 15.5 | 38.6 | 6.8 |
 | mid-T GEMM with 16 row fragments: all 226 rows in one block | 55.5 ms | 15.2 | 31.2 | 6.8 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 53.7 ms | 15.2 | 30.8 | 5.5 |
+| the 226 rows as two 128-row blocks per column group in one grid (bitwise) | 53.3 ms | 15.6 | 30.3 | 6.9 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 51.9 ms | 15.3 | 29.8 | 5.6 |
 
-Both builds ran on 2026-11-04 in one alternating run (`bench/ab.sh -s
-vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3 ->
-39.1 ms), its 160 rows already fit one block of 10 fragments. Phases are eager
-(`--phase`).
+The first two builds ran on 2026-11-04 in one alternating run (`bench/ab.sh
+-s vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3
+-> 39.1 ms), its 160 rows already fit one block of 10 fragments. The
+row-split build ran on 2026-11-05 against `0211d0f`, the 16-fragment one:
+54.79 -> 53.25 ms, int8 DiT 53.35 -> 51.85, prefix 31.19 -> 30.32 ms, 1 view
+unchanged (39.3 / 39.6 ms); all 52 gate outputs bitwise unchanged. Phases are
+eager (`--phase`).
 
-16 fragments (`k_gemm_bf16_mid<16, ...>`, for 192 < T <= 256): the
-accumulators take 128 of the kernel's 209 VGPRs and the X buffers 40 KB of
-LDS, so the 64-k chunks the widest shapes use up to 192 rows (72 KB) are left
-out there. At 226 rows on cold weights (us per call):
+The mid-T GEMM's block keeps every row's accumulators in registers, 8 VGPRs
+per 16 rows, up to 12 fragments (192 rows) in GR00T N1.7's prefix. One block
+of 16 fragments (256 rows) read the LM weights once, but its 209 VGPRs leave
+3 blocks per WGP, 60 on the GPU: qkv's 64 column groups need a second round
+for 4 blocks, and o's and down's 32 leave WGPs half empty. On gate|up's K at
+226 rows (us): 60 blocks 117 (30.4 TFLOP/s), 64 blocks 162 (23.4), 180 blocks
+363 (29.3), 192 blocks 412 (27.6). Above 192 rows the kernel now runs two
+128-row blocks per column group in one grid (`RH = 2`), adjacent in block
+order, so both stream the same weights at the same time and the second read
+comes from L2. Their K rotation follows the column group, so every sum keeps
+its order: the outputs are bitwise those of the 256-row block, and a unit
+test checks one call against the two row ranges called apart. At 226 rows on
+cold weights (us per call, medians of 3 alternating runs):
 
-| shape (N x K) | qkv 4096 x 2048 | o 2048 x 2048 | gate\|up 12288 x 2048 | down 2048 x 6144 |
-|---|---:|---:|---:|---:|
-| mid, two blocks (128 + 98 rows) | 172 | 90 | 561 | 264 |
-| wide (the ViT's GEMM) | 155 | 81 | 416 | 221 |
-| mid, one block of 16 fragments | 163 | 82 | 414 | 221 |
-
-That is 880 against 1087 us an LM layer. The wide GEMM ties at this row
-count; the mid one keeps the grouped weights and the dispatch of shorter
-prompts.
+| shape (N x K) | qkv 4096 x 2048 | o 2048 x 2048 | gate\|up 12288 x 2048 | down 2048 x 6144 | LM layer |
+|---|---:|---:|---:|---:|---:|
+| two launches (128 + 98 rows) | 172 | 90 | 561 | 264 | 1087 |
+| wide (the ViT's GEMM) | 155 | 81 | 416 | 221 | 873 |
+| one block of 16 fragments | 165 | 81 | 417 | 223 | 886 |
+| two 128-row blocks in one grid | 162 | 79 | 388 | 219 | 848 |
 
 Measured and not adopted:
 
-- No branch per fragment (every fragment's WMMA, the LDS rows past T repeating
-  row T - 1): no gain at 16 fragments, and at 10 (GR00T N1.7's 148 rows) the
-  compiler then hoisted every fragment's LDS loads and spilled (256 VGPRs,
-  600 bytes of scratch per lane), 5x slower.
-- Fragment f + 1's operand loads ahead of fragment f's WMMA (two in flight in
-  the ISA): no gain; with two waves per SIMD the other wave already hides the
-  LDS latency.
-- Other blocks for 16 fragments (us per layer, 878 for the one adopted): 2
+- Half the X fragment loads (each LDS fragment feeding two WMMAs; wrong sums,
+  timing only): 162 / 83 / 403 / 210 us against 163 / 82 / 414 / 221, so the
+  LDS operand reads (two per WMMA) do not limit the 16-fragment block. Nor
+  does their latency: fragment f + 1's loads ahead of fragment f's WMMA (two
+  in flight in the ISA) changed nothing; another wave on the SIMD hides it.
+- No branch per fragment (every fragment's WMMA, the LDS rows past T
+  repeating row T - 1): no gain at 16 fragments, and at 10 (GR00T N1.7's 148
+  rows) the compiler then hoisted every fragment's LDS loads and spilled (256
+  VGPRs, 600 bytes of scratch per lane), 5x slower.
+- Four 64-row blocks per column group: 1621 us a layer; 4 WMMAs per weight
+  fragment do not carry its load.
+- More 128-row blocks per WGP: 12 waves per SIMD (`__launch_bounds__`) spill
+  100 bytes per lane, 3.5x slower.
+- 64-k chunks for gate|up in the two-block grid (the rule up to 192 rows; not
+  bitwise): 415 vs 388 us.
+- Two 128-row blocks for GR00T N1.7's 148 rows (128 + 20): qkv 153 vs 95 us;
+  the 20-row block streams all the weights for little work.
+- Other blocks for 16 fragments (us per layer, 878 for the one then used): 2
   column tiles 1224, no K split 988, 8 column tiles without the K split 899
   (faster on qkv and gate|up, slower on o and down), a 2-deep weight ring
   882.
 - The tiled GEMM (`vk_gemm_bf16_ldw`) at 226 rows: 13-23 TFLOP/s.
 
-Left to the floor: every kernel here runs the 226-row prefix GEMMs at about
-half the WMMA peak with the weights read once (880 us a layer, against 465 at
-the WMMA peak and 428 for the weight read). Getting closer needs a kernel
-whose waves reuse each X fragment for more than one column tile.
+Left to the floor: the 226-row prefix GEMMs run at 23-29 TFLOP/s with the
+weights read once (848 us a layer, against 465 at the WMMA peak and 428 for
+the weight read). Even a full round of 60 blocks reaches only 30 TFLOP/s, and
+neither the LDS operand reads nor their latency limit it; finer work units
+that fill the GPU evenly without changing a sum's order would be the next
+step.
 
 ### Gate
 
