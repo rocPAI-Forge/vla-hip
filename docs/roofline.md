@@ -652,6 +652,20 @@ Measured and not adopted:
   (faster on qkv and gate|up, slower on o and down), a 2-deep weight ring
   882.
 - The tiled GEMM (`vk_gemm_bf16_ldw`) at 226 rows: 13-23 TFLOP/s.
+- SwiGLU in the gate|up GEMM. Gate and up columns cannot share a block
+  bitwise: the K rotation follows the column group, gate group g and up group
+  g + 96 start at different chunks, and a block's waves share one X stream.
+  So a block did the gate group, parked its f32 sums, then the up group, and
+  wrote bf16 silu(gate) * up: bitwise, but slower than the GEMM followed by
+  `k_silu_mul_bf16` (us per LM layer, one rocprofv3 trace each): 415 vs 377
+  at 226 rows, 440 vs 348 at 160 (one view), 434 vs 345 at GR00T N1.7's 148,
+  299 vs 291 at its 82. Half the blocks, each twice as long, on GEMMs that
+  stream 50 MB of weights; the 10-fragment block fits 2 per WGP (LDS). Two
+  traps on the way: a loop over the two groups let the compiler make every
+  epilogue row address before the loop (256 VGPRs, 600-940 bytes of scratch
+  per lane), and wrapping the shared body changed the code of the other
+  mid-T instances: the loop made them 6-11% slower per call, a body function
+  took the 226-row instance from 141 to 189 VGPRs.
 
 Left to the floor: the 226-row prefix GEMMs run at 23-29 TFLOP/s with the
 weights read once (848 us a layer, against 465 at the WMMA peak and 428 for
