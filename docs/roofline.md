@@ -179,6 +179,28 @@ iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
 tokens): 63.1 / 51.1 ms.
 
+### Against vla.cpp's CPU engine
+
+vla-hip: `bench/ab.sh -s gr00t` on 2026-11-04 (the column-group row of the
+ledger below; phases eager with `--phase`). vla.cpp: `vla-oracle --bench 5` on
+2026-11-05, mean, 16 threads; it runs the LM, the VL layers and the DiT as one
+graph, so its prefix and denoise come as one time. Times in ms.
+
+| case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
+|------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
+| front | 2 | 148 | 537.5 | **72.5** | 61.4 | **7.4x** / 8.8x |
+| oneview | 1 | 82 | 284.2 | **63.1** | 51.1 | **4.5x** / 5.6x |
+
+| phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
+|-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
+| vision (24 ViT layers + 4 mergers) | 221.7 | 15.5 | 15.6 | 14.3x | 87.3 | 10.0 | 8.8x |
+| prefix + denoise (16 LM layers, 4 VL layers, 4 steps x 32 DiT layers) | 315.1 | 56.5 | 45.5 | 5.6x | 196.5 | 53.1 | 3.7x |
+| **sum of phases** | **536.8** | **72.0** | **61.1** | 7.5x | **283.8** | **63.0** | 4.5x |
+
+vla-hip's prefix + denoise is 16.9 + 39.6 ms with 2 views (int8 DiT 16.9 +
+28.6) and 13.6 + 39.5 ms with 1. One view halves the CPU's vision, but the
+GPU's 40-action DiT stays at 39.5 ms, so the speedup drops to 4.5x.
+
 ### How it runs
 
 - Vision: weights packed at load; the patch embedding and every ViT GEMM run
@@ -492,7 +514,7 @@ There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
 frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
 2026-10-29, the AMD routes are CDNA3 and CDNA4 only), so every FlashRT figure
 here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
-528 ms (vision 213 ms).
+537 ms (vision 222 ms; table above).
 
 Left to the floor: the prefix (16.9 ms against 11.1) streams its weights at
 150-200 GB/s instead of ~230. Its X staging and WMMAs alone take about as
@@ -535,9 +557,37 @@ instead of embodiment slices.
 | **total** | | **28.0 ms** | **55.5 / 53.7 ms** | |
 
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
-and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`). With 1
-view (160 tokens): 39.1 / 38.0 ms. vla.cpp's CPU engine (16 threads) takes
-556 ms (vision 226, prefill 296, denoise 33).
+and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
+
+### Against vla.cpp's CPU engine
+
+vla-hip: `bench/ab.sh -s vlajepa` on 2026-11-04 (HIP graph p50, median of
+3; phases eager with `--phase`). vla.cpp: `vla-oracle --bench 5` on
+2026-11-05, mean, 16 threads; it times the LM and the action head as
+separate graphs. Times in ms.
+
+| case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
+|------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
+| front | 2 | 226 | 542.8 | **55.5** | 53.7 | **9.8x** / 10.1x |
+| oneview | 1 | 160 | 343.6 | **39.1** | 38.0 | **8.8x** / 9.0x |
+
+| phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
+|-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
+| vision (24 ViT layers + 4 mergers) | 219.1 | 15.2 | 15.2 | 14.4x | 109.6 | 9.9 | 11.1x |
+| prefix (28 LM layers) | 290.5 | 31.2 | 30.8 | 9.3x | 200.5 | 22.1 | 9.1x |
+| denoise (4 steps x 16 DiT layers) | 32.1 | 6.8 | 5.5 | 4.7x | 32.8 | 6.8 | 4.8x |
+| **sum of phases** | **541.8** | **53.1** | **51.6** | 10.2x | **342.9** | **38.7** | 8.9x |
+
+- vla-hip's prefix phase also computes the DiT's cross-attention K/V
+  (about 0.3 ms), which vla.cpp does in its head graph.
+- The end-to-end rows (30 graph replays) and the phase rows (20 eager calls)
+  are separate runs. Back to back on 2026-11-05 the graph and eager totals
+  agree within 0.6 ms (54.4 / 53.8 ms with 2 views): the GPU never idles, so
+  the HIP graph saves nothing measurable here.
+- Vision grows with the views on both sides (about 110 ms a view on the CPU,
+  5 ms on the GPU) and gains the most. Prefix grows with the tokens. Denoise
+  does not depend on the views and gains the least: on the GPU it streams
+  200 MiB of DiT weights per step, on the CPU it is 6% of the time.
 
 ### Ledger (front set, 2 views)
 

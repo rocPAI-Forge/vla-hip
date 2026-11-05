@@ -67,18 +67,18 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
 the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
-| model | cameras | HIP p50 | vla.cpp CPU | speedup |
-|-------|---------|---------|-------------|---------|
-| SmolVLA | 1 | 35.2 ms | 267.7 ms | 7.6x |
-| SmolVLA | 2 | 47.1 ms | 548.4 ms | 11.7x |
-| SmolVLA, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 44.5 ms | 548.4 ms | 12.3x |
-| pi0.5 | 2 | 133.5 ms | 1783 ms | 13.4x |
-| pi0.5, int8 expert weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 120.0 ms | 1783 ms | 14.9x |
-| GR00T N1.7 | 2 | 72.5 ms | 528 ms | 7.3x |
-| GR00T N1.7, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 61.4 ms | 528 ms | 8.6x |
-| VLA-JEPA | 2 | 55.5 ms | 556 ms | 10.0x |
-| VLA-JEPA, int8 DiT weights (`VLA_HIP_EXPERT_I8=1`) | 2 | 53.7 ms | 556 ms | 10.4x |
+| model | cameras | vla.cpp CPU | vla-hip BF16 | vla-hip int8 | speedup, BF16 / int8 |
+|-------|--------:|------------:|-------------:|-------------:|---------------------:|
+| SmolVLA | 1 | 267.7 ms | 35.2 ms | 32.8 ms | 7.6x / 8.2x |
+| SmolVLA | 2 | 548.4 ms | 47.1 ms | 44.5 ms | 11.7x / 12.3x |
+| pi0.5 | 2 | 1783 ms | 133.5 ms | 120.0 ms | 13.4x / 14.9x |
+| GR00T N1.7 | 2 | 537 ms | 72.5 ms | 61.4 ms | 7.4x / 8.8x |
+| VLA-JEPA | 2 | 543 ms | 55.5 ms | 53.7 ms | 9.8x / 10.1x |
 
+vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
+for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. The
+ledgers add the other camera counts and, where vla.cpp times its phases, the
+split by phase.
 SmolVLA, GR00T N1.7 and VLA-JEPA replay a HIP graph; pi0.5 launches its
 kernels eagerly (no graph path yet). pi0.5 uses the GGUF's 10 denoise steps
 and 50-action chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps

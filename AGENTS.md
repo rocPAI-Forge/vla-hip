@@ -53,6 +53,29 @@ bandwidth.
 
 After changing arch, always `make clean` before rebuilding.
 
+## Reporting a model
+
+Every model, and every model added later, reports two comparisons in the
+same format, as rows of the README tables and in its ledger:
+
+- **Inference latency against vla.cpp's CPU engine:** vla.cpp CPU
+  (`vla-oracle --bench 5`, 16 threads, mean), vla-hip BF16 and vla-hip int8
+  (`VLA_HIP_EXPERT_I8=1`) on the same inputs, end to end (HIP graph p50 from
+  `bench/ab.sh`) with both speedups, for each camera count the ledger quotes.
+  The ledger adds the vision / prefix / denoise split on both sides where
+  vla.cpp times its phases. Measure a table's CPU column in one session.
+- **LIBERO closed loop** (`bench/libero.sh`: vla.cpp's client and settings,
+  all four suites, 200 episodes each): successes of vla-hip BF16 and int8 over
+  two noise seeds, of vla.cpp's CPU engine through the same server
+  (`--oracle`), and vla.cpp's published numbers where they exist; plus the
+  engines' action distance on recorded requests next to a noise draw's
+  (`bench/noise_floor.py`).
+
+Examples: SmolVLA in `docs/smolvla.md`, GR00T N1.7 and VLA-JEPA in
+`docs/roofline.md`. A new model also gets its gate script in `make test`, its
+input sets in `tests/bitwise.sh` and `bench/ab.sh`, and a `build_<arch>()` in
+`bench/roofline/roofline.py`.
+
 ## Layout (planned)
 
 | Path | Role |
