@@ -239,13 +239,16 @@ The client builds the prompt, normalizes the state and unnormalizes the
 actions. The server decodes the views (`F32_RGB_01` as float pixels, as
 vla-server does: vla.cpp's SmolVLA and pi0.5 clients resize with bilinear
 interpolation, so those pixels are not u8 levels; `RGB_U8`, `JPEG`), runs
-`Model.predict` and returns its chunk; for GR00T N1.7 that is the raw
-normalized [40][132] vla-server sends too. A request without noise gets
+`Model.predict` and returns its chunk; for GR00T N1.7 and VLA-JEPA that is
+the raw normalized [40][132] / [7][7] chunk vla-server sends too. A request without noise gets
 standard-normal noise from a generator seeded by `--seed`.
 `--oracle path/to/libvla.so` serves vla.cpp's CPU engine through the same
 loop. It needs pyzmq, protobuf and grpcio-tools (the proto is compiled at
-start). `bench/libero.sh` runs a LIBERO suite this way; GR00T N1.7 results
-are in [roofline.md](roofline.md#libero-closed-loop).
+start). `bench/libero.sh` runs a LIBERO suite this way; GR00T N1.7 and
+VLA-JEPA results are in [roofline.md](roofline.md#libero-closed-loop).
+VLA-JEPA's client needs a python of its own, a copy of the LIBERO venv with
+newer transformers and torch; the commands are in the header of
+`bench/libero.sh`.
 
 `--record DIR` saves every `--record-every`-th request (default 5, up to
 `--record-max`, default 40) as `DIR/req_NNNN.bin`, e.g.

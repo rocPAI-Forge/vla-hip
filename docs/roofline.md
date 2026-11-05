@@ -672,9 +672,10 @@ the whole 7-action chunk replayed, env seed 42), vla-hip behind
 `python/vla_hip_server.py`, and vla.cpp's CPU engine behind the same server
 (`--oracle`). One checkpoint serves all four suites. The client runs the
 Qwen3-VL processor, which needs transformers >= 5.4 and with it torch >= 2.6
-(transformers 5 disables an older torch without an error), so its python is
-a copy of the LIBERO venv with those two upgraded; it encodes the gate's
-front prompt to the same 226 ids.
+(transformers 5 treats an older torch as missing, with only a warning), so
+its python is a copy of the LIBERO venv with those two upgraded and the other
+models' venv is left as it was (commands in the header of `bench/libero.sh`);
+it encodes the gate's front prompt to the same 226 ids.
 
 | suite | vla-hip BF16, seed 0 / 1 | vla-hip int8 DiT, seed 0 / 1 | vla.cpp CPU, same harness, seed 0 / 1 | vla.cpp on an RTX 3090 |
 |-------|-------------------------:|-----------------------------:|--------------------------------------:|-----------------------:|

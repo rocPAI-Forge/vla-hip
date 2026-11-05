@@ -11,7 +11,7 @@
 #   VLA_HIP_EXPERT_I8=1 bench/libero.sh i8      int8 expert / DiT weights
 #   ARCH=smolvla GGUF=smolvla-libero.gguf bench/libero.sh
 #   ARCH=pi05 GGUF=pi05-libero.gguf TOKENIZER=<paligemma dir> STATS=<stats.json> bench/libero.sh
-#   ARCH=vla_jepa LIBERO_PY=<python with transformers >= 5.4> bench/libero.sh
+#   ARCH=vla_jepa LIBERO_PY=<python with transformers >= 5.4, below> bench/libero.sh
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
 # Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa), GGUF, STATS, SUITE (libero_object),
@@ -30,10 +30,30 @@
 # pass a local tokenizer directory (a GemmaTokenizerFast saved from the
 # PaliGemma SentencePiece model gives the ids of python/vla_hip.py's
 # Pi05Tokenizer) and STATS=lerobot/libero's meta/stats.json; without STATS
-# the client downloads that file. VLA-JEPA's client runs the Qwen3-VL
-# processor, which needs transformers >= 5.4 and torch in LIBERO_PY, and its
-# STATS is the directory holding lerobot/VLA-JEPA-LIBERO's two
-# policy_{pre,post}processor safetensors (default: the GGUF's).
+# the client downloads that file.
+#
+# VLA-JEPA's client runs the Qwen3-VL processor (Qwen/Qwen3-VL-2B-Instruct
+# from the Hub), which needs transformers >= 5.4; transformers 5 treats a
+# torch older than 2.6 as missing (a warning, then the processor says torch
+# and torchvision are not installed). The other models' runs use the LIBERO
+# venv as setup_libero.sh builds it (transformers 4.51.3, torch 2.5.1), so
+# VLA-JEPA gets a copy of that venv with the two upgraded (transformers
+# 5.20.2, torch 2.9.1+cpu, torchvision 0.24.1+cpu in docs/roofline.md's runs):
+#
+#   cp -a <LIBERO venv> <jepa venv>       # run <jepa venv>/bin/python directly:
+#                                         # the copied entry points still name the original
+#   uv pip install --python <jepa venv>/bin/python 'transformers>=5.4'
+#   uv pip install --python <jepa venv>/bin/python 'torch>=2.6,<2.10' torchvision \
+#       --index-url https://download.pytorch.org/whl/cpu
+#   ARCH=vla_jepa LIBERO_PY=<jepa venv>/bin/python bench/libero.sh
+#
+# Its STATS is the directory holding lerobot/VLA-JEPA-LIBERO's two
+# policy_{pre,post}processor safetensors (default: the GGUF's directory):
+#
+#   for f in policy_preprocessor_step_3_normalizer_processor.safetensors \
+#            policy_postprocessor_step_2_unnormalizer_processor.safetensors; do
+#       curl -L -o "<GGUF dir>/$f" "https://huggingface.co/lerobot/VLA-JEPA-LIBERO/resolve/main/$f"
+#   done
 set -euo pipefail
 cd "$(dirname "$0")/.."
 R=$PWD
