@@ -745,7 +745,8 @@ static void bench_wq(int T, int N, int K) {
         if (run(0))
             continue;
         for (int i = 0; i < copies + 20; ++i) run(i);
-        const int iters = copies * 8 < 200 ? 200 : copies * 8;
+        const char *ni = getenv("BENCH_ITERS");
+        const int iters = ni ? atoi(ni) : copies * 8 < 200 ? 200 : copies * 8;
         CK(hipEventRecord(a, 0));
         for (int i = 0; i < iters; ++i) run(i);
         CK(hipEventRecord(b, 0));

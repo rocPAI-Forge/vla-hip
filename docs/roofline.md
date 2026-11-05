@@ -781,6 +781,20 @@ Measured and not adopted:
 - Non-temporal weight loads in the 226-row grid as well (us per call): qkv
   173 -> 190, gate|up 370 -> 385, o 87 -> 86, down 243 -> 234; 0.7% slower
   in all, as each column group's second row block reads the weights from L2.
+- Two column tiles per wave in the two-block grid, sums in order (bitwise
+  against the default at 226 rows and SmolVLA's 240; 2026-11-05, us per call,
+  qkv / o / gate|up / down): with each wave on all 8 fragments, 202-234 VGPRs
+  leave 6 waves per SIMD instead of 10, and the calls took 170 / 84 / 403 /
+  224 against 161 / 78 / 382 / 215. With two row groups of 4 fragments per
+  block (8 waves again, each weight fragment loaded by two of them) the LDS
+  instructions fell 43% and the LDS-active cycles 39% (rocprofv3
+  `SQC_LDS_IDX_ACTIVE` on gate|up: 15.1M to 9.2M a call, 1.6M of the
+  default's in bank conflicts), and the calls took 163 / 82 / 420 / 225:
+  fewer LDS reads again do not help, the second weight load costs more. A
+  2- or 8-deep weight ring instead of 4: within 3% either way, as run to run.
+  Under sustained gate|up calls (`BENCH_ITERS=20000 tests/test_kernels
+  --bench-wq 226 12288 2048`) the GPU holds 2.26 GHz (2.18-2.36) at 88 W
+  package power, below the ~117 W cap, so the gap to the floor is not power.
 
 Left to the floor: the 226-row prefix GEMMs run at 23-29 TFLOP/s with the
 weights read once (848 us a layer, against 465 at the WMMA peak and 428 for
