@@ -519,9 +519,15 @@ FlashRT `README.md`, `docs/thor/pi05.md`, `docs/pi05_prefix_nvfp4.md`,
 card. VLA-HWBench: [arXiv 2610.34717v2](https://arxiv.org/html/2610.34717v2),
 Tables 3, 7, 9, 12, 14 and 15.
 
-The VLA-HWBench and FlashRT tables of this page, with the SmolVLA rows, also
-exist as a Cursor canvas (2026-10-28 data):
-[canvas/vla-hwbench-halo-baseline.canvas.tsx](canvas/vla-hwbench-halo-baseline.canvas.tsx).
+The 2026-11-05 numbers of this page, with the four models against vla.cpp's
+CPU engine and SmolVLA's and GR00T N1.7's VLA-HWBench rows, are one report:
+[perf/vla-hip-performance-2026-11-05-en.pdf](perf/vla-hip-performance-2026-11-05-en.pdf)
+and [.html](perf/vla-hip-performance-2026-11-05-en.html), in Chinese without
+the `-en`. Both are rendered from the Cursor canvases
+[canvas/vla-hip-performance-2026-11-05-en.canvas.tsx](canvas/vla-hip-performance-2026-11-05-en.canvas.tsx)
+and [canvas/vla-hip-performance-2026-11-05.canvas.tsx](canvas/vla-hip-performance-2026-11-05.canvas.tsx).
+An older canvas holds the VLA-HWBench and FlashRT tables with the 2026-10-28
+data: [canvas/vla-hwbench-halo-baseline.canvas.tsx](canvas/vla-hwbench-halo-baseline.canvas.tsx).
 Cursor renders a canvas only from its managed directory: copy the file to
 `~/.cursor/projects/<workspace>/canvases/` on the machine that runs the agent
 (the remote host under Remote SSH) and open it there.

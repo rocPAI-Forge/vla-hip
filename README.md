@@ -88,7 +88,12 @@ with vla.cpp's client prompt (226 tokens with 2 views). CPU
 times vary by up to ~15% between sessions on this machine. GPU times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs, all four models in one session (2026-11-05, `5862f02`,
-`bench/ab.sh`).
+`bench/ab.sh`). The same numbers, with the comparisons to FlashRT, NVIDIA and
+VLA-HWBench below, as one report:
+[PDF](docs/perf/vla-hip-performance-2026-11-05-en.pdf) /
+[HTML](docs/perf/vla-hip-performance-2026-11-05-en.html) (Chinese:
+[PDF](docs/perf/vla-hip-performance-2026-11-05.pdf) /
+[HTML](docs/perf/vla-hip-performance-2026-11-05.html)).
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
 13-token prompt) vla-hip is 124 ms BF16, FlashRT on the same gfx1151 219 ms,
