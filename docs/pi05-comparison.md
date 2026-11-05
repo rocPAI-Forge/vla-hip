@@ -39,39 +39,128 @@ prompt padded to 200 tokens) takes 347 ms. vla-hip runs the same work in
 151 ms BF16 and 142 ms with int8 expert weights, 2.3× and 2.4× faster; see
 [VLA-HWBench](#vla-hwbench-lerobot-pytorch-on-the-same-chip).
 
-## Which prompt length
+## Matching the work: how to compare with other platforms
 
-Latency depends on the prompt's token count, not its content: the prefix
-covers 2 × 256 image tokens plus the prompt. These prompt lengths appear below.
+A latency from another runtime or chip says something about vla-hip only
+when both ran the same work: the same image slots, prompt length, denoise
+steps and action horizon. Every vla-hip row on this page reruns the other
+side's shape, and each comparison lists what still differs (hardware,
+precision, checkpoint, timer).
+
+### What sets the latency
+
+- **Vision** runs SigLIP once per image slot, 256 tokens per 224×224 slot,
+  about 8.5 ms a slot. The prompt does not change it.
+- **Prefix** runs Gemma-2B over all image tokens and the prompt, so its row
+  count is 256 × slots + prompt tokens. Its GEMMs work on 64- or 96-row
+  tiles, and the cost moves in steps of tiles: with 2 slots, 13 to 62 prompt
+  tokens (525 to 574 rows) cost the same, 144 tokens (656 rows) about 17 ms
+  more, 200 tokens (712 rows) about 26 ms more. Padding counts like real
+  tokens unless the runtime drops it.
+- **Denoise** runs the action expert over the action rows once per step and
+  reads all its weights each time (622 MB BF16, 311 MB with int8 expert
+  weights), so it scales with the steps and the weight bytes. 50 actions
+  instead of 10 add about 8 ms; a longer prefix adds a little through the
+  attention to its K/V.
+- **Precision** sets the compute rate and the bytes: FP8 or NVFP4 on NVIDIA
+  against BF16 here. gfx1151 has no FP8 WMMA, and int8 expert weights only
+  shrink the denoise reads.
+- **Host and power:** pi0.5 runs eagerly here, about 2,300 launches per
+  call, and host CPU load or the ~117 W package cap lower the GPU clock
+  ([Graph capture](#graph-capture)).
+
+### What each case matches
+
+The prompt lengths that appear on this page, and where they come from:
 
 | Prompt | Tokens | Prefix rows | Used by |
 |--------|-------:|------------:|---------|
 | BOS + task text + newline | 13 | 525 | FlashRT's Thor / RTX numbers. Their OpenPI `pi05_libero` checkpoint does not put the state in the prompt. |
 | `Task: …, State: <8 bins>;\nAction: ` | ~51 | ~563 | vla-hip's GGUF as vla.cpp's LIBERO client and `python/vla_hip.py` tokenize it; the test fixture has 50 |
-| FlashRT's own prompt in VLA-HWBench's FlashRT run on Thor | 62 | 574 | VLA-HWBench's FlashRT rows (its Table 15: 574 prefix tokens); vla-hip tiles the fixture ids |
+| FlashRT's own prompt in VLA-HWBench's FlashRT run on Thor | 62 | 574 | VLA-HWBench's FlashRT rows (its Table 15: 574 prefix tokens) |
 | the same template, state padded to 32 dims before binning | 144 | 656 | FlashRT's local LeRobot checkpoint (`lerobot/pi05_libero_finetuned_quantiles_v044`) |
 | LeRobot's prompt padded to its maximum length | 200 | 712 | VLA-HWBench's LeRobot runs; VLA-HWBench puts a fifth of the 712 prefix rows down to padding |
 
-vla-hip's GGUF is `vrfai/pi05-libero-gguf`, converted from
-`lerobot/pi05_libero_base`. Its model card puts the state in the prompt, so
-for this GGUF the 13-token shape is for timing only; without the state its
-actions are meaningless. The 13-token rows compare equal work with Thor, and
-the 144-token rows compare equal work with FlashRT's gfx1151 measurement.
+The `bench/ab.sh` cases behind the vla-hip rows (set `pi05` for the first
+three, `pi05-shapes` for the rest; `_i8`: int8 expert weights):
 
-## Protocol
+| Case | Slots | Prompt tokens (prefix rows) | Steps × actions | Matches | Still differs |
+|------|------:|-----------------------------|-----------------|---------|---------------|
+| `pi05_10x50`, `pi05_10x10`, both also `_i8` | 2 | 50 (562) | 10 × 50, 10 × 10 | vla-hip's LIBERO prompt; vla.cpp's CPU engine on the same inputs | nothing against vla.cpp: same GGUF, inputs and noise |
+| `pi05_t13_10x10`, `_i8` | 2 | 13 (525) | 10 × 10 | FlashRT's published NVIDIA numbers (Thor, RTX 5090) and FlashRT on this chip | checkpoint, FP8 / NVFP4, CUDA Graph replay, timer |
+| `pi05_t62_10x10`, `_i8` | 2 | 62 (574) | 10 × 10 | VLA-HWBench's FlashRT run on Thor | hardware; FP16 / FP8 / NVFP4 |
+| `pi05_t144_10x10`, `_i8`; `pi05_t144_10x50` | 2 | 144 (656) | 10 × 10, 10 × 50 | FlashRT on this chip, with its LeRobot checkpoint | checkpoint (same architecture); FlashRT's timer also covers pre- and postprocessing |
+| `pi05_t200_10x10`, `_i8` | 2 | 200 (712) | 10 × 10 | VLA-HWBench's "FlashRT workload" on LeRobot PyTorch, on this chip and on Thor | LeRobot masks its padding where vla-hip runs 200 real ids (the same compute); VLA-HWBench's timer adds 0.8 ms of host work |
+| `pi05_3v_t200_10x50`, `_i8` | 3 | 200 (968) | 10 × 50 | VLA-HWBench's LeRobot LIBERO setup, on this chip and on Thor | as above; the third slot repeats the first view |
+| `pi05_5s_10x10`, `pi05_t144_5s_10x10`, both also `_i8` | 2 | 50 (562), 144 (656) | 5 × 10 | no other run: the "fewer steps" lever ([below](#can-10-denoise-steps-go-under-100-ms)) | it changes the model's output |
+| `pi05_10x50_phase`, `pi05_t13_10x10_phase`, `pi05_t144_10x10_phase`, `pi05_t200_10x10_phase` (the last two also `_i8`) | 2 | as above | as above | the stage tables: [Thor FP8](#where-the-time-goes-vs-thor-fp8) and VLA-HWBench's Table 15 | eager calls with events at the stage boundaries, which each runtime draws differently |
 
-| | vla-hip | FlashRT gfx1151 | NVIDIA (FlashRT published) |
-|-|---------|-----------------|----------------------------|
-| Checkpoint | `pi05-libero.gguf` (vrfai, from `lerobot/pi05_libero_base`) | `lerobot/pi05_libero_finetuned_quantiles_v044` | OpenPI `pi05_libero`; Orin uses `pi05_droid` |
-| Cameras | 2 × 224×224 | 2 × 224×224 | 2 cameras |
-| Denoise steps | 10 (GGUF `pi05.num_steps`) | 10 | 10 |
-| Actions | 10 (`VLA_HIP_CHUNK=10`) or 50 (GGUF default); 7 real of 32 padded dims | 10×7 or 50×7 | 10×7 |
-| Prompt tokens | 13 (Thor's ids), 50 (fixture), or 62 / 144 / 200 (fixture ids tiled) | 13 or 144 | Thor: 13 (`examples/thor/pi05.py`, no state); 5090: task text, no state |
-| Precision | BF16; opt-in int8 expert weights | BF16 | FP8 / NVFP4 |
-| Graph | none (pi05 runs eagerly) | no full-model graph | steady-state CUDA Graph replay |
-| Runs | first call + 3 warmups + 50 timed; 15 s idle before each run, median of 3 runs | 3 warmups + 50 (13 tok: 30) timed | Thor 200 + 1000; 5090 30 + 200 |
-| Timer | host wall clock around `vla_hip_predict`: input upload, compute, action download | host wall clock around `model.predict()`: preprocessing, transfer, compute, decoding, download | steady-state call |
-| Statistic | P50 / P95, linear interpolation | P50 / P95, numpy | P50 (P95 where published) |
+### How the inputs are built
+
+`bench/ab.sh` builds the inputs it needs from the 50-token fixture
+`tests/data/pi05_2v` (two views, state and noise) into `.cache/ab_inputs`.
+Longer prompts repeat the fixture's ids up to the length (`pi05_2v_62`,
+`pi05_2v_144`, `pi05_2v_200`), the 13-token prompt is Thor's ids
+(`pi05_2v_13`), and a third slot copies the first view (`pi05_3v_200`). The
+token and slot counts match the other side, and the compute depends on
+nothing else. Only the fixture's own prompt gives meaningful actions: vla-hip's
+GGUF (`vrfai/pi05-libero-gguf`, converted from `lerobot/pi05_libero_base`)
+takes the state in the prompt, which the other prompts lack.
+
+### What each side's timer covers
+
+| | vla-hip | FlashRT gfx1151 | NVIDIA (FlashRT published) | VLA-HWBench |
+|-|---------|-----------------|----------------------------|-------------|
+| Checkpoint | `pi05-libero.gguf` (vrfai, from `lerobot/pi05_libero_base`) | `lerobot/pi05_libero_finetuned_quantiles_v044` | OpenPI `pi05_libero`; Orin uses `pi05_droid` | LeRobot 0.6.1's pi0.5 |
+| Cameras | 2 × 224×224 (3 slots: the first view copied) | 2 × 224×224 | 2 cameras | one LIBERO-10 observation: two 256×256 images; 2 or 3 image slots |
+| Denoise steps | 10 (GGUF `pi05.num_steps`) | 10 | 10 | 10 |
+| Actions | 10 (`VLA_HIP_CHUNK=10`) or 50 (GGUF default); 7 real of 32 padded dims | 10×7 or 50×7 | 10×7 | 10 or 50 |
+| Prompt tokens | 13 (Thor's ids), 50 (fixture), or 62 / 144 / 200 (fixture ids tiled) | 13 or 144 | Thor: 13 (`examples/thor/pi05.py`, no state); 5090: task text, no state | 200 (LeRobot's padding); FlashRT on Thor its own 62 |
+| Precision | BF16; opt-in int8 expert weights | BF16 | FP8 / NVFP4 | LeRobot's (SigLIP in FP32); FlashRT FP16 / FP8 / NVFP4 on Thor |
+| Graph | none (pi05 runs eagerly) | no full-model graph | steady-state CUDA Graph replay | eager or torch.compile on this chip; FlashRT and TensorRT on Thor only |
+| Runs | first call + 3 warmups + 50 timed; 15 s idle before each run, median of 3 runs | 3 warmups + 50 (13 tok: 30) timed | Thor 200 + 1000; 5090 30 + 200 | 20 warmups + up to 100 timed |
+| Timer | host wall clock around `vla_hip_predict`: input upload, compute, action download | host wall clock around `model.predict()`: preprocessing, transfer, compute, decoding, download | steady-state call | host observation to host action chunk (0.8 ms of it CPU pre- and postprocessing on this chip) |
+| Statistic | P50 / P95, linear interpolation | P50 / P95, numpy | P50 (P95 where published) | median |
+
+### Before quoting a number from elsewhere
+
+1. **Image slots**, empty or padded ones included, and their resolution: they
+   set the image tokens, 256 per 224×224 slot.
+2. **Prompt tokens as the model sees them**, padding included: with the slots
+   they give the prefix rows. A row count that lands in other GEMM tiles than
+   an existing case needs a case of its own.
+3. **Denoise steps and action horizon.**
+4. **Precision** of vision, LM and action expert, and which weights are
+   quantized.
+5. **Timer boundaries:** the model call alone, or observation to action chunk
+   with pre- and postprocessing and transfers.
+6. **Statistic and run length:** P50, mean or median; warmups; how many
+   timed calls (30 instead of 50 gives a P50 up to ~8 ms lower here, under
+   the power cap); idle time before a run.
+7. **Graph replay or eager launches**, and the host CPU load (this APU's CPU
+   and GPU share package power and memory bandwidth).
+8. **Same chip or not.** A run on this chip (FlashRT gfx1151, VLA-HWBench's
+   Halo rows) compares implementations; another chip compares platforms,
+   hardware and precision included.
+
+Then add the shape to `bench/ab.sh` (a `make(...)` line in its input block,
+a case in the `pi05-shapes` set) and quote the vla-hip number with what
+still differs, as the tables below do.
+
+The other models' external comparisons follow the same rules:
+
+- **SmolVLA** against VLA-HWBench's LeRobot runs on this chip: 3 camera
+  slots, LeRobot's 48-token padded prompt, 50 actions, 10 steps; case
+  `smol_3v` (`.cache/ab_inputs/smol_3v_48`: the `rand2v` ids repeated to 48,
+  the third view a copy of the first), in
+  [smolvla.md](smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
+- **GR00T N1.7** against VLA-HWBench (the authors' PyTorch on this chip,
+  FlashRT on Thor): VLA-HWBench ran a horizon of 16 actions, vla-hip runs
+  the GGUF's 40 (`gr00t_2v`), so the DiT has 41 rows per step here against
+  17 there; [roofline.md](roofline.md#reference-points) sets the stages side
+  by side.
+- **VLA-JEPA** has only vla.cpp's CPU engine to compare with, on the same
+  inputs.
 
 ## Same shape: 10 denoise steps × 10 actions
 

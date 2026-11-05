@@ -51,7 +51,7 @@ show up in benchmarks. FlashRT's LeRobot checkpoint pads the state to 32 dims
 before binning, which gives 144 ids. OpenPI's `pi05_libero`, the checkpoint
 behind FlashRT's Thor numbers, leaves the state out, which gives 13 ids (BOS,
 task text, newline). Latency follows the id count only
-([pi05-comparison.md](pi05-comparison.md#which-prompt-length)).
+([pi05-comparison.md](pi05-comparison.md#what-each-case-matches)).
 
 ## FlashRT runners
 

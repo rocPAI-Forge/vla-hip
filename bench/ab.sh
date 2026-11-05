@@ -26,7 +26,10 @@
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
 # files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, as for the
-# gates.
+# gates. Each pi0.5 shape, and SmolVLA's 3 cameras at 48 tokens, reruns the
+# work of a measurement elsewhere (FlashRT, NVIDIA, VLA-HWBench):
+# docs/pi05-comparison.md, "Matching the work", says which and what still
+# differs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa LOG=
