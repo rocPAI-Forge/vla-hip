@@ -5,8 +5,11 @@ GR00T N1.7 checkpoint fine-tuned for the Unitree G1, and quotes the VLA's
 latency in PyTorch on ROCm on this chip. This page records how vla-hip was run
 on the same checkpoint under the same constraints, step by step, from the
 download to the numbers. The ledger entry is in
-[roofline.md](roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip);
-the code is in commit `d784211`.
+[roofline.md](roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip).
+The code came in four commits: `d784211` (inputs, gate, `VLA_HIP_STEPS`),
+`ac29a20` (the rebuilt closed loop), `7a744a3` (int8 for the FFN only, the
+30-minute runs) and `bef8c69` (Isaac-GR00T's server protocol, a graph per
+geometry).
 
 | | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
 |-|-----------------------------------:|--------:|
