@@ -7,7 +7,7 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 ## Results
 
 Times are in ms, batch 1, and exclude model load. The GPU phases are eager
-runs on `87163f8` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
+runs on `5862f02` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
 CPU split comes from one `bench/bench.sh` run on `39332b5`. A "view" is one camera image: `front` uses one real
 front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
@@ -18,17 +18,17 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | GPU, int8 expert | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|------------------|---------------------------|---------|
-| front  | 1 | **35.2** | 32.8 | 267.7 | **7.6x** |
-| rand2v | 2 | **47.1** | 44.5 | 548.4 | **11.7x** |
+| front  | 1 | **35.1** | 32.8 | 267.7 | **7.6x** |
+| rand2v | 2 | **47.3** | 44.5 | 548.4 | **11.6x** |
 
 The int8 column is the opt-in `VLA_HIP_EXPERT_I8=1` (W8A16 expert GEMMs, same
 gate bar; see the gate table below); the speedup column is the BF16 default.
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.8x for two.
-GPU: 2026-10-31 on `87163f8`, p50 of 30 replays with no other process on
+those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.7x for two.
+GPU: 2026-11-05 on `5862f02`, p50 of 30 replays with no other process on
 `/dev/kfd` and the GPU idle for 15 s before each run (median of 3 runs; they
-agree within 0.2 ms): `bench/ab.sh -s smolvla`.
+agree within 0.6 ms): `bench/ab.sh`, all four models in one session.
 
 ### Phase breakdown
 
@@ -51,12 +51,12 @@ How each side is split:
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 8.4 (23%) | 135.6 (51%) | 16.2x | 16.8 (35%) | 342.4 (62%) | 20.4x |
-| prefix (LM over image + text + state) | 7.0 (20%) | 32.3 (12%) | 4.6x | 10.0 (21%) | 67.7 (12%) | 6.8x |
-| denoise (10 flow-matching steps) | 20.3 (57%) | 99.7 (37%) | 4.9x | 20.9 (44%) | 138.1 (25%) | 6.6x |
-| **sum of phases** | **35.7** | **267.6** | 7.5x | **47.7** | **548.2** | 11.5x |
-| graph launch saving | -0.6 | | | -0.6 | | |
-| **end-to-end (HIP graph)** | **35.2** | | **7.6x** | **47.1** | | **11.7x** |
+| vision (SigLIP) | 8.4 (24%) | 135.6 (51%) | 16.1x | 16.9 (35%) | 342.4 (62%) | 20.3x |
+| prefix (LM over image + text + state) | 6.8 (19%) | 32.3 (12%) | 4.8x | 9.9 (21%) | 67.7 (12%) | 6.8x |
+| denoise (10 flow-matching steps) | 20.4 (57%) | 99.7 (37%) | 4.9x | 20.9 (44%) | 138.1 (25%) | 6.6x |
+| **sum of phases** | **35.6** | **267.6** | 7.5x | **47.7** | **548.2** | 11.5x |
+| graph launch saving | -0.5 | | | -0.4 | | |
+| **end-to-end (HIP graph)** | **35.1** | | **7.6x** | **47.3** | | **11.6x** |
 
 With the int8 expert the denoise phase is 18.1 ms (1 camera) and 18.6 ms (2
 cameras); vision and prefix do not change.
@@ -105,13 +105,13 @@ observation to the host action chunk.
 | eager (reference) | 140 | 191 | 2.39x |
 | torch.compile reduce-overhead | 109 | 66.4 | 1.86x |
 | torch.compile max-autotune | 77.7 | 71.9 | 1.33x |
-| vla-hip, HIP graph, LeRobot's 48-token prompt | **58.5** (int8 expert 56.2) | | |
+| vla-hip, HIP graph, LeRobot's 48-token prompt | **58.5** (int8 expert 56.1) | | |
 
 | phase, ms | vision | prefix | denoise | total |
 |-----------|-------:|-------:|--------:|------:|
 | VLA-HWBench, Halo, eager | 40.8 | 10.9 | 87.5 | 140 |
-| vla-hip, eager with phase events | 25.4 | 12.6 | 21.3 | 59.3 |
-| vla-hip, same, int8 expert | 25.4 | 12.6 | 18.9 | 56.9 |
+| vla-hip, eager with phase events | 25.6 | 12.4 | 21.3 | 59.3 |
+| vla-hip, same, int8 expert | 25.3 | 12.3 | 19.0 | 56.5 |
 
 - On this chip vla-hip is 33% faster than torch.compile and beats
   VLA-HWBench's best Thor number (66.4 ms) by 13% (18% with the int8 expert).
@@ -129,12 +129,13 @@ observation to the host action chunk.
   the prefix stays in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
   in VLA-HWBench's Halo run).
 
-vla-hip: 2026-10-31 on `87163f8`, p50 of 30 graph replays with no other
+vla-hip: 2026-11-05 on `5862f02`, p50 of 30 graph replays with no other
 process on `/dev/kfd` and the GPU idle for 15 s before each run (median of 3
-runs); phases from 20 eager runs (`bench/ab.sh -s smolvla`, cases `smol_3v*`).
-The third camera is a copy of the first
-`rand2v` image. Measured the same way, the build before (`ba2cc82`) takes
-60.1 ms (int8 expert 57.7). On 2026-10-29, keeping only runs with no other
+runs); phases from 20 eager runs (`bench/ab.sh`, cases `smol_3v*`; the int8
+phases by hand the same way, as `bench/ab.sh` has no int8 phase case for
+SmolVLA). The third camera is a copy of the first `rand2v` image. On
+2026-10-31 `87163f8` measured 58.5 ms (int8 expert 56.2) the same way, and
+the build before it (`ba2cc82`) 60.1 ms (57.7). On 2026-10-29, keeping only runs with no other
 process on `/dev/kfd` but without the idle time (min of 3 runs), `39332b5`
 measured 60.8 ms (58.6) and `6dee57a` 65.6 ms; the 69.4 ms recorded for
 `6dee57a` on 2026-10-28 was taken while other GPU jobs came and went on this
@@ -229,8 +230,10 @@ GEMM rows were measured alongside the build before them: 36.2 / 48.3 (int8
 build before measures 35.4 / 47.4 / 59.2 ms at 1 / 2 / 3 cameras that day
 and this one 35.2 / 47.2 / 58.9 (int8 33.1 / 44.8 / 56.5 and 32.9 / 44.8 /
 56.4); the prefix phase drops 0.12-0.20 ms. That session ran 0.2-0.7 ms
-slower than the one behind the headline figures for both builds, so those
-stay.
+slower than the one behind the headline figures of the time for both builds.
+The headline figures now come from the 2026-11-05 session of all four models
+on `5862f02`: 35.1 / 47.3 / 58.5 ms at 1 / 2 / 3 cameras (int8 32.8 / 44.5 /
+56.1).
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 

@@ -15,7 +15,7 @@ predicting, outputs bitwise unchanged. First release
 [v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
 pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
 in the LIBERO closed loop on all four suites. On `main` since v0.1.1:
-VLA-JEPA (`vrfai/vla-jepa-libero`), 53.3 ms with 2 views, gated the same way;
+VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views, gated the same way;
 95-100% on the four LIBERO suites, vla.cpp's CPU engine 93.5-99.75% in the
 same harness.
 
@@ -69,11 +69,11 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
 | model | cameras | vla.cpp CPU | vla-hip BF16 | vla-hip int8 | speedup, BF16 / int8 |
 |-------|--------:|------------:|-------------:|-------------:|---------------------:|
-| SmolVLA | 1 | 267.7 ms | 35.2 ms | 32.8 ms | 7.6x / 8.2x |
-| SmolVLA | 2 | 548.4 ms | 47.1 ms | 44.5 ms | 11.7x / 12.3x |
-| pi0.5 | 2 | 1783 ms | 133.5 ms | 120.0 ms | 13.4x / 14.9x |
+| SmolVLA | 1 | 267.7 ms | 35.1 ms | 32.8 ms | 7.6x / 8.2x |
+| SmolVLA | 2 | 548.4 ms | 47.3 ms | 44.5 ms | 11.6x / 12.3x |
+| pi0.5 | 2 | 1783 ms | 133.7 ms | 121.4 ms | 13.3x / 14.7x |
 | GR00T N1.7 | 2 | 537 ms | 71.3 ms | 60.1 ms | 7.5x / 8.9x |
-| VLA-JEPA | 2 | 543 ms | 53.3 ms | 51.9 ms | 10.2x / 10.5x |
+| VLA-JEPA | 2 | 543 ms | 52.9 ms | 51.7 ms | 10.3x / 10.5x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
 for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. The
@@ -87,7 +87,8 @@ views); VLA-JEPA (`vrfai/vla-jepa-libero`) its 4 steps and 7-action chunk
 with vla.cpp's client prompt (226 tokens with 2 views). CPU
 times vary by up to ~15% between sessions on this machine. GPU times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
-run, median of 3 runs.
+run, median of 3 runs, all four models in one session (2026-11-05, `5862f02`,
+`bench/ab.sh`).
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
 13-token prompt) vla-hip is 124 ms BF16, FlashRT on the same gfx1151 219 ms,
@@ -98,7 +99,7 @@ and FlashRT FP8 on Jetson AGX Thor 40.7 ms:
 on a Ryzen AI Max+ PRO 395, the same chip. On the same work vla-hip runs pi0.5
 in 151 ms vs VLA-HWBench's fastest 347 ms (LeRobot torch.compile, 10 actions,
 200-token padded prompt). SmolVLA with 3 cameras and LeRobot's 48-token prompt takes
-58.5 ms in vla-hip (56.2 ms with the int8 expert), 77.7 ms with torch.compile in
+58.5 ms in vla-hip (56.1 ms with the int8 expert), 77.7 ms with torch.compile in
 VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
@@ -159,7 +160,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
-- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-533-ms-measured-519-with-int8-dit-28-ms-floor)
+- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-529-ms-measured-517-with-int8-dit-28-ms-floor)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 
