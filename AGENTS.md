@@ -84,7 +84,7 @@ input sets in `tests/bitwise.sh` and `bench/ab.sh`, and a `build_<arch>()` in
 | `kernels/` | HIP device kernels (GEMM helpers, short SDPA, fused denoise) |
 | `src/` | host load / predict / CLI |
 | `tests/` | numeric gates vs vla.cpp CPU, bitwise check against another build |
-| `python/` | ctypes binding over `libvla_hip.so`, pi0.5 tokenizer, FlashRT runtime adapter, vla.cpp `vla-server` protocol server |
+| `python/` | ctypes binding over `libvla_hip.so`, pi0.5 tokenizer, FlashRT runtime adapter, vla.cpp `vla-server` protocol server, Isaac-GR00T policy-server protocol server (GR00T N1.7) |
 | `docs/` | performance ledgers and design notes |
 | `bench/` | reproduce scripts (latency A/B, roofline, LIBERO closed loop, noise floor on recorded requests) |
 

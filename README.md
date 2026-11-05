@@ -170,6 +170,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
+- Isaac-GR00T's policy-server protocol over vla-hip for GR00T N1.7 GGUFs, a drop-in for `run_gr00t_server` (`python/vla_hip_gr00t_server.py`): [docs/python.md](docs/python.md#isaac-gr00ts-policy-server-protocol)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
 - VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-529-ms-measured-517-with-int8-dit-28-ms-floor)

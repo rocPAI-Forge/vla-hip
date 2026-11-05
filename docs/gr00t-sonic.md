@@ -350,8 +350,9 @@ rendering and observation building):
 The PyTorch ROCm baseline's int8 row has the FFN-only scope, so its speedup is taken
 against that row (against int8 for every DiT GEMM it would be 2.1x). One call
 of the FFN-only `none` run at 5 Hz took 167 ms (the `render` run's slowest
-74.5 ms) with no other `/dev/kfd` user seen; the other runs' slowest calls
-stay within 2 ms of their p99.
+74.5 ms) with no other `/dev/kfd` user seen; a rerun of that case (22:53)
+gave 42.0 (43.4), slowest 43.9 ms. The other runs' slowest calls stay within
+2 ms of their p99.
 
 What the load does:
 
@@ -423,6 +424,12 @@ What still differs:
 
 - **int8 scheme**: the same FFN-only scope (`VLA_HIP_GR00T_I8_FFN`), but the PyTorch ROCm baseline's scale granularity and rounding are not public (section 6).
 - **The loop**: rebuilt from public parts (previous section), not the PyTorch ROCm baseline's own, and without its real-time setup.
+
+To put vla-hip in the demo's place, `python/vla_hip_gr00t_server.py` answers
+Isaac-GR00T's policy-server protocol (the model card's `run_gr00t_server`
+step) from the GGUF alone, its actions bit for bit those of
+`bench/gr00t_sonic.py`; one 640x480 frame through it takes 63.9 ms p50
+([python.md](python.md#isaac-gr00ts-policy-server-protocol)).
 - **Timer**: the PyTorch ROCm baseline does not say where its VLA timer starts; its
   closed-loop rows give the rendering and observation building (3.8 ms)
   separately, so the observation-to-action column, which starts from the
@@ -578,7 +585,8 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `bench/ab.sh`, set `gr00t-sonic` | the engine cases (`GR00T_SONIC_GGUF`) |
 | `tests/run_gate_gr00t.sh` | the 16 checks against vla.cpp |
-| `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN` |
+| `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
+| `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
 | `outputs/ab/sonic-20261105-183336.log` | the `bench/ab.sh` run (not in git) |
 | `bench/gr00t_sonic_loop.py`, `bench/gr00t_sonic_loop.sh` | the rebuilt closed loop and its 12 runs |
 | `/home/amd/HF-MODELS/gear-sonic/` | the SONIC decoder (`model_decoder.release.onnx`), its configs, `g1/` (MJCF and meshes) |

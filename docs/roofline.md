@@ -223,7 +223,11 @@ GPU's 40-action DiT stays at about 39.5 ms, so the speedup drops to 4.6x.
   MLPs run in f32 on the short-T rows kernel (staging X 1024 columns at a
   time, for the K = 3072 action-encoder layer), the Euler step in the last
   one's epilogue.
-- The forward is one HIP graph per geometry (views, tokens).
+- The forward is one HIP graph per geometry (views, tokens), the last 8 of
+  them kept. A geometry's first call runs eagerly once and then captures
+  (about twice a call), later ones replay: alternating two prompt lengths
+  takes 61.5-62.6 ms a call on the GEAR-SONIC checkpoint, where keeping only
+  the last graph recaptured on every switch (130-145 ms).
 
 `vk_attn_f32` keeps vla.cpp's attention numerics (f32 scores, exact
 two-pass softmax, f32 P.V; only the summation order differs): one block per

@@ -344,3 +344,47 @@ The rest of each time is the actions at 20 Hz, so vla-hip reaches success
 episodes pass the check with the book still tilted in the gripper, and 1.5 s
 later it is out of the back compartment; every other panel keeps its object
 in place.
+
+## Isaac-GR00T's policy-server protocol
+
+`python/vla_hip_gr00t_server.py` stands in for Isaac-GR00T's
+`python -m gr00t.eval.run_gr00t_server` (at 3df8b38) on a GR00T N1.7 GGUF, so
+Isaac-GR00T's clients (`PolicyClient`, the GEAR-SONIC demo's VLA client)
+drive vla-hip unchanged:
+
+```bash
+python python/vla_hip_gr00t_server.py --gguf gr00t-sonic.gguf \
+    --embodiment-tag unitree_g1_sonic --tokenizer DIR --port 5555   # [--use-sim-policy-wrapper]
+```
+
+The protocol is Isaac-GR00T's: ZeroMQ REP on `tcp://HOST:PORT`,
+msgpack-numpy requests `{"endpoint", "data", "api_token"}`, the endpoints
+`ping`, `kill`, `reset`, `get_modality_config` (the embodiment's
+`ModalityConfig`s as Isaac-GR00T's serializer sends them) and `get_action`
+(`{"observation", "options"}` in, `[action, info]` out). The observation is
+`Gr00tPolicy`'s nested one (`video {key: uint8 (B, T, H, W, 3)}`,
+`state {key: float32 (B, T, D)}`, `language {key: [[str]] per item}`) or,
+with `--use-sim-policy-wrapper`, the flat one (`video.key`, `state.key`, the
+language key with `[str]` per item). Actions come back in robot units,
+`{key (flat: action.key): float32 (B, horizon, D)}`, with
+`info = {"vla_hip_ms": [per item]}`.
+
+Unlike `python/vla_hip_server.py` above, the server does the client's part
+too. The embodiment's modality config, statistics, projector slot and image
+sizes come from the GGUF (vla.cpp's converter stores them); observations go
+through Isaac-GR00T's eval preprocessing as in `bench/gr00t_sonic.py`
+([gr00t-sonic.md](gr00t-sonic.md#7-inputs)); the actions are unnormalized.
+It needs pyzmq, msgpack-numpy, tokenizers, opencv and a Qwen3-VL
+`tokenizer.json` in `--tokenizer` (Cosmos-Reason2-2B's is gated;
+`Qwen/Qwen3-VL-2B-Instruct`'s gives the same ids). It refuses relative
+actions and sin / cos or mean / std state encodings at start.
+`options={"noise": float32 [40, 132]}` fixes a call's noise.
+
+`tests/test_gr00t_server.py` checks it on the GEAR-SONIC checkpoint: two
+dataset frames (squat, walk and turn around) in one batch, nested and flat,
+bit for bit equal to `bench/gr00t_sonic.py`'s path. Through the protocol one
+640x480 frame takes 63.9 ms p50 (65.6 p99) back to back, 62.4 ms of it in the
+engine: msgpack, ZeroMQ and the preprocessing add ~1.5 ms. Batch items run
+one after the other. Each prompt length is a geometry with its own graph,
+captured at its first call (about twice that call's time) and replayed after
+that, alternating prompts included.

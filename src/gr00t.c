@@ -38,6 +38,7 @@
 /* Tail slack covers the WMMA GEMMs reading a partial last row tile of X. */
 #define DM_SLACK ((size_t)512 << 10)
 #define DM_SLACK_W ((size_t)64 << 10)
+#define GR00T_GRAPHS 8
 
 /*
  * Weights for the packed GEMM: vk_pack_bf16, vk_pack_bf16_grp when grp is
@@ -92,8 +93,10 @@ struct gr00t_model {
     gguf_file g;
     hipStream_t stream;
     hipEvent_t ev[4];
-    hipGraphExec_t graph; /* forward for the geometry in gkey */
-    int gkey[4];
+    /* forward graphs for the last few geometries (views, sequence, image and text tokens) */
+    hipGraphExec_t graph[GR00T_GRAPHS];
+    int gkey[GR00T_GRAPHS][4];
+    unsigned gused[GR00T_GRAPHS], gtick;
 
     /* config */
     int vit_h, vit_layers, vit_heads, vit_hd, vit_inter, patch, temporal, merge, side, grid;
@@ -1444,25 +1447,40 @@ int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *action
     hipStream_t s = m->stream;
     const int key[4] = { m->n_views, m->seq, m->n_img, m->n_txt };
     const int graph = m->opts.use_graph && !m->opts.phase_timing;
-    if (graph && (!m->graph || memcmp(key, m->gkey, sizeof key))) {
-        if (m->graph)
-            CHECK_HIP(hipGraphExecDestroy(m->graph));
-        /* eager pass first so first-use setup stays out of the capture; it consumed the inputs */
-        run_forward(m, 0);
-        CHECK_HIP(hipStreamSynchronize(s));
-        if (upload_inputs(m, in))
-            return -1;
-        m->graph = capture_graph(m);
-        if (m->graph) {
-            memcpy(m->gkey, key, sizeof key);
-        } else {
-            fprintf(stderr, "vla-hip(gr00t): graph capture failed; running eagerly\n");
-            (void)hipGetLastError();
-            m->opts.use_graph = 0;
+    int gi = -1;
+    if (graph) {
+        for (int i = 0; i < GR00T_GRAPHS && gi < 0; ++i)
+            if (m->graph[i] && !memcmp(key, m->gkey[i], sizeof key))
+                gi = i;
+        if (gi < 0) { /* a free slot, else the least recently used one */
+            gi = 0;
+            for (int i = 0; i < GR00T_GRAPHS; ++i)
+                if (!m->graph[i] || m->gused[i] < m->gused[gi]) {
+                    gi = i;
+                    if (!m->graph[i])
+                        break;
+                }
+            if (m->graph[gi])
+                CHECK_HIP(hipGraphExecDestroy(m->graph[gi]));
+            /* eager pass first so first-use setup stays out of the capture; it consumed the inputs */
+            run_forward(m, 0);
+            CHECK_HIP(hipStreamSynchronize(s));
+            if (upload_inputs(m, in))
+                return -1;
+            m->graph[gi] = capture_graph(m);
+            if (m->graph[gi]) {
+                memcpy(m->gkey[gi], key, sizeof key);
+            } else {
+                fprintf(stderr, "vla-hip(gr00t): graph capture failed; running eagerly\n");
+                (void)hipGetLastError();
+                m->opts.use_graph = 0;
+                gi = -1;
+            }
         }
     }
-    if (graph && m->graph) {
-        CHECK_HIP(hipGraphLaunch(m->graph, s));
+    if (gi >= 0) {
+        m->gused[gi] = ++m->gtick;
+        CHECK_HIP(hipGraphLaunch(m->graph[gi], s));
         st->used_graph = 1;
     } else {
         run_forward(m, m->opts.phase_timing);
@@ -1488,8 +1506,9 @@ int gr00t_model_predict(gr00t_model *m, const vla_inputs_host *in, float *action
 void gr00t_model_free(gr00t_model *m) {
     if (!m)
         return;
-    if (m->graph)
-        hipGraphExecDestroy(m->graph);
+    for (int i = 0; i < GR00T_GRAPHS; ++i)
+        if (m->graph[i])
+            hipGraphExecDestroy(m->graph[i]);
     hipStreamDestroy(m->stream);
     for (int i = 0; i < 4; ++i)
         hipEventDestroy(m->ev[i]);
