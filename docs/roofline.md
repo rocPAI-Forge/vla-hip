@@ -656,16 +656,22 @@ Measured and not adopted:
   bitwise: the K rotation follows the column group, gate group g and up group
   g + 96 start at different chunks, and a block's waves share one X stream.
   So a block did the gate group, parked its f32 sums, then the up group, and
-  wrote bf16 silu(gate) * up: bitwise, but slower than the GEMM followed by
-  `k_silu_mul_bf16` (us per LM layer, one rocprofv3 trace each): 415 vs 377
-  at 226 rows, 440 vs 348 at 160 (one view), 434 vs 345 at GR00T N1.7's 148,
-  299 vs 291 at its 82. Half the blocks, each twice as long, on GEMMs that
-  stream 50 MB of weights; the 10-fragment block fits 2 per WGP (LDS). Two
-  traps on the way: a loop over the two groups let the compiler make every
-  epilogue row address before the loop (256 VGPRs, 600-940 bytes of scratch
-  per lane), and wrapping the shared body changed the code of the other
-  mid-T instances: the loop made them 6-11% slower per call, a body function
-  took the 226-row instance from 141 to 189 VGPRs.
+  wrote bf16 silu(gate) * up: bitwise, but the stage got slower. Per LM
+  layer, gate|up + `k_silu_mul_bf16` + down against the fused kernel + down
+  (us, medians per call in one rocprofv3 trace each): 646 vs 705 at 226
+  rows, 504 vs 655 at 160 (one view), 490 vs 642 at GR00T N1.7's 148, 405
+  vs 433 at its 82. The fused kernel alone is within 10 us of gate|up +
+  silu at 226 and 82 rows, where its half as many, twice as long blocks take
+  as many rounds, and 81 us slower at 148-160, where the 10-fragment block
+  fits 2 per WGP (LDS): 96 blocks in 3 double rounds against 192 in 5. The
+  down GEMM after it took 15-41% longer at every size, presumably because
+  its input no longer comes last into L2 (each of down's 32-64 blocks reads
+  all of it). Two traps on the way: a loop over the two groups let the
+  compiler make every epilogue row address before the loop (256 VGPRs,
+  600-940 bytes of scratch per lane), and wrapping the shared body changed
+  the code of the other mid-T instances (33 of 40 with the loop, reordered:
+  qkv and o per call between 9% faster and 6% slower; a body function took
+  the 226-row instance from 141 to 189 VGPRs).
 
 Left to the floor: the 226-row prefix GEMMs run at 23-29 TFLOP/s with the
 weights read once (848 us a layer, against 465 at the WMMA peak and 428 for
