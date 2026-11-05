@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GR00T N1.7 on the GEAR-SONIC checkpoint, measured the way the PyTorch ROCm baseline measures its VLA (docs/roofline.md, "GEAR-SONIC checkpoint").
+"""GR00T N1.7 on the GEAR-SONIC checkpoint, measured the way the PyTorch ROCm baseline measures its VLA (docs/gr00t-sonic.md).
 
     gr00t_sonic.py inputs   [--out tests/data/gr00t_sonic]
     gr00t_sonic.py openloop --gguf G [--seeds 0,1] [--per-episode 5]

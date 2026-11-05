@@ -552,7 +552,7 @@ N1.7 fine-tuned for the Unitree G1 (`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`,
 embodiment `unitree_g1_sonic`), in PyTorch on ROCm 7.2.4 (BF16, SDPA) on a
 Ryzen AI MAX+ 395 / Radeon 8060S, the chip here. vla.cpp's converter
 (`scripts/convert_gr00t_n1_7_to_gguf.py`) turns the checkpoint into a GGUF
-whose 60 numeric keys and 1030 tensor shapes equal the libero_object one's;
+whose 58 numeric keys and 1030 tensor shapes equal the libero_object one's;
 only the embodiment mapping, processor config and statistics differ. Its
 input is one 640x480 ego view, a prompt of one to five words and a 46-d
 state; its output the first 78 of the 132 dims (a 64-d motion token, 2 x 7
@@ -613,6 +613,10 @@ python3 bench/gr00t_sonic.py timing --gguf $GR00T_SONIC_GGUF
 VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 python3 bench/gr00t_sonic.py timing --gguf $GR00T_SONIC_GGUF
 python3 bench/gr00t_sonic.py openloop --gguf $GR00T_SONIC_GGUF
 ```
+
+Every step from the download to these numbers (checksums, conversion, the
+int8 DiT weights, the preprocessing and how it was checked, per-prompt gate
+results, timing method): [gr00t-sonic.md](gr00t-sonic.md).
 
 ## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 52.9 ms measured (51.7 with int8 DiT), 28 ms floor
 

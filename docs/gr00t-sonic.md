@@ -1,0 +1,401 @@
+# GR00T N1.7 on the GEAR-SONIC checkpoint: download, conversion, int8, measurement
+
+The PyTorch ROCm baseline drives NVIDIA's GEAR-SONIC whole-body controller with a
+GR00T N1.7 checkpoint fine-tuned for the Unitree G1, and quotes the VLA's
+latency in PyTorch on ROCm on this chip. This page records how vla-hip was run
+on the same checkpoint under the same constraints, step by step, from the
+download to the numbers. The ledger entry is in
+[roofline.md](roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip);
+the code is in commit `d784211`.
+
+| | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
+|-|-----------------------------------:|--------:|
+| BF16, 4 flow steps, idle GPU p50 | 123 ms | **61.4 ms** engine, 62.4 ms observation to action |
+| BF16, 4 steps, at 5 Hz, p50 (p99) | 123 (124) ms | 65.7 (66.9) ms observation to action |
+| int8 DiT, 2 steps, idle GPU p50 | 81 ms | **36.0 ms** engine, 37.0 ms observation to action |
+| int8 DiT, 2 steps, at 5 Hz, p50 (p99) | 81 (118) ms | 40.3 (41.5) ms observation to action |
+| open-loop motion-token MSE, BF16, 4 steps | 0.0022-0.0027 | 0.00242 / 0.00269 (two noise seeds) |
+| share on the recorded FSQ grid point | ~71% | 71.4% / 70.9% |
+
+## 1. What has to match
+
+What the PyTorch ROCm baseline fixes, and where vla-hip takes it from:
+
+| constraint | the PyTorch ROCm baseline | vla-hip run |
+|------------|--------------|-------------|
+| chip | Ryzen AI MAX+ 395, Radeon 8060S (gfx1151) | the same SKU (40 CUs) |
+| checkpoint | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, BF16 | the same files, converted to a BF16 GGUF |
+| embodiment | `unitree_g1_sonic` | `VLA_GR00T_EMBODIMENT=unitree_g1_sonic` (projector slot 11) |
+| observation | one 640x480 ego view, the prompt, 46-d proprioception | frames, prompts and states of the training data, `wsagi/SONIC-VLA-BonesSeed-V2` |
+| preprocessing | Isaac-GR00T pinned to 3df8b38 | that commit's eval path, re-implemented in `bench/gr00t_sonic.py` |
+| output | 40 steps x (64-d motion token + 2 x 7 hand joints) | the first 78 of the 132 dims, unnormalized |
+| flow steps | 4; 2 in the optional configuration | 4; 2 with `VLA_HIP_STEPS=2` |
+| int8 | DiT FFN weights (Triton), optional | DiT GEMM weights, `VLA_HIP_EXPERT_I8=1` |
+| statistic | idle GPU p50; p50 / p99 of the closed loop at 2.5 and 5 Hz | engine p50 (`bench/ab.sh`); observation to action back to back and at 2.5 / 5 Hz |
+| accuracy | open-loop token MSE and FSQ match over 269 samples of 54 episodes | the same measures over 270 samples, 5 per episode |
+
+## 2. Environment
+
+| | |
+|-|-|
+| host | AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, gfx1151, 40 CUs; the OS sees 30 GiB |
+| software | Linux 7.0.0-31-generic (not PREEMPT_RT), ROCm 7.2.1 |
+| vla-hip | `d784211` (`ececb8c` plus `VLA_HIP_STEPS` for GR00T), `make HIP_ARCH=gfx1151` |
+| vla.cpp | `8b86c0c` (2026-10-19): the converter and `./vla-oracle`'s CPU engine |
+| Isaac-GR00T | `3df8b3825d67` (2026-05-07, "Add SONIC embodiment"), read for its preprocessing only |
+| Python | 3.10.20 in the LIBERO client venv copy (`.cache/libero_jepa/.venv`): numpy 1.26.4, opencv 4.10.0, pyarrow 12.0.1, av 15.1.0, safetensors 0.8.0, torch 2.9.1+cpu, transformers 5.20.2, tokenizers 0.23.3; `gguf` from vla.cpp's build tree |
+
+## 3. Download
+
+Both repositories are public; no token is needed.
+
+**Checkpoint** (`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, into
+`/home/amd/HF-MODELS/gr00t-sonic`): three BF16 shards of 2,493,353,808,
+2,485,427,600 and 1,309,388,056 bytes (5.86 GiB), and the side files the
+converter reads: `config.json`, `embodiment_id.json`, `processor_config.json`,
+`statistics.json`, `model.safetensors.index.json`,
+`experiment_cfg/dataset_statistics.json`. At ~10 MB/s the shards took about
+19 minutes.
+
+The first pass ended with the third shard at 319,205,369 bytes and curl
+returning 0, so the loop's failure check never fired. Every shard is now
+checked against the size and the `lfs.oid` (its sha256) that the Hugging Face
+tree API lists, and an incomplete one resumed with `curl -C -`:
+
+```
+69a3e112f6a926f4ab1bfb2c2604f2fb3ceef629ee6ca29aa59a98890bfc92d1  model-00001-of-00003.safetensors
+85173449264d2ded202e223f8d12455dddf1340a159d3b1e671e2db414d6ec3e  model-00002-of-00003.safetensors
+922d8f94b789b09d96acd65a4c30b4c170343669756db1d5f9256dcba9b8c175  model-00003-of-00003.safetensors
+```
+
+**Dataset** (`wsagi/SONIC-VLA-BonesSeed-V2`, LeRobot v2.1, into
+`/home/amd/HF-MODELS/sonic-vla-ds`): 117 files, 12,553,796 bytes, the total
+of the sizes the tree API lists. 54 episodes (one parquet and one H.264
+640x480 50 fps ego-view video each), 8 prompts in
+`meta/tasks.jsonl` ("dance", "do a forward lunge", "dance the macarena",
+"kick", "squat", "stand", "jump on one leg", "walk and turn around"), the
+column layout in `meta/modality.json`. The recorded motion tokens are
+multiples of 1/16 (27 distinct values in [-0.8125, 0.8125]).
+
+## 4. What the checkpoint is
+
+`config.json` is a `Gr00tN1d7` with the shapes of the libero_object
+checkpoint vla-hip already runs (section 5 compares the two GGUFs key by key):
+24-layer Qwen3-VL vision tower, 16 LM layers
+(`select_layer` 16), 4 VL self-attention layers, a 32-layer AlternateVLDiT
+(32 heads x 48), 4 flow steps, 40 actions, 256 px views (64 tokens each),
+132-wide state and action. The embodiment `unitree_g1_sonic` (id 11 in
+`embodiment_id.json`) takes:
+
+- one ego view, a single frame (`delta_indices [0]`);
+- state groups left_leg 6, right_leg 6, waist 3, left_arm 7, right_arm 7,
+  left_hand 7, right_hand 7, projected_gravity 3 (46 dims);
+- action groups motion_token 64, left_hand_joints 7, right_hand_joints 7 (78
+  dims), all absolute;
+- q01 / q99 normalization (`use_percentiles`) with clipping, from
+  `experiment_cfg/dataset_statistics.json`.
+
+## 5. Conversion to GGUF
+
+```bash
+PYTHONPATH=$VLA_CPP/build-cpu/_deps/llama-src/gguf-py $PY \
+    $VLA_CPP/scripts/convert_gr00t_n1_7_to_gguf.py --ckpt $CKPT --out $CKPT/gr00t-sonic.gguf
+```
+
+vla.cpp's converter (`scripts/convert_gr00t_n1_7_to_gguf.py`) takes a
+GR00T N1.7 snapshot directory as it is. The venv has no `gguf` module;
+vla.cpp's build tree carries llama.cpp's `gguf-py`, hence the `PYTHONPATH`.
+It wrote `gr00t-sonic.gguf` (6,292,436,096 bytes, sha256
+`a5337a3c589f424454a05a901db3738703387da8a6e338e08ac43a1a0e0e7399`) in 6 s:
+the 1030 tensors stay BF16, nothing is quantized in the file. Against
+`gr00tn1d7-libero-object.gguf` (read with gguf-py), all 58 numeric keys, the
+two architecture strings and all 1030 tensor shapes are equal; only three
+strings differ: the embodiment mapping, the processor config and the
+statistics. `use_relative_action` is 0.
+
+Both engines default to the `libero_sim` slot (id 2) and run any other
+embodiment only when told to: `VLA_GR00T_EMBODIMENT=unitree_g1_sonic` for
+`./vla-hip` and `./vla-oracle` alike. Without it they run the LIBERO
+projectors on this checkpoint without an error. `./vla-oracle` prints
+`embodiment=11` when the setting took; vla-hip prints nothing about it, so
+its runs are checked against the oracle's (section 8).
+
+## 6. int8 DiT weights and 2 flow steps
+
+There is no separate quantized file. With `VLA_HIP_EXPERT_I8=1`, vla-hip
+quantizes the DiT's GEMM weights when it loads the BF16 GGUF
+(`vk_quant_pack_i8`): weight-only int8 with one symmetric scale per output
+row, scale = max|W[n]| / 127, Q = rint(W / scale). The GEMM multiplies BF16
+activations by the int8 weights and applies the row scale (W8A16). It covers,
+in all 32 DiT layers, the self-attention Q/K/V, the cross-attention Q and K/V,
+the output projection and both FFN matrices, plus `proj_out2`. The vision
+tower, LM, VL self-attention and the embodiment MLPs stay BF16 / f32. The PyTorch ROCm baseline's optional int8 covers the DiT FFN only (Triton kernels), so the two
+int8 rows are close but not the same configuration.
+
+GR00T took its step count from the GGUF only (`num_inference_timesteps` 4).
+`VLA_HIP_STEPS=N` (1..4) now overrides it, as `VLA_HIP_STEPS` already does
+for pi0.5, mirroring vla.cpp's `{"runtime": {"num_steps": N}}`:
+
+- on the LIBERO front set with 2 steps against `./vla-oracle --config` with
+  `num_steps` 2: arm cos 0.9999985, max|Δ| 2.4e-3 (BF16); 0.9999977, 3.1e-3
+  (int8 DiT); against the 4-step reference the same output sits at cos 0.992,
+  so the override takes effect;
+- unset, the build gives the same 52 outputs as `ececb8c` bit for bit
+  (`tests/bitwise.sh`).
+
+## 7. Inputs
+
+`bench/gr00t_sonic.py` re-implements the eval path of Isaac-GR00T 3df8b38
+(`gr00t/model/gr00t_n1d7/processing_gr00t_n1d7.py`,
+`image_augmentations.py`, `gr00t/data/state_action/state_action_processor.py`,
+`gr00t/data/utils.py`), which is also what vla.cpp's client does:
+
+- **Image** (`use_albumentations`): letterbox to square with black bars
+  (640x480 to 640x640, 80 rows above and below), shortest edge to 256
+  (INTER_AREA), centre crop of int(256 x 0.95) = 243, shortest edge to 256
+  (INTER_AREA). `letter_box_transform: false` in `config.json` does not switch
+  the letterbox off: the albumentations eval transform always starts with it.
+  Frames are decoded with PyAV as rgb24.
+- **Prompt**: lower case, punctuation removed, in the Qwen3-VL chat template
+  without a generation prompt: `<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>{prompt}<|im_end|>\n`,
+  the pad expanded to 64 image tokens, 72-76 tokens in all. The template's
+  tokenizer (`nvidia/Cosmos-Reason2-2B`) is gated; the Qwen3-VL tokenizer
+  files give the same ids, checked for all 8 prompts against transformers'
+  `apply_chat_template`. The script carries the ids:
+
+  | prompt | text ids | tokens |
+  |--------|----------|-------:|
+  | dance | 98875 | 72 |
+  | do a forward lunge | 2982 264 4637 326 13884 | 76 |
+  | dance the macarena | 98875 279 8978 30527 | 75 |
+  | kick | 55793 | 72 |
+  | squat | 82 72983 | 73 |
+  | stand | 2685 | 72 |
+  | jump on one leg | 43296 389 825 2472 | 75 |
+  | walk and turn around | 19059 323 2484 2163 | 75 |
+
+- **State**: the eight groups cut out of `observation.state` (43) and
+  `observation.projected_gravity` (3) by `meta/modality.json`, concatenated
+  in the processor's order. The raw vector holds left_hand (22:29) before
+  right_arm (29:36); the processor puts left_arm, right_arm, left_hand,
+  right_hand, so the vector is built by group, not by slicing. Each value
+  maps from [q01, q99] to [-1, 1] and is clipped; where q01 = q99 it is 0.
+  The engine pads the 46 values to 132 with zeros.
+- **Actions**: dims 0-77 of the [40][132] chunk, clipped to [-1, 1] and
+  mapped back to [q01, q99] per group.
+
+`bench/gr00t_sonic.py inputs` writes one input set per prompt to
+`tests/data/gr00t_sonic/<prompt>/` (`image0.rgb` 256x256x3, `tokens.i32`,
+`state.f32` 46 values, `noise.f32` 40 x 132), from the prompt's first
+episode, halfway through the frames that leave 40 ahead: dance episode 0
+frame 228, do_a_forward_lunge 7 / 179, dance_the_macarena 14 / 667, kick
+20 / 62, squat 29 / 192, stand 36 / 55, jump_on_one_leg 40 / 230,
+walk_and_turn_around 47 / 207. The views show the training scene: a grey
+backdrop over a tiled floor, between the letterbox bars.
+
+## 8. Against vla.cpp's CPU engine
+
+`ref.f32` of each set comes from `./vla-oracle` (vla.cpp's CPU engine, BF16
+weights) with the embodiment set. All 78 dims on all 40 steps, in the
+normalized space the engines return:
+
+| prompt | BF16 cos | max\|Δ\| | int8 DiT cos | max\|Δ\| |
+|--------|---------:|---------:|-------------:|---------:|
+| dance | 0.9999996 | 1.4e-3 | 0.9999982 | 2.9e-3 |
+| dance the macarena | 0.9999992 | 2.7e-3 | 0.9999982 | 3.3e-3 |
+| do a forward lunge | 0.9999995 | 2.5e-3 | 0.9999989 | 3.3e-3 |
+| jump on one leg | 0.9999992 | 2.5e-3 | 0.9999980 | 3.3e-3 |
+| kick | 0.9999803 | 1.6e-2 | 0.9999796 | 1.6e-2 |
+| squat | 0.9999993 | 2.3e-3 | 0.9999986 | 2.9e-3 |
+| stand | 0.9999996 | 1.3e-3 | 0.9999987 | 2.6e-3 |
+| walk and turn around | 0.9999994 | 1.7e-3 | 0.9999980 | 3.8e-3 |
+
+Every set passes the GR00T gate's arm bar (cos >= 0.9999, max|Δ| <= 3e-2).
+The kick frame is the sensitive one, for BF16 and int8 alike.
+`tests/run_gate_gr00t.sh` runs these 16 checks whenever `GR00T_SONIC_GGUF`
+(default `/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf`) exists, and
+`make HIP_ARCH=gfx1151 test` passed with them.
+
+## 9. Latency
+
+### Engine: `bench/ab.sh -s gr00t-sonic`
+
+The ledgers' rule: one process per run, 30 HIP graph replays after the
+warmups, timed by the host wall clock around `vla_hip_predict` (upload of the
+preprocessed inputs, compute, download of the [40][132] chunk); 15 s idle
+before each run with no other `/dev/kfd` user; median of 3 runs. The squat
+set (73 tokens) unless noted; 2026-11-05, log
+`outputs/ab/sonic-20261105-183336.log`.
+
+| case | configuration | p50 | p95 |
+|------|---------------|----:|----:|
+| `sonic` | BF16, 4 steps | **61.37** | 61.97 |
+| `sonic_i8` | int8 DiT, 4 steps | 49.72 | 50.32 |
+| `sonic_s2` | BF16, 2 steps | 42.07 | 42.23 |
+| `sonic_s2_i8` | int8 DiT, 2 steps | **36.04** | 36.95 |
+| `sonic_t76` | BF16, 4 steps, 76 tokens (do a forward lunge) | 61.59 | 63.02 |
+
+Phases (eager calls with events at the boundaries, `--phase`): vision 9.81,
+prefix 12.21, denoise 39.44 ms (BF16, 4 steps); 9.82 / 11.68 / 14.15 ms
+(int8 DiT, 2 steps). The prompt length barely matters (73 to 76 tokens: +0.2
+ms); the 40-action DiT is two thirds of the time.
+
+### Observation to action: `bench/gr00t_sonic.py timing`
+
+One raw 640x480 frame of the squat episode (episode 29, frame 0), the prompt
+string and the raw state, through the Python binding: preprocessing,
+tokenizing, state normalization, noise (numpy), `vla_hip_predict`,
+unnormalizing the 78 dims. 10 warmup calls, then 100 calls back to back and
+60 s at each rate (150 calls at 2.5 Hz, 300 at 5 Hz), each call on an
+absolute schedule. The engine column is the engine's own time for the same
+calls (`Stats.ms_total`). In ms, p50 (p99):
+
+| configuration | rate | observation to action | engine | host work |
+|---------------|------|----------------------:|-------:|----------:|
+| BF16, 4 steps | back to back | 62.4 (66.5) | 61.5 (63.4) | 0.9 |
+| BF16, 4 steps | 2.5 Hz | 65.6 (66.7), max 66.9 | 63.9 (64.8) | 1.7 |
+| BF16, 4 steps | 5 Hz | 65.7 (66.9), max 67.1 | 64.0 (64.9) | 1.7 |
+| int8 DiT, 2 steps | back to back | 37.0 (38.6) | 36.1 (37.6) | 0.9 |
+| int8 DiT, 2 steps | 2.5 Hz | 40.2 (41.3), max 42.2 | 38.4 (39.2) | 1.8 |
+| int8 DiT, 2 steps | 5 Hz | 40.3 (41.5), max 42.0 | 38.5 (39.6) | 1.8 |
+
+Paced calls cost about 2.5 ms more in the engine and 0.8 ms more on the host
+than back-to-back ones; the GPU and the CPU sit idle 130-360 ms between
+calls (a lowered clock or cold caches would explain it; not verified). The PyTorch ROCm baseline's 5 Hz p50 equals its idle one. `taskset -c 0-7`, the cores the PyTorch ROCm baseline gives its VLA, changes nothing (BF16 at 5 Hz 65.7 (66.9); int8 DiT
+at 2 steps 40.2 (41.4)).
+
+### Against the PyTorch ROCm baseline
+
+| configuration | the PyTorch ROCm baseline | vla-hip | speedup |
+|---------------|-------------:|--------:|--------:|
+| BF16, 4 steps, idle GPU p50 | 123 (287 before its optimization) | 61.4 engine / 62.4 observation to action | 2.0x (4.7x over 287) |
+| BF16, 4 steps, 2.5 Hz, p50 (p99) | 124 (163) | 65.6 (66.7) | 1.9x |
+| BF16, 4 steps, 5 Hz, p50 (p99) | 123 (124); 30 min: 123 (177) | 65.7 (66.9) | 1.9x |
+| int8 DiT, 2 steps, idle GPU p50 | 81 | 36.0 / 37.0 | 2.25x |
+| int8 DiT, 2 steps, 5 Hz, p50 (p99) | 81 (118) | 40.3 (41.5) | 2.0x |
+
+What still differs:
+
+- **int8 scope**: the DiT FFN there, every DiT GEMM weight here (section 6).
+- **Load next to the VLA**: the PyTorch ROCm baseline's 2.5 / 5 Hz rows come from its
+  closed loop, with the WBC decoder on CPU core 14, the 1 kHz bus emulation
+  and MuJoCo on core 15 and EGL rendering on the same GPU. vla-hip's paced
+  rows run the VLA alone. Its idle-GPU p50 has no such load.
+- **Timer**: the PyTorch ROCm baseline does not say where its VLA timer starts; its
+  closed-loop rows give the rendering and observation building (3.8 ms)
+  separately, so the observation-to-action column, which starts from the
+  rendered frame, is the closer one.
+- **Software**: ROCm 7.2.4 and a PREEMPT_RT 6.18 kernel there, ROCm 7.2.1 and
+  a generic 7.0 kernel here; PyTorch BF16 with SDPA and the PyTorch ROCm baseline's fused
+  kernels there, vla-hip's HIP graph here.
+
+## 10. Open-loop accuracy
+
+The PyTorch ROCm baseline's measure: predict 40 steps from a recorded frame and compare
+the 40 x 64 motion-token values with the recorded ones, as MSE before
+snapping and as the share that lands on the recorded value once snapped to
+the 1/16 grid. `bench/gr00t_sonic.py openloop` takes 5 frames per episode
+(evenly spaced, each with 40 frames ahead), 270 samples; one noise stream per
+seed:
+
+| | noise seed 0 | seed 1 |
+|-|-------------:|-------:|
+| vla-hip BF16, 4 steps | 0.00242, 71.4% | 0.00269, 70.9% |
+| vla-hip int8 DiT, 4 steps | 0.00242, 71.3% | 0.00269, 70.9% |
+| vla-hip int8 DiT, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
+| the PyTorch ROCm baseline, BF16, 4 steps (269 samples) | 0.0022-0.0027 over repeated runs, ~71% | |
+
+The model card quotes 0.001-0.003. The PyTorch ROCm baseline's third measure, the
+deviation of the decoded joint targets (0.030 rad), needs the SONIC decoder
+and is not reproduced here.
+
+## 11. Reproduce
+
+```bash
+export VLA_CPP=/home/amd/Repo/vla.cpp CKPT=/home/amd/HF-MODELS/gr00t-sonic DS=/home/amd/HF-MODELS/sonic-vla-ds
+export GR00T_SONIC_GGUF=$CKPT/gr00t-sonic.gguf
+PY=.cache/libero_jepa/.venv/bin/python
+
+# 1. checkpoint, then sizes and sha256 against the Hugging Face tree API
+R=wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2
+for f in config.json embodiment_id.json processor_config.json statistics.json \
+         model.safetensors.index.json experiment_cfg/dataset_statistics.json \
+         model-00001-of-00003.safetensors model-00002-of-00003.safetensors model-00003-of-00003.safetensors; do
+    mkdir -p "$CKPT/$(dirname "$f")"
+    curl -sSfL --retry 5 -C - "https://huggingface.co/$R/resolve/main/$f" -o "$CKPT/$f"
+done
+curl -sfL "https://huggingface.co/api/models/$R/tree/main" | python3 -c 'import json, sys
+for e in json.load(sys.stdin):
+    if e["path"].endswith(".safetensors"): print(e["lfs"]["oid"] + "  " + e["path"])' |
+    (cd "$CKPT" && sha256sum -c -)     # on a short file: rerun the loop, curl -C - resumes
+
+# 2. dataset (every file the tree API lists)
+curl -sfL "https://huggingface.co/api/datasets/wsagi/SONIC-VLA-BonesSeed-V2/tree/main?recursive=1" |
+    python3 -c 'import json, sys
+for e in json.load(sys.stdin):
+    if e["type"] == "file": print(e["path"])' |
+    while read -r f; do
+        mkdir -p "$DS/$(dirname "$f")"
+        curl -sSfL --retry 5 "https://huggingface.co/datasets/wsagi/SONIC-VLA-BonesSeed-V2/resolve/main/$f" -o "$DS/$f"
+    done
+
+# 3. GGUF (BF16; sha256 a5337a3c... with vla.cpp 8b86c0c)
+PYTHONPATH=$VLA_CPP/build-cpu/_deps/llama-src/gguf-py $PY \
+    $VLA_CPP/scripts/convert_gr00t_n1_7_to_gguf.py --ckpt $CKPT --out $GR00T_SONIC_GGUF
+
+# 4. inputs (already in tests/data/gr00t_sonic), vla.cpp references, gate
+$PY bench/gr00t_sonic.py inputs
+for d in tests/data/gr00t_sonic/*/; do
+    VLA_GR00T_EMBODIMENT=unitree_g1_sonic ./vla-oracle --gguf $GR00T_SONIC_GGUF --inputs $d --out $d/ref.f32
+done
+tests/run_gate_gr00t.sh
+
+# 5. latency: engine, then observation to action back to back and at 2.5 / 5 Hz
+bench/ab.sh -s gr00t-sonic -w 900 ./vla-hip
+$PY bench/gr00t_sonic.py timing
+VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py timing
+taskset -c 0-7 $PY bench/gr00t_sonic.py timing --hz 0,5
+
+# 6. open-loop accuracy
+$PY bench/gr00t_sonic.py openloop
+VLA_HIP_EXPERT_I8=1 $PY bench/gr00t_sonic.py openloop
+VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
+```
+
+The Isaac-GR00T sources behind section 7 come from a blobless clone; the
+GitHub API answered 403 (unauthenticated rate limit):
+
+```bash
+git clone --filter=blob:none --no-checkout https://github.com/NVIDIA/Isaac-GR00T.git
+git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
+```
+
+## 12. Pitfalls met on the way
+
+- curl stopped the third shard at a quarter and still returned 0: check
+  every shard's size and sha256 against the tree API (section 3).
+- No embodiment setting means the LIBERO projectors and no error:
+  `VLA_GR00T_EMBODIMENT=unitree_g1_sonic` for vla-hip and vla-oracle
+  (section 5).
+- `letter_box_transform: false` does not mean no letterbox on Isaac-GR00T's
+  albumentations path (section 7).
+- The state is built by group in the processor's order, not by slicing the
+  raw 43-d vector (section 7).
+- The template's tokenizer is gated; the Qwen3-VL files give the same ids
+  (section 7).
+- The venv lacks `gguf`; vla.cpp's build tree has it (section 5).
+- The GitHub API rate-limits unauthenticated reads; a blobless clone does not
+  (section 11).
+
+## 13. Files
+
+| path | content |
+|------|---------|
+| `/home/amd/HF-MODELS/gr00t-sonic/` | the checkpoint, `expected_sha256.txt` (from the API), `sha256.txt`, `gr00t-sonic.gguf` |
+| `/home/amd/HF-MODELS/sonic-vla-ds/` | the dataset: `data/`, `videos/`, `meta/` |
+| `bench/gr00t_sonic.py` | preprocessing; `inputs`, `openloop`, `timing` |
+| `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
+| `bench/ab.sh`, set `gr00t-sonic` | the engine cases (`GR00T_SONIC_GGUF`) |
+| `tests/run_gate_gr00t.sh` | the 16 checks against vla.cpp |
+| `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA |
+| `outputs/ab/sonic-20261105-183336.log` | the `bench/ab.sh` run (not in git) |
