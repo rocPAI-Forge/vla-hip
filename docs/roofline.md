@@ -577,8 +577,15 @@ timing`, one 640x480 frame of the squat episode through the preprocessing,
 noise, `vla_hip_predict` and unnormalizing, 100 calls back to back, then 60 s
 at 2.5 and 5 Hz (2.5 Hz: 65.6 (66.7), int8 DiT at 2 steps 40.2 (41.3)).
 Paced calls cost about 3 ms more than back-to-back ones, in the engine too
-(64.0 at 5 Hz against 61.5); the PyTorch ROCm baseline's 5 Hz p50 equals its idle one.
-Pinning to cores 0-7, where the PyTorch ROCm baseline runs its VLA, changes nothing.
+(64.0 at 5 Hz against 61.5): the next call starts on an idle GPU, and the
+vision phase and the call's start take the difference. A render on the GPU
+right before the inference, as the PyTorch ROCm baseline's VLA does, wakes it and takes
+about 2 ms of that back. Next to a rebuilt closed loop's load (the decoder at
+50 Hz on core 14, a 1 kHz MuJoCo bus loop on core 15, a 640x480 EGL render
+before each inference), observation to action is 64.6 (65.6) ms at 5 Hz BF16
+and 39.1 (40.1) ms with int8 DiT at 2 steps, against the PyTorch ROCm baseline's 123 (124)
+and 81 (118). Pinning to cores 0-7, where the PyTorch ROCm baseline runs its VLA, changes
+nothing.
 
 The same outputs. Over 270 frames (5 per episode, each with 40 recorded
 frames ahead), the PyTorch ROCm baseline's open-loop measure, MSE of the 40 x 64 motion
@@ -598,10 +605,10 @@ every step: cos >= 0.99998, max|Δ| <= 1.6e-2 on the kick frame and <= 3.8e-3
 on the other seven, BF16 and int8 DiT alike.
 
 What still differs: the PyTorch ROCm baseline's int8 covers the DiT FFN only (Triton),
-vla-hip's every DiT GEMM weight. Its closed-loop rows ran next to the WBC
-decoder (CPU core 14), the 1 kHz bus emulation with MuJoCo (core 15) and EGL
-rendering on the same GPU; vla-hip's paced rows run the VLA alone. ROCm 7.2.4
-and a PREEMPT_RT 6.18 kernel there, ROCm 7.2.1 and a generic 7.0 kernel here.
+vla-hip's every DiT GEMM weight. Its closed loop is its own; the one here is
+rebuilt from public parts (`bench/gr00t_sonic_loop.py`) without its
+SCHED_FIFO, isolated cores and PM QoS. ROCm 7.2.4 and a PREEMPT_RT 6.18
+kernel there, ROCm 7.2.1 and a generic 7.0 kernel here.
 
 ```bash
 # checkpoint and dataset are public; the converter needs torch, safetensors and vla.cpp's gguf-py

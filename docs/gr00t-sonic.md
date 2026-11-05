@@ -11,9 +11,9 @@ the code is in commit `d784211`.
 | | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
 |-|-----------------------------------:|--------:|
 | BF16, 4 flow steps, idle GPU p50 | 123 ms | **61.4 ms** engine, 62.4 ms observation to action |
-| BF16, 4 steps, at 5 Hz, p50 (p99) | 123 (124) ms | 65.7 (66.9) ms observation to action |
+| BF16, 4 steps, at 5 Hz in the closed loop, p50 (p99) | 123 (124) ms | 64.6 (65.6) ms observation to action, next to a rebuilt loop's load |
 | int8 DiT, 2 steps, idle GPU p50 | 81 ms | **36.0 ms** engine, 37.0 ms observation to action |
-| int8 DiT, 2 steps, at 5 Hz, p50 (p99) | 81 (118) ms | 40.3 (41.5) ms observation to action |
+| int8 DiT, 2 steps, at 5 Hz in the closed loop, p50 (p99) | 81 (118) ms | 39.1 (40.1) ms observation to action, next to a rebuilt loop's load |
 | open-loop motion-token MSE, BF16, 4 steps | 0.0022-0.0027 | 0.00242 / 0.00269 (two noise seeds) |
 | share on the recorded FSQ grid point | ~71% | 71.4% / 70.9% |
 
@@ -44,6 +44,7 @@ What the PyTorch ROCm baseline fixes, and where vla-hip takes it from:
 | vla.cpp | `8b86c0c` (2026-10-19): the converter and `./vla-oracle`'s CPU engine |
 | Isaac-GR00T | `3df8b3825d67` (2026-05-07, "Add SONIC embodiment"), read for its preprocessing only |
 | Python | 3.10.20 in the LIBERO client venv copy (`.cache/libero_jepa/.venv`): numpy 1.26.4, opencv 4.10.0, pyarrow 12.0.1, av 15.1.0, safetensors 0.8.0, torch 2.9.1+cpu, transformers 5.20.2, tokenizers 0.23.3; `gguf` from vla.cpp's build tree |
+| closed-loop venv | 3.10.20 (`uv venv`, `.cache/sonic/loopenv`): mujoco 3.17.0, onnxruntime 1.23.2 (CPU EP), pyzmq 27.3.0, PyOpenGL 3.1.10, opencv-python-headless 5.0.0, numpy 2.2.6, pyarrow 25.0.1, av 17.1.0 |
 
 ## 3. Download
 
@@ -260,27 +261,122 @@ calls (`Stats.ms_total`). In ms, p50 (p99):
 | int8 DiT, 2 steps | 5 Hz | 40.3 (41.5), max 42.0 | 38.5 (39.6) | 1.8 |
 
 Paced calls cost about 2.5 ms more in the engine and 0.8 ms more on the host
-than back-to-back ones; the GPU and the CPU sit idle 130-360 ms between
-calls (a lowered clock or cold caches would explain it; not verified). The PyTorch ROCm baseline's 5 Hz p50 equals its idle one. `taskset -c 0-7`, the cores the PyTorch ROCm baseline gives its VLA, changes nothing (BF16 at 5 Hz 65.7 (66.9); int8 DiT
-at 2 steps 40.2 (41.4)).
+than back-to-back ones. The GPU sits idle 130-360 ms between them and the
+next call starts on an idle GPU. Split by phase (eager, BF16, 4 steps), the
+cost sits at the start of the call: vision 10.86 ms against 9.74 back to
+back, 2.1 ms outside the phases against 0.5 (input upload, first launch);
+prefix and denoise do not move (12.20 / 39.37 against 12.22 / 39.34).
+Keeping the GPU from idling removes most of it: with a separate process
+launching a one-wave kernel every 2 ms, the 5 Hz engine p50 drops from 64.2
+to 62.2 ms (back to back it costs 0.2 ms) and vision returns to 9.92 ms.
+Keeping the CPU awake instead (one busy core per CCD, the PyTorch ROCm baseline's
+workaround for package C-states without root) does not help (65.2 ms): the
+busy cores take package power and memory bandwidth. The PyTorch ROCm baseline's VLA
+renders its view on the GPU right before every inference, which wakes the
+GPU; its 5 Hz p50 equals its idle one, and vla-hip's engine comes within
+1 ms of its back-to-back time next to a render (62.5 against 61.5; next
+section). `taskset -c 0-7`, the cores the PyTorch ROCm baseline gives its
+VLA, changes nothing (BF16 at 5 Hz 65.7 (66.9); int8 DiT at 2 steps 40.2
+(41.4)).
+
+### Next to the closed loop's load: `bench/gr00t_sonic_loop.py`
+
+The PyTorch ROCm baseline's 2.5 and 5 Hz rows come from its closed loop, whose code is not
+public. `bench/gr00t_sonic_loop.py` rebuilds the loop from public parts, at
+the PyTorch ROCm baseline's rates and on its cores:
+
+| process | cores | every | work |
+|---------|-------|-------|------|
+| bus | 15 | 1 ms | the EtherCAT master emulation: read the RxPDO image, two 0.5 ms MuJoCo steps of the G1 with the drives' PD law (CSP), write the TxPDO image |
+| wbc | 14 | 20 ms | read TxPDO; the newest chunk's token for the sim time, snapped to the 1/16 grid; the decoder observation (994 values); the decoder on ONNX Runtime's CPU EP, one thread; write RxPDO |
+| vla | 0-7 | 1 / rate | snapshot TxPDO, render the 640x480 pelvis view with EGL from its own model, then `bench/gr00t_sonic.py`'s observation to action; push the chunk over ZMQ |
+| parent | 8-13 | | an elastic band on the pelvis for the whole run; the timings |
+
+The parts:
+
+- **Decoder**: `model_decoder.onnx` of `nvidia/GEAR-SONIC`, the release
+  decoder the PyTorch ROCm baseline uses (sha256 `c7241a12...`, [1, 994] in, [1, 29] out;
+  0.70 ms p50 alone on core 14).
+- **Robot**: gear_sonic's `g1_29dof_with_hand` MJCF and its 50 meshes from
+  `NVlabs/GR00T-WholeBodyControl` 1e1ec4f (43 actuated joints, qpos of 50 as
+  in the PyTorch ROCm baseline); the meshes are LFS objects, fetched from
+  `media.githubusercontent.com`.
+- **Controller**: gains, default pose, action scale and joint orders from
+  `gear_sonic_deploy`'s `policy_parameters.hpp`. The observation follows
+  `g1_deploy_onnx_ref.cpp`: the token, then 10 frames each of base angular
+  velocity, joint positions relative to the default pose, joint velocities,
+  last actions and gravity direction, oldest first, in IsaacLab order. The
+  target is default + action x scale.
+- **Scene and state**: a level pelvis camera over a grey backdrop and floor, as
+  the PyTorch ROCm baseline describes its own. The VLA builds the dataset's 43-d state
+  from the sim: the 29 body joints in IsaacLab order, then zeros.
+
+Three loads, 45 s per run, each on a quiet GPU (no other `/dev/kfd` user,
+then 15 s idle; `bench/gr00t_sonic_loop.sh`, 2026-11-05):
+
+- `none`: the VLA alone on a recorded frame;
+- `render`: it renders before each inference, without bus or wbc;
+- `full`: all four processes.
+
+Observation to action in ms, p50 (p99); the rendering and the state come
+apart (4.8 ms p50 under the full load; the PyTorch ROCm baseline gives 3.8 ms for
+rendering and observation building):
+
+| configuration | rate | the PyTorch ROCm baseline | none | render | full | speedup, full |
+|---------------|------|-------------:|-----:|-------:|-----:|--------------:|
+| BF16, 4 steps | 2.5 Hz | 124 (163) | 65.8 (67.1) | 63.8 (64.8) | 64.4 (65.5) | 1.9x |
+| BF16, 4 steps | 5 Hz | 123 (124) | 65.7 (67.3) | 63.9 (64.9) | 64.6 (65.6) | 1.9x |
+| int8 DiT, 2 steps | 2.5 Hz | | 40.1 (41.4) | 38.0 (39.0) | 38.8 (39.9) | |
+| int8 DiT, 2 steps | 5 Hz | 81 (118) | 40.1 (41.6) | 38.2 (39.1) | 39.1 (40.1) | 2.1x |
+
+What the load does:
+
+- **The render helps.** Rendering right before the inference takes about 2
+  ms off it (engine p50 64.0 to 62.4 BF16, 38.4 to 36.6 int8 DiT), because it
+  wakes the GPU first (section on paced calls above).
+- **The CPU loops cost a little.** The bus and wbc processes add 0.5-0.8 ms
+  over the render alone (engine 62.9 / 63.2 BF16, 37.4 / 37.6 int8 DiT): the
+  CPU and GPU share package power and memory bandwidth.
+- **Observation age.** The token index the wbc takes (p50) is 13 at 2.5 Hz and
+  9 at 5 Hz for BF16, 13 and 7 for int8 DiT at 2 steps. The PyTorch ROCm baseline's are 16,
+  11 and 10. Each is about (latency + half a period) / 20 ms. The max of 39
+  the script prints comes from the warm-up chunk before the first measured
+  one.
+
+The loop's own timing runs without the PyTorch ROCm baseline's SCHED_FIFO, isolated cores
+and PM QoS request (root here) on a generic kernel:
+
+- **wbc**: no 20 ms tick missed. Decoder p50 0.88-0.95 ms, p99.9 1.60-2.25
+  ms, max 4.1 ms; the PyTorch ROCm baseline's p99.9 is 1.80-2.42 ms.
+- **bus**: the work per cycle matches the PyTorch ROCm baseline's: p50 120-129 µs, p99.9
+  214-246 µs, max 362 µs, against 175 / 296 / 463 µs there. But wake-ups come
+  up to 2.8 ms late (p99.9 1.3-1.4 ms), so 63-96 of ~45,000 cycles overran
+  1 ms, where the PyTorch ROCm baseline has none.
+
+The VLA's times do not depend on that. What is still not the PyTorch ROCm baseline's loop:
+
+- **Motion**: the band holds the pelvis for the whole run, so the robot does
+  not squat or walk as in the PyTorch ROCm baseline's runs; the decoder, the PD and the
+  physics run every tick all the same (6-8 contacts, state finite).
+- **Observation building and scene**: here they are rebuilt from public
+  sources; the PyTorch ROCm baseline's own are not public.
+- **Recorder**: the PyTorch ROCm baseline's orchestrator can record an mp4 with its own
+  renderer; whether it ran during the timed runs is not said.
 
 ### Against the PyTorch ROCm baseline
 
 | configuration | the PyTorch ROCm baseline | vla-hip | speedup |
 |---------------|-------------:|--------:|--------:|
 | BF16, 4 steps, idle GPU p50 | 123 (287 before its optimization) | 61.4 engine / 62.4 observation to action | 2.0x (4.7x over 287) |
-| BF16, 4 steps, 2.5 Hz, p50 (p99) | 124 (163) | 65.6 (66.7) | 1.9x |
-| BF16, 4 steps, 5 Hz, p50 (p99) | 123 (124); 30 min: 123 (177) | 65.7 (66.9) | 1.9x |
+| BF16, 4 steps, closed loop at 2.5 Hz, p50 (p99) | 124 (163) | 64.4 (65.5) next to the rebuilt loop; 65.6 (66.7) alone | 1.9x |
+| BF16, 4 steps, closed loop at 5 Hz, p50 (p99) | 123 (124); 30 min: 123 (177) | 64.6 (65.6); 65.7 (66.9) alone | 1.9x |
 | int8 DiT, 2 steps, idle GPU p50 | 81 | 36.0 / 37.0 | 2.25x |
-| int8 DiT, 2 steps, 5 Hz, p50 (p99) | 81 (118) | 40.3 (41.5) | 2.0x |
+| int8 DiT, 2 steps, closed loop at 5 Hz, p50 (p99) | 81 (118) | 39.1 (40.1); 40.3 (41.5) alone | 2.1x |
 
 What still differs:
 
 - **int8 scope**: the DiT FFN there, every DiT GEMM weight here (section 6).
-- **Load next to the VLA**: the PyTorch ROCm baseline's 2.5 / 5 Hz rows come from its
-  closed loop, with the WBC decoder on CPU core 14, the 1 kHz bus emulation
-  and MuJoCo on core 15 and EGL rendering on the same GPU. vla-hip's paced
-  rows run the VLA alone. Its idle-GPU p50 has no such load.
+- **The loop**: rebuilt from public parts (previous section), not the PyTorch ROCm baseline's own, and without its real-time setup.
 - **Timer**: the PyTorch ROCm baseline does not say where its VLA timer starts; its
   closed-loop rows give the rendering and observation building (3.8 ms)
   separately, so the observation-to-action column, which starts from the
@@ -362,6 +458,29 @@ VLA_HIP_EXPERT_I8=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 ```
 
+The closed loop's parts and runs (section 9):
+
+```bash
+A=/home/amd/HF-MODELS/gear-sonic; mkdir -p $A/g1/meshes
+for f in model_decoder.onnx observation_config.yaml config.json; do
+    curl -sSfL --retry 5 "https://huggingface.co/nvidia/GEAR-SONIC/resolve/main/$f" -o $A/$f
+done
+mv $A/model_decoder.onnx $A/model_decoder.release.onnx
+echo "c7241a123eaa36b5d64bad19540efde93cac1ad443bd4572fd12ca99898118ed  $A/model_decoder.release.onnx" | sha256sum -c -
+W=https://github.com/NVlabs/GR00T-WholeBodyControl C=1e1ec4f5f27e6c3e03048f693bd7c60cce04afda
+G=gear_sonic/data/robot_model/model_data/g1
+git clone --filter=blob:none --no-checkout $W gr00t-wbc
+for f in g1_29dof_with_hand.xml scene_43dof.xml; do git -C gr00t-wbc show $C:$G/$f > $A/g1/$f; done
+for f in $(grep -o 'file="[^"]*"' $A/g1/g1_29dof_with_hand.xml | sed 's/file="//; s/"$//' | sort -u); do
+    curl -sSfL "https://media.githubusercontent.com/media/NVlabs/GR00T-WholeBodyControl/$C/$G/meshes/$f" \
+        -o $A/g1/meshes/$f
+done
+uv venv --python 3.10 .cache/sonic/loopenv
+VIRTUAL_ENV=.cache/sonic/loopenv uv pip install numpy opencv-python-headless mujoco onnxruntime \
+    pyzmq pyopengl pyarrow av
+PY=.cache/sonic/loopenv/bin/python bench/gr00t_sonic_loop.sh
+```
+
 The Isaac-GR00T sources behind section 7 come from a blobless clone; the
 GitHub API answered 403 (unauthenticated rate limit):
 
@@ -386,6 +505,13 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 - The venv lacks `gguf`; vla.cpp's build tree has it (section 5).
 - The GitHub API rate-limits unauthenticated reads; a blobless clone does not
   (section 11).
+- A download command that ran twice put two curls on one output file; the
+  decoder came out 86 KB longer and did not parse. Checking the sha256
+  against the tree API caught it (section 11 downloads to a new name).
+- Paced calls start on an idle GPU; a render or any other GPU work just
+  before the inference hides it (section 9).
+- gear_sonic's meshes are LFS objects; without git-lfs,
+  `media.githubusercontent.com` serves them (section 11).
 
 ## 13. Files
 
@@ -399,3 +525,6 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 | `tests/run_gate_gr00t.sh` | the 16 checks against vla.cpp |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA |
 | `outputs/ab/sonic-20261105-183336.log` | the `bench/ab.sh` run (not in git) |
+| `bench/gr00t_sonic_loop.py`, `bench/gr00t_sonic_loop.sh` | the rebuilt closed loop and its 12 runs |
+| `/home/amd/HF-MODELS/gear-sonic/` | the SONIC decoder (`model_decoder.release.onnx`), its configs, `g1/` (MJCF and meshes) |
+| `outputs/sonic/loop-20261105.log` | the closed-loop runs (not in git) |
