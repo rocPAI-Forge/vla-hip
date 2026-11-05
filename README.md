@@ -72,7 +72,7 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | SmolVLA | 1 | 267.7 ms | 35.2 ms | 32.8 ms | 7.6x / 8.2x |
 | SmolVLA | 2 | 548.4 ms | 47.1 ms | 44.5 ms | 11.7x / 12.3x |
 | pi0.5 | 2 | 1783 ms | 133.5 ms | 120.0 ms | 13.4x / 14.9x |
-| GR00T N1.7 | 2 | 537 ms | 72.5 ms | 61.4 ms | 7.4x / 8.8x |
+| GR00T N1.7 | 2 | 537 ms | 71.3 ms | 60.1 ms | 7.5x / 8.9x |
 | VLA-JEPA | 2 | 543 ms | 53.3 ms | 51.9 ms | 10.2x / 10.5x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
@@ -103,12 +103,12 @@ VLA-HWBench's Halo run and 66.4 ms in its best Thor run:
 [docs/pi05-comparison.md](docs/pi05-comparison.md#vla-hwbench-lerobot-pytorch-on-the-same-chip),
 [docs/smolvla.md](docs/smolvla.md#vs-lerobot-pytorch-on-the-same-chip-vla-hwbench).
 For GR00T N1.7, VLA-HWBench measured the authors' PyTorch on this chip at
-297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 72.5 ms
-BF16 with the 40-action chunk (61.4 ms with int8 DiT weights), against 80.7 ms
+297 ms eager and 258 ms with torch.compile (horizon 16); vla-hip takes 71.3 ms
+BF16 with the 40-action chunk (60.1 ms with int8 DiT weights), against 80.7 ms
 for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run. FlashRT has no
 GR00T N1.7 path for gfx1151, so there is no FlashRT number on this chip to
 compare with:
-[docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-725-ms-measured-614-with-int8-dit-50-ms-floor).
+[docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-713-ms-measured-601-with-int8-dit-50-ms-floor).
 
 BF16 is the default. Int8 expert weights are opt-in for all four models (for
 GR00T N1.7 and VLA-JEPA the DiT GEMM weights): action error vs CPU is ~1.6×

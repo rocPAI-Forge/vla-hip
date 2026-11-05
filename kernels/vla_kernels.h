@@ -298,13 +298,15 @@ int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
  * one contiguous range instead of VK_PACK_GROUP ranges K * 32 bytes apart.
  * Needs N % (16 * VK_PACK_GROUP) == 0. The _grp GEMMs read only this layout
  * and give the same sums as vk_gemm_packed_mid / vk_gemm_packed_ex (bf16) on
- * vk_pack_bf16 weights, bit for bit.
+ * vk_pack_bf16 weights, bit for bit. stream != 0: no other call reads P soon
+ * after (the caller does not split the rows), so up to 192 rows the weights
+ * load non-temporal; same sums.
  */
 #define VK_PACK_GROUP 4
 int vk_pack_bf16_grp(const uint16_t *W, uint16_t *P, int N, int K, hipStream_t s);
 int vk_gemm_packed_mid_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy,
                            int N, int K, int T, float beta, const float *bias, int epi,
-                           hipStream_t s);
+                           int stream, hipStream_t s);
 int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                           int K, int T, float beta, const float *bias, int epi, hipStream_t s);
 

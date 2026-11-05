@@ -354,6 +354,11 @@ which is also why the int8 expert gains only ~2.3 ms here.
 - Split-K across blocks for the T = 50 GEMMs: slower at every denoise shape
   (`VLA_HIP_KSPLIT` keeps it opt-in).
 - Deeper weight prefetch (U > 1) in the streaming kernel, NF = 2 for small N.
+- Non-temporal weight loads in the prefix's mid-T row blocks, as GR00T N1.7's
+  prefix loads them ([roofline.md](roofline.md)): 1 view 35.08 -> 34.90 ms,
+  but 2 views 46.81 -> 47.86 ms (prefix 9.80 -> 11.08) and 3 views
+  58.36 -> 59.10. Past 128 rows the packed GEMM reads the same weights again
+  for the remaining rows right after.
 - Warming the MALL with the next expert layer from a low-priority second stream:
   46 -> 52-56 ms. The prefetch blocks take CUs from the GEMMs, and the extra
   graph edges add overhead. Re-tried 2026-10-29 with 1-16 prefetch blocks

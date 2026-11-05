@@ -149,7 +149,7 @@ The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
 
-## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 72.5 ms measured (61.4 with int8 DiT), 50 ms floor
+## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 71.3 ms measured (60.1 with int8 DiT), 50 ms floor
 
 ![gr00t n1.7 roofline](img/gr00tn1d7_roofline.svg)
 
@@ -166,10 +166,10 @@ with 2 images and a task string.
 
 | part | weights (BF16) | floor | GEMMs, plan | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|------------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 15.5 ms | compute (ViT GEMMs ~71% of WMMA; f32 attention 2.9 ms) |
-| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 16.9 ms | weights and X staging (mid-T GEMMs at 150-200 GB/s) |
-| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.5 / 28.6 ms | DRAM (packed GEMMs at 191-209 GB/s) |
-| **total** | | **50.3 ms** | **62.6 ms** | **72.5 / 61.4 ms** | |
+| vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 15.4 ms | compute (ViT GEMMs ~71% of WMMA; f32 attention 2.9 ms) |
+| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 15.8 ms | weights and X staging (mid-T GEMMs at 130-190 GB/s) |
+| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.7 / 28.5 ms | DRAM (packed GEMMs at 191-209 GB/s) |
+| **total** | | **50.3 ms** | **62.6 ms** | **71.3 / 60.1 ms** | |
 
 Floor and plan: `python3 bench/roofline/roofline.py <gguf> --views 2 --measure
 tests/test_kernels` (GEMMs only; the plan column timed the prefix shapes on
@@ -177,29 +177,29 @@ warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
 iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
-tokens): 63.1 / 51.1 ms.
+tokens): 61.8 / 50.1 ms.
 
 ### Against vla.cpp's CPU engine
 
-vla-hip: `bench/ab.sh -s gr00t` on 2026-11-04 (the column-group row of the
-ledger below; phases eager with `--phase`). vla.cpp: `vla-oracle --bench 5` on
-2026-11-05, mean, 16 threads; it runs the LM, the VL layers and the DiT as one
-graph, so its prefix and denoise come as one time. Times in ms.
+vla-hip: `bench/ab.sh -s gr00t,vlajepa` on 2026-11-05 (the non-temporal row
+of the ledger below; phases eager with `--phase`). vla.cpp: `vla-oracle
+--bench 5` on 2026-11-05, mean, 16 threads; it runs the LM, the VL layers and
+the DiT as one graph, so its prefix and denoise come as one time. Times in ms.
 
 | case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
-| front | 2 | 148 | 537.5 | **72.5** | 61.4 | **7.4x** / 8.8x |
-| oneview | 1 | 82 | 284.2 | **63.1** | 51.1 | **4.5x** / 5.6x |
+| front | 2 | 148 | 537.5 | **71.3** | 60.1 | **7.5x** / 8.9x |
+| oneview | 1 | 82 | 284.2 | **61.8** | 50.1 | **4.6x** / 5.7x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
-| vision (24 ViT layers + 4 mergers) | 221.7 | 15.5 | 15.6 | 14.3x | 87.3 | 10.0 | 8.8x |
-| prefix + denoise (16 LM layers, 4 VL layers, 4 steps x 32 DiT layers) | 315.1 | 56.5 | 45.5 | 5.6x | 196.5 | 53.1 | 3.7x |
-| **sum of phases** | **536.8** | **72.0** | **61.1** | 7.5x | **283.8** | **63.0** | 4.5x |
+| vision (24 ViT layers + 4 mergers) | 221.7 | 15.4 | 15.4 | 14.4x | 87.3 | 9.8 | 8.9x |
+| prefix + denoise (16 LM layers, 4 VL layers, 4 steps x 32 DiT layers) | 315.1 | 55.5 | 44.3 | 5.7x | 196.5 | 51.9 | 3.8x |
+| **sum of phases** | **536.8** | **70.9** | **59.7** | 7.6x | **283.8** | **61.7** | 4.6x |
 
-vla-hip's prefix + denoise is 16.9 + 39.6 ms with 2 views (int8 DiT 16.9 +
-28.6) and 13.6 + 39.5 ms with 1. One view halves the CPU's vision, but the
-GPU's 40-action DiT stays at 39.5 ms, so the speedup drops to 4.5x.
+vla-hip's prefix + denoise is 15.8 + 39.7 ms with 2 views (int8 DiT 15.8 +
+28.5) and 12.6 + 39.4 ms with 1. One view halves the CPU's vision, but the
+GPU's 40-action DiT stays at about 39.5 ms, so the speedup drops to 4.6x.
 
 ### How it runs
 
@@ -210,7 +210,8 @@ GPU's 40-action DiT stays at 39.5 ms, so the speedup drops to 4.5x.
 - Prefix: LM, VL self-attention, merger and DiT cross K/V weights are packed
   at load, in groups of four column tiles (`vk_pack_bf16_grp`, below). Blocks
   of 65-192 rows run on the mid-T GEMM (`vk_gemm_packed_mid_grp`, below),
-  fewer on the weight-streaming GEMM; longer prompts split into even row
+  with non-temporal weight loads when one call takes all the rows; fewer
+  rows on the weight-streaming GEMM; longer prompts split into even row
   blocks. Per-head q / k RMSNorm and the interleaved M-RoPE in one
   kernel; causal attention in f32; the deepstack rows are scatter-added after
   LM layers 0-2.
@@ -273,6 +274,18 @@ the weight read. On cold weights at 148 rows (us, before -> after): qkv
 230 -> 222, and 75 -> 63 for the cross K/V at 128 rows. In the model the
 prefix phase drops by 0.4-0.6 ms.
 
+When one call takes all the rows (`stream` in `vk_gemm_packed_mid_grp`),
+each weight is read once, and the kernel loads it non-temporal
+(`global_load_b128 ... slc dlc`). Per call in the engine (us, rocprofv3
+medians, before -> after): at 148 rows qkv 106 -> 89, o 66 -> 64, gate|up
+304 -> 283, down 164 -> 154; at 82 rows qkv 86 -> 77, gate|up 259 -> 232,
+down 135 -> 126; VLA-JEPA's 160 rows alike. The sums are unchanged (52 of 52
+gate outputs bitwise). It does not pay where the weights are read again soon
+after: in the 226-row grid the second row block of a column group reads them
+from L2 (non-temporal there: qkv 173 -> 190 us, gate|up 370 -> 385, down
+243 -> 234), and SmolVLA's prefix reads them again for its rows past 128 (2
+views 46.8 -> 47.9 ms), so neither uses it.
+
 `vk_gemm_packed_wide` is for the ViT's 256 and 512 rows. A block of 4 waves
 owns 32 or 64 rows and 128 or 256 columns, and each wave keeps its 2x2 to
 4x4 output fragments in registers. X goes through LDS 64 columns at a time
@@ -328,14 +341,19 @@ Totals are eager up to the HIP graph row; phases are eager (`--phase`).
 | `vk_attn_f32`: two keys per score item, float2 v reads in p . v (bitwise) | 75.6 ms | 18.8 | 17.1 | 39.5 |
 | ViT GEMMs on `vk_gemm_packed_wide` (packed weights straight to registers) | 72.6 ms | 15.5 | 17.2 | 39.5 |
 | prefix weights in groups of 4 column tiles (`vk_pack_bf16_grp`, bitwise) | 72.5 ms | 15.5 | 16.9 | 39.6 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 61.4 ms | 15.6 | 16.9 | 28.6 |
+| non-temporal weight loads in the mid-T GEMM when one call takes all the rows (bitwise) | 71.3 ms | 15.4 | 15.8 | 39.7 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 60.1 ms | 15.4 | 15.8 | 28.5 |
 
 The column-group row was measured on 2026-11-04 against `653398a`, the two
 builds alternating (`bench/ab.sh -s gr00t`, median of 3). Totals went
 72.98 -> 72.45 ms with 2 views, 61.81 -> 61.42 with int8 DiT, 63.70 -> 63.05
 with 1 view and 51.82 -> 51.11 with 1 view and int8; the prefix phase went
 17.30 -> 16.86 ms. Both builds ran about 0.4 ms slower that day than in the
-session of the rows above.
+session of the rows above. The non-temporal row ran on 2026-11-05 against
+`d64f68f` (`bench/ab.sh -s gr00t,vlajepa`): 72.47 -> 71.30 ms with 2 views,
+61.27 -> 60.09 with int8 DiT, 62.72 -> 61.77 with 1 view and 51.05 -> 50.06
+with 1 view and int8; prefix 16.75 -> 15.82 ms. An earlier run of the same
+kernels gave -1.00 / -1.14 / -1.16 / -1.23 ms.
 
 With one view the vision tower ran on the default 64x128 tiles (T = 256 is
 below the T >= 512 rule), 25.3 ms for half the rows of two views; 64x64 BK
@@ -561,22 +579,24 @@ and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
 
 ### Against vla.cpp's CPU engine
 
-vla-hip: `bench/ab.sh -s vlajepa` on 2026-11-05 (the row-split row of the
-ledger below; HIP graph p50, median of 3; phases eager with `--phase`).
-vla.cpp: `vla-oracle --bench 5` on 2026-11-05, mean, 16 threads; it times
-the LM and the action head as separate graphs. Times in ms.
+vla-hip: `bench/ab.sh` on 2026-11-05, HIP graph p50, median of 3; phases
+eager with `--phase`. 2 views from the row-split row of the ledger below
+(`-s vlajepa`), which the later non-temporal weight loads left as they were;
+1 view from the non-temporal build (`-s gr00t,vlajepa`). vla.cpp:
+`vla-oracle --bench 5` on 2026-11-05, mean, 16 threads; it times the LM and
+the action head as separate graphs. Times in ms.
 
 | case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
 | front | 2 | 226 | 542.8 | **53.3** | 51.9 | **10.2x** / 10.5x |
-| oneview | 1 | 160 | 343.6 | **39.6** | 38.0 | **8.7x** / 9.0x |
+| oneview | 1 | 160 | 343.6 | **37.4** | 36.2 | **9.2x** / 9.5x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
 | vision (24 ViT layers + 4 mergers) | 219.1 | 15.6 | 15.3 | 14.1x | 109.6 | 9.8 | 11.2x |
-| prefix (28 LM layers) | 290.5 | 30.3 | 29.8 | 9.6x | 200.5 | 22.2 | 9.0x |
+| prefix (28 LM layers) | 290.5 | 30.3 | 29.8 | 9.6x | 200.5 | 20.3 | 9.9x |
 | denoise (4 steps x 16 DiT layers) | 32.1 | 6.9 | 5.6 | 4.7x | 32.8 | 6.8 | 4.8x |
-| **sum of phases** | **541.8** | **52.8** | **50.7** | 10.3x | **342.9** | **38.8** | 8.8x |
+| **sum of phases** | **541.8** | **52.8** | **50.7** | 10.3x | **342.9** | **36.9** | 9.3x |
 
 - vla-hip's prefix phase also computes the DiT's cross-attention K/V
   (about 0.3 ms), which vla.cpp does in its head graph.
@@ -605,7 +625,11 @@ The first two builds ran on 2026-11-04 in one alternating run (`bench/ab.sh
 row-split build ran on 2026-11-05 against `0211d0f`, the 16-fragment one:
 54.79 -> 53.25 ms, int8 DiT 53.35 -> 51.85, prefix 31.19 -> 30.32 ms, 1 view
 unchanged (39.3 / 39.6 ms); all 52 gate outputs bitwise unchanged. Phases are
-eager (`--phase`).
+eager (`--phase`). Non-temporal weight loads in the mid-T GEMM (GR00T N1.7's
+ledger) leave 2 views as they were, since their 226 rows run the two-block
+grid (53.29 -> 53.00 ms, int8 DiT 51.74 -> 51.79, against `d64f68f`), and
+take 1 view from 39.38 to 37.41 ms (int8 DiT 38.13 -> 36.17, prefix
+22.19 -> 20.26).
 
 The mid-T GEMM's block keeps every row's accumulators in registers, 8 VGPRs
 per 16 rows, up to 12 fragments (192 rows) in GR00T N1.7's prefix. One block
@@ -672,6 +696,9 @@ Measured and not adopted:
   the code of the other mid-T instances (33 of 40 with the loop, reordered:
   qkv and o per call between 9% faster and 6% slower; a body function took
   the 226-row instance from 141 to 189 VGPRs).
+- Non-temporal weight loads in the 226-row grid as well (us per call): qkv
+  173 -> 190, gate|up 370 -> 385, o 87 -> 86, down 243 -> 234; 0.7% slower
+  in all, as each column group's second row block reads the weights from L2.
 
 Left to the floor: the 226-row prefix GEMMs run at 23-29 TFLOP/s with the
 weights read once (848 us a layer, against 465 at the WMMA peak and 428 for

@@ -466,7 +466,8 @@ static void test_packed_mid_eq(int T, int N, int K, float beta) {
 /*
  * The _grp GEMMs on vk_pack_bf16_grp weights == vk_gemm_packed_mid (T > 64)
  * or vk_gemm_packed_ex (T <= 64, or force_packed) on vk_pack_bf16 weights,
- * bitwise, with the residual-add and GELU epilogues.
+ * bitwise, with the residual-add and GELU epilogues; the mid-T one also with
+ * stream (non-temporal weight loads).
  */
 static void test_grp(int T, int N, int K, int force_packed) {
     std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K), g((size_t)T * N);
@@ -475,27 +476,33 @@ static void test_grp(int T, int N, int K, int force_packed) {
     std::vector<float> y0((size_t)T * N), b(N);
     for (auto &v : y0) v = frand();
     for (auto &v : b) v = frand() * 0.5f;
-    uint16_t *dw = dev(w), *dx = dev(xb), *g0 = dev(g), *g1 = dev(g), *p0, *p1;
+    uint16_t *dw = dev(w), *dx = dev(xb), *g0 = dev(g), *g1 = dev(g), *g2 = dev(g), *p0, *p1;
     CK(hipMalloc(&p0, w.size() * 2));
     CK(hipMalloc(&p1, w.size() * 2));
     int rc = vk_pack_bf16(dw, p0, N, K, 0) | vk_pack_bf16_grp(dw, p1, N, K, 0);
-    float *db = dev(b), *y1 = dev(y0), *y2 = dev(y0);
+    float *db = dev(b), *y1 = dev(y0), *y2 = dev(y0), *y3 = dev(y0);
     const int mid = T > 64 && !force_packed;
+    /* grp: 0 vk_pack_bf16 weights, 1 the grouped ones, 2 grouped with stream */
     auto run = [&](const uint16_t *p, int grp, void *Y, float beta, int epi) {
         if (mid)
-            return grp ? vk_gemm_packed_mid_grp(p, dx, K, Y, N, N, K, T, beta, db, epi, 0)
+            return grp ? vk_gemm_packed_mid_grp(p, dx, K, Y, N, N, K, T, beta, db, epi, grp == 2, 0)
                        : vk_gemm_packed_mid(p, dx, K, Y, N, N, K, T, beta, db, epi, 0);
         return grp ? vk_gemm_packed_ex_grp(p, dx, K, Y, N, N, K, T, beta, db, epi, 0)
                    : vk_gemm_packed_ex(p, NULL, dx, K, Y, N, N, K, T, beta, db, epi, 0);
     };
     rc |= run(p0, 0, y1, 1.f, VK_EPI_F32) | run(p1, 1, y2, 1.f, VK_EPI_F32);
     rc |= run(p0, 0, g0, 0.f, VK_EPI_GELU_BF16) | run(p1, 1, g1, 0.f, VK_EPI_GELU_BF16);
+    rc |= run(p1, 2, y3, 1.f, VK_EPI_F32) | run(p1, 2, g2, 0.f, VK_EPI_GELU_BF16);
     CK(hipDeviceSynchronize());
     char what[96];
     snprintf(what, sizeof what, "%s_grp T=%d N=%d K=%d", mid ? "mid" : "packed_ex", T, N, K);
-    report_bitwise(what, ndiff_dev(y1, y2, y0.size()) + ndiff_dev(g0, g1, g.size()), rc);
-    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(g0)); CK(hipFree(g1)); CK(hipFree(p0));
-    CK(hipFree(p1)); CK(hipFree(db)); CK(hipFree(y1)); CK(hipFree(y2));
+    report_bitwise(what,
+                   ndiff_dev(y1, y2, y0.size()) + ndiff_dev(g0, g1, g.size()) +
+                       ndiff_dev(y1, y3, y0.size()) + ndiff_dev(g0, g2, g.size()),
+                   rc);
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(g0)); CK(hipFree(g1)); CK(hipFree(g2));
+    CK(hipFree(p0)); CK(hipFree(p1)); CK(hipFree(db)); CK(hipFree(y1)); CK(hipFree(y2));
+    CK(hipFree(y3));
 }
 
 /*
@@ -727,7 +734,7 @@ static void bench_wq(int T, int N, int K) {
             continue;
         auto run = [&](int i) {
             if (q == 7) return vk_gemm_packed_ex_grp(wg[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
-            if (q == 6) return vk_gemm_packed_mid_grp(wg[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);
+            if (q == 6) return vk_gemm_packed_mid_grp(wg[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 1, 0);
             if (q == 5) return vk_gemm_bf16_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, 0);
             if (q == 4) return vk_gemm_packed_wide(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0, 0);
             if (q == 3) return vk_gemm_packed_mid(wp[i % copies], dx, K, dy, N, N, K, T, 0.f, NULL, VK_EPI_F32, 0);

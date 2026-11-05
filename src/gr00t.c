@@ -386,7 +386,7 @@ static void lin_p(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
         const float beta = acc ? 1.f : 0.f;
         if (W->grp) {
             if (t > 64 && !vk_gemm_packed_mid_grp(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias,
-                                                  epi, m->stream))
+                                                  epi, nb == 1, m->stream))
                 continue;
             if (!vk_gemm_packed_ex_grp(W->p, xr, ldx, yr, ldy, N, K, t, beta, bias, epi,
                                        m->stream))

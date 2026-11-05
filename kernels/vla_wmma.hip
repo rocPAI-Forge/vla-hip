@@ -561,6 +561,14 @@ __device__ __forceinline__ v16s ld_v16(const uint16_t *p) {
     return r;
 }
 
+/* ld_v16's 16 bf16 through non-temporal loads (global_load_b128 slc dlc on gfx11). */
+__device__ __forceinline__ v16s ld_v16_nt(const uint16_t *p) {
+    const v4u *q = reinterpret_cast<const v4u *>(p);
+    return __builtin_bit_cast(v16s, __builtin_shufflevector(__builtin_nontemporal_load(q),
+                                                            __builtin_nontemporal_load(q + 1), 0,
+                                                            1, 2, 3, 4, 5, 6, 7));
+}
+
 /* Packed weight fragments: bf16 loads as is; int8 stays 16 bytes until the MMA. */
 template <typename WT> struct wfrag;
 template <> struct wfrag<uint16_t> {
@@ -886,8 +894,14 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
  * ks + KS, ...), and their sums are added to wave 0's in wave order, as
  * k_gemm_bf16_packed adds its KS waves'. Operands are in k order in both lane
  * halves, as there. Epilogues as k_gemm_bf16_packed's PK_F32 / PK_GELU.
+ * NTW (RH = 1, weights no other call reads soon after): weights load
+ * non-temporal, 2-17% faster per call at 82-160 rows (qkv 106 -> 89 us at
+ * 148). Not with RH > 1, where the other row blocks read each weight again
+ * from L2 (qkv and gate|up 10% and 4% slower at 226 rows), nor when another
+ * call reads the same weights right after (SmolVLA's first 128 rows, then the
+ * rest: +1.1 ms with 2 views).
  */
-template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1, int RH = 1>
+template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1, int RH = 1, bool NTW = false>
 __global__ void __launch_bounds__(NTB * KS * 32)
 k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                 void *__restrict__ Yv, int ldy, int K, int T, float beta,
@@ -945,10 +959,17 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
 #pragma unroll
     for (int v = 0; v < AV; ++v)
         ra[v] = *reinterpret_cast<const v4u *>(xg[v] + k0 * BK);
+    static_assert(!NTW || RH == 1, "row blocks share each weight through L2");
+    auto ldw = [](const uint16_t *p) {
+        if constexpr (NTW)
+            return ld_v16_nt(p);
+        else
+            return ld_v16(p);
+    };
     v16s b[PF];
 #pragma unroll
     for (int u = 0; u < PF; ++u)
-        b[u] = ld_v16(pb + wtile(u));
+        b[u] = ldw(pb + wtile(u));
 
     v8f acc[RF];
 #pragma unroll
@@ -982,7 +1003,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
                     if (f < nrf)
                         acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
                             lds_v16n(xb + (f * 16 + c) * LDK + kk), b[u], acc[f]);
-                b[u] = ld_v16(pb + wtile(ch * J + j + PF));
+                b[u] = ldw(pb + wtile(ch * J + j + PF));
             }
         }
     }
@@ -2480,7 +2501,8 @@ extern "C" int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int l
 #if VLA_HAVE_WMMA
 template <int RF, int EPI, int G = 1, int RH = 1>
 static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
-                       int K, int T, float beta, const float *bias, int cfg, hipStream_t s) {
+                       int K, int T, float beta, const float *bias, int cfg, int stream,
+                       hipStream_t s) {
     const int nt = N / 16;
     static int krot = -2;
     if (krot == -2) {
@@ -2489,32 +2511,40 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
     }
     /* column tiles are K * 32 bytes apart: rotate when that is a power of two */
     const int rot = krot >= 0 ? krot : (K & (K - 1)) == 0;
-#define MID(NTB, KS, J, PF) \
-    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G, RH> \
+#define MID(NTB, KS, J, PF, NTW) \
+    k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G, RH, NTW> \
         <<<(unsigned)(nt / NTB * RH), NTB * KS * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T, beta, \
                                                               bias, rot)
-    if constexpr (RH == 1) /* gemm_mid gives row-split grids 32-k chunks */
-        if (cfg == 2) {
-            MID(4, 2, 2, 4);
+    if constexpr (RH == 1 && G == VK_PACK_GROUP)
+        if (stream) {
+            if (cfg == 2)
+                MID(4, 2, 2, 4, true);
+            else
+                MID(4, 2, 1, 4, true);
             return;
         }
-    MID(4, 2, 1, 4);
+    if constexpr (RH == 1) /* gemm_mid gives row-split grids 32-k chunks */
+        if (cfg == 2) {
+            MID(4, 2, 2, 4, false);
+            return;
+        }
+    MID(4, 2, 1, 4, false);
 #undef MID
 }
 
 template <int RF, int G = 1, int RH = 1>
 static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                            int K, int T, float beta, const float *bias, int epi, int cfg,
-                           hipStream_t s) {
+                           int stream, hipStream_t s) {
     if (epi == VK_EPI_GELU_BF16)
-        launch_mid<RF, PK_GELU, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_GELU, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, s);
     else
-        launch_mid<RF, PK_F32, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+        launch_mid<RF, PK_F32, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, s);
 }
 
 template <int G>
 static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
-                    int T, float beta, const float *bias, int epi, hipStream_t s) {
+                    int T, float beta, const float *bias, int epi, int stream, hipStream_t s) {
     if (T <= 64 || T > 256 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     if (epi != VK_EPI_F32 && (beta != 0.0f || epi != VK_EPI_GELU_BF16))
@@ -2533,11 +2563,11 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
      */
     const int cfg = env == 1 || env == 2 ? env : N >= 12288 || K >= 8192 ? 2 : 1;
     if (T <= 128)
-        launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
     else if (T <= 160)
-        launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
     else if (T <= 192)
-        launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, s);
+        launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
     else
         /*
          * two 128-row blocks per column group in one grid (VLA-JEPA's 226
@@ -2546,7 +2576,7 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
          * gate|up 415 vs 388 us. Below 192 rows the second block's few rows
          * would stream the weights for little work (GR00T's 148: qkv 153 vs 95)
          */
-        launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, s);
+        launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, s);
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 #endif
@@ -2555,7 +2585,7 @@ extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx,
                                   int N, int K, int T, float beta, const float *bias, int epi,
                                   hipStream_t s) {
 #if VLA_HAVE_WMMA
-    return gemm_mid<1>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, s);
+    return gemm_mid<1>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 0, s);
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)bias; (void)epi; (void)s;
@@ -2565,12 +2595,12 @@ extern "C" int vk_gemm_packed_mid(const uint16_t *P, const uint16_t *X, int ldx,
 
 extern "C" int vk_gemm_packed_mid_grp(const uint16_t *P, const uint16_t *X, int ldx, void *Y,
                                       int ldy, int N, int K, int T, float beta, const float *bias,
-                                      int epi, hipStream_t s) {
+                                      int epi, int stream, hipStream_t s) {
 #if VLA_HAVE_WMMA
-    return gemm_mid<VK_PACK_GROUP>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, s);
+    return gemm_mid<VK_PACK_GROUP>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, stream, s);
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
-    (void)bias; (void)epi; (void)s;
+    (void)bias; (void)epi; (void)stream; (void)s;
     return -1;
 #endif
 }
