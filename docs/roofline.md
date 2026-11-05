@@ -525,7 +525,7 @@ GR00T N1.7 latencies above use the libero_object checkpoint.
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (vision 99.5 ms, prefill 49.8 ms,
-24.2 ms per step, horizon 16), against vla-hip's 15.5 / 16.9 / 9.9 ms (7.1
+24.2 ms per step, horizon 16), against vla-hip's 15.4 / 15.8 / 9.9 ms (7.1
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
 There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
@@ -534,8 +534,8 @@ frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
 here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
 537 ms (vision 222 ms; table above).
 
-Left to the floor: the prefix (16.9 ms against 11.1) streams its weights at
-150-200 GB/s instead of ~230. Its X staging and WMMAs alone take about as
+Left to the floor: the prefix (15.8 ms against 11.1) streams its weights at
+130-190 GB/s instead of ~230. Its X staging and WMMAs alone take about as
 long as the weight read and overlap with it only partly, so a faster weight
 stream barely helps: the column-group layout lifts the weight loads alone to
 214-233 GB/s but the prefix by only 0.4-0.6 ms. The
