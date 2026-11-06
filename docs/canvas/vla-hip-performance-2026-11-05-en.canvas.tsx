@@ -147,13 +147,24 @@ const grootRows = [
   ["VLA-HWBench · Thor · FlashRT NVFP4", "45.6", "other side 1.3× faster (than int8 DiT)"],
 ];
 
+const sonicRows = [
+  ["BF16, 4 steps, idle GPU, p50", "123 (287 before optimization)", "61.4 (engine); 62.4 (observation to action)", "vla-hip 2.0× faster"],
+  ["BF16, 4 steps, 5 Hz closed loop, p50 (p99)", "123 (124)", "64.6 (65.6)", "vla-hip 1.9× faster"],
+  ["BF16, 4 steps, 5 Hz closed loop for 30 minutes, p50 (p99)", "123 (177)", "64.7 (66.0), 9,000 calls", "vla-hip 1.9× faster (p99 2.7×)"],
+  ["int8 DiT FFN, 2 steps, idle GPU, p50", "81", "38.0 (engine; int8 for the whole DiT 36.0)", "vla-hip 2.1× faster"],
+  ["int8 DiT FFN, 2 steps, 5 Hz closed loop, p50 (p99)", "81 (118)", "40.9 (41.6)", "vla-hip 2.0× faster"],
+  ["Open-loop motion-token MSE / share on the recorded grid point", "0.0022–0.0027 / ~71%", "0.00242 / 0.00269, 71.4% / 70.9%", "same"],
+];
+
+const sonicTones: Array<"success" | undefined> = ["success", "success", "success", "success", "success", undefined];
+
 export default function VlaHipPerformance20261105En() {
   return (
     <Stack gap={20}>
       <Stack gap={6}>
         <H1>vla-hip: current performance and the platforms it is compared with (2026-11-05)</H1>
         <Text tone="secondary" size="small">
-          This machine: Strix Halo (Ryzen AI Max+ 395, Radeon 8060S, gfx1151), ROCm 7.2.1. vla-hip measured on 5862f02 with bench/ab.sh: the GPU idles for 15 s before each run, no other process has /dev/kfd open, median of 3 runs. SmolVLA, GR00T N1.7 and VLA-JEPA: p50 of 30 HIP graph replays; π0.5 has no graph path yet: p50 of 50 eagerly launched calls. The vla.cpp CPU column reuses earlier measurements (vla-oracle --bench 5, 16 threads). Numbers for other platforms come from their published results or from the FlashRT project's own run on this machine; none was remeasured here.
+          This machine: Strix Halo (Ryzen AI Max+ 395, Radeon 8060S, gfx1151), ROCm 7.2.1. vla-hip measured on 5862f02 with bench/ab.sh: the GPU idles for 15 s before each run, no other process has /dev/kfd open, median of 3 runs. SmolVLA, GR00T N1.7 and VLA-JEPA: p50 of 30 HIP graph replays; π0.5 has no graph path yet: p50 of 50 eagerly launched calls. The vla.cpp CPU column reuses earlier measurements (vla-oracle --bench 5, 16 threads). Numbers for other platforms come from their published results or from the FlashRT project's own run on this machine; none was remeasured here. Revised 2026-11-06: adds GR00T N1.7 on the GEAR-SONIC checkpoint against the PyTorch ROCm baseline; the v0.2.0 release assets are the version before this revision.
         </Text>
       </Stack>
 
@@ -165,7 +176,7 @@ export default function VlaHipPerformance20261105En() {
       </Row>
 
       <Callout tone="info" title="How to read the comparisons">
-        Every comparison reruns the other side's work: the same number of image slots, prompt tokens (padding included), denoising steps and action-chunk length. What still differs (hardware, precision, checkpoint, timer boundaries, statistic) is listed at the end of each row. Comparisons on the same gfx1151 chip (FlashRT's run on this machine, VLA-HWBench's Halo numbers) compare implementations; Thor and RTX 5090 compare platforms, hardware and precision included. The full method is in vla-hip.c's docs/pi05-comparison.md, section "Matching the work".
+        Every comparison reruns the other side's work: the same number of image slots, prompt tokens (padding included), denoising steps and action-chunk length. What still differs (hardware, precision, checkpoint, timer boundaries, statistic) is listed at the end of each row. Comparisons on the same gfx1151 chip (FlashRT's run on this machine, VLA-HWBench's Halo numbers, the PyTorch ROCm baseline) compare implementations; Thor and RTX 5090 compare platforms, hardware and precision included. The full method is in vla-hip.c's docs/pi05-comparison.md, section "Matching the work".
       </Callout>
 
       <H2>Four models: vla-hip against vla.cpp's CPU engine (same machine, same inputs)</H2>
@@ -242,8 +253,47 @@ export default function VlaHipPerformance20261105En() {
         </Stack>
       </Grid>
 
+      <Divider />
+
+      <Stack gap={20} style={{ breakBefore: "page" }}>
+        <H2>GR00T N1.7 on the GEAR-SONIC checkpoint: against the PyTorch ROCm baseline (PyTorch on the same chip model)</H2>
+        <Text tone="secondary" size="small">
+          The PyTorch ROCm baseline runs wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2 for the Unitree G1 in PyTorch (ROCm 7.2.4) on the same chip model. vla-hip runs the same checkpoint, converted to GGUF with vla.cpp's converter, on frames of its training data: one 640×480 ego view, 8 prompts, Isaac-GR00T 3df8b38's eval preprocessing; 4 denoising steps, 40 actions, 78 output dims (a 64-dim motion token and 7 per hand).
+        </Text>
+        <Grid columns="3fr 2fr" gap={24} align="start">
+          <Stack gap={8}>
+            <H3>Latency and accuracy under the same constraints (ms)</H3>
+            <Table
+              headers={["Configuration", "the PyTorch ROCm baseline (PyTorch)", "vla-hip", "Comparison"]}
+              rows={sonicRows}
+              columnAlign={["left", "right", "right", "left"]}
+              rowTone={sonicTones}
+            />
+            <Text tone="tertiary" size="small">
+              "Engine" is vla_hip_predict itself (bench/ab.sh, HIP graph p50); "observation to action" runs from the raw frame to unnormalized actions, preprocessing included, the span the PyTorch ROCm baseline times. The closed-loop rows run next to a rebuilt closed loop's load (bench/gr00t_sonic_loop.py): the bus process steps MuJoCo's G1 at 1 kHz on core 15, the WBC process runs the GEAR-SONIC decoder at 50 Hz on core 14 (ONNX Runtime, CPU), and the VLA process on cores 0–7 renders the pelvis camera with EGL before each inference. int8 covers the DiT FFN weights only (VLA_HIP_GR00T_I8_FFN=1), the PyTorch ROCm baseline's int8 scope; open-loop accuracy is BF16, 4 steps, two noise seeds. Green rows: vla-hip is faster.
+            </Text>
+          </Stack>
+          <Stack gap={8}>
+            <H3>What the runs showed</H3>
+            <Text size="small">
+              Paced calls: at 5 Hz a call takes about 2.5 ms longer than back to back, because the GPU idles between calls. Rendering a frame on the GPU just before the inference (as the PyTorch ROCm baseline's VLA does), or a separate process keeping the GPU busy, wins most of it back; keeping CPU cores busy makes it slower.
+            </Text>
+            <Text size="small">
+              Long run: over 30 minutes and 9,000 calls, p99 sits 1.3 ms above p50 and the slowest call takes 75.6 ms; the WBC missed none of its 90,005 ticks meanwhile.
+            </Text>
+            <Text size="small">
+              Against vla.cpp's CPU engine: one frame per prompt, all 78 dims; BF16, int8 DiT and int8 FFN only all pass the gate.
+            </Text>
+            <H3>What still differs</H3>
+            <Text size="small">
+              ROCm 7.2.4 and a PREEMPT_RT 6.18 kernel need sudo and a reboot; this machine still runs ROCm 7.2.1 on the stock kernel. SCHED_FIFO and PM QoS need root. The PyTorch ROCm baseline's closed-loop code is not public; the load is rebuilt from public parts at its rates and on its cores.
+            </Text>
+          </Stack>
+        </Grid>
+      </Stack>
+
       <Text tone="tertiary" size="small">
-        Sources: vla-hip.c's README, docs/smolvla.md, docs/pi05.md, docs/pi05-comparison.md and docs/roofline.md (commits 3f35829, ececb8c); VLA-HWBench: arXiv 2610.34717v2, Tables 3, 7, 9, 12, 14 and 15; FlashRT: its README and documents such as docs/thor/pi05.md, and the FlashRT project's result files from this machine (results/gfx1151_pi05_20261022/).
+        Sources: vla-hip.c's README, docs/smolvla.md, docs/pi05.md, docs/pi05-comparison.md and docs/roofline.md (commits 3f35829, ececb8c), and for the GEAR-SONIC checkpoint docs/gr00t-sonic.md (measured 2026-11-05 on commits d784211, ac29a20, 7a744a3); the PyTorch ROCm baseline v0.5's latency and accuracy tables; VLA-HWBench: arXiv 2610.34717v2, Tables 3, 7, 9, 12, 14 and 15; FlashRT: its README and documents such as docs/thor/pi05.md, and the FlashRT project's result files from this machine (results/gfx1151_pi05_20261022/).
       </Text>
     </Stack>
   );
