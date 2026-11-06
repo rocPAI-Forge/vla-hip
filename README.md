@@ -164,6 +164,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
 [VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
 
+- Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html)
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
