@@ -10,13 +10,15 @@ another Strix Halo machine: where to download each part, how to convert it,
 how to check vla-hip against vla.cpp on it, how to measure it under the PyTorch ROCm baseline's constraints, and how to run it behind Isaac-GR00T's policy-server
 protocol, with the results measured here. The generic GR00T N1.7 path (the
 LIBERO checkpoints, `vrfai/gr00tn1d7-libero-gguf`) is in
-[roofline.md](roofline.md) and does not depend on anything on this page.
+[roofline.md](roofline.md) and does not depend on anything on this page. A
+Chinese translation: [gr00t-sonic-zh.md](gr00t-sonic-zh.md).
 
 The code came in `d784211` (inputs, gate, `VLA_HIP_STEPS` for GR00T),
 `ac29a20` (the rebuilt closed loop), `7a744a3` (int8 for the DiT FFN only,
-the 30-minute runs), `bef8c69` (Isaac-GR00T's policy-server protocol, a graph
-per input geometry) and `8a45878` (the paced-call options of
-`bench/gr00t_sonic.py`), all in v0.2.0.
+the 30-minute runs) and `bef8c69` (Isaac-GR00T's policy-server protocol, a
+graph per input geometry), all in v0.2.0; `8a45878` (the paced-call options
+of `bench/gr00t_sonic.py`) and `56a4990` (the gate on its own, the path
+variables) came in v0.2.1.
 
 | | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
 |-|-----------------------------------:|--------:|
@@ -82,7 +84,8 @@ cmake -S $VLA_CPP -B $VLA_CPP/build-cpu -DCMAKE_BUILD_TYPE=Release
 cmake --build $VLA_CPP/build-cpu -j$(nproc)
 ```
 
-**vla-hip** (v0.2.0 or later), from this repository's root:
+**vla-hip** (v0.2.1 or later, which has this page's gate script and path
+variables), from this repository's root:
 
 ```bash
 make HIP_ARCH=gfx1151 VLA_CPP_DIR=$VLA_CPP -j$(nproc) vla-hip libvla_hip.so vla-oracle
