@@ -23,4 +23,5 @@ build/
 /vla-hip
 /vla-oracle
 /tests/test_kernels
+/bench/gpu_keepalive
 .DS_Store

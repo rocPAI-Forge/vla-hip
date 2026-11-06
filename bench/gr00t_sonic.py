@@ -3,7 +3,8 @@
 
     gr00t_sonic.py inputs   [--out tests/data/gr00t_sonic]
     gr00t_sonic.py openloop --gguf G [--seeds 0,1] [--per-episode 5]
-    gr00t_sonic.py timing   --gguf G [--hz 0,2.5,5] [--seconds 60]
+    gr00t_sonic.py timing   --gguf G [--hz 0,2.5,5] [--seconds 60] [--phase]
+                            [--keepalive US] [--busy-cores C,...]
 
 Model: wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2 through vla.cpp's
 scripts/convert_gr00t_n1_7_to_gguf.py, embodiment unitree_g1_sonic (this script
@@ -30,7 +31,13 @@ the recorded ones: MSE before snapping, and the share of the 40 x 64 values that
 equal the recorded value once snapped to the 1/16 grid. timing runs one
 observation to its unnormalised chunk (preprocessing, noise, vla_hip_predict,
 unnormalising) back to back (--hz 0) and at fixed rates, next to the engine's
-own time for the call.
+own time for the call. --phase makes the calls eager with events at the phase
+boundaries and adds the engine's vision, prefix and denoise times and the rest
+of the call. Side loads for paced calls: --keepalive US runs bench/gpu_keepalive
+(make HIP_ARCH=gfx1151 bench/gpu_keepalive), a one-wave kernel every US
+microseconds, so the GPU does not idle between calls; --busy-cores spins a
+process on each of those cores, the PyTorch ROCm baseline's way to keep the CPU
+package awake without root, and moves this process off them.
 """
 
 import argparse
@@ -38,6 +45,7 @@ import functools
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -168,11 +176,11 @@ def samples(ds, per_episode):
             yield ep, int(i), task, img[i], raw_state(ds, cols, i), tok[i:i + CHUNK]
 
 
-def load_model(gguf):
+def load_model(gguf, phase=False):
     os.environ.setdefault("VLA_GR00T_EMBODIMENT", EMB)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
     import vla_hip
-    return vla_hip.Model(gguf, max_views=1)
+    return vla_hip.Model(gguf, max_views=1, use_graph=not phase, phase_timing=phase)
 
 
 def observe(m, norm, task, rgb, raw, rng):
@@ -213,18 +221,59 @@ def cmd_openloop(a):
         print(f"seed {seed}: token MSE {np.mean(mse):.5f}, FSQ match {100 * np.mean(hit):.1f}%")
 
 
+SPIN = """import os
+os.sched_setaffinity(0, {{{core}}})
+parent = os.getppid()
+while os.getppid() == parent:
+    for _ in range(1 << 20):
+        pass
+"""
+
+
+def side_loads(a):
+    """The --keepalive and --busy-cores processes; each ends when this one does."""
+    procs = []
+    if a.keepalive:
+        exe = Path(__file__).with_name("gpu_keepalive")
+        if not exe.exists():
+            sys.exit(f"{exe} is missing: make HIP_ARCH=gfx1151 bench/gpu_keepalive")
+        procs.append(subprocess.Popen([str(exe), str(a.keepalive)]))
+    for c in a.busy_cores:
+        procs.append(subprocess.Popen([sys.executable, "-c", SPIN.format(core=c)]))
+    if a.busy_cores:
+        keep = os.sched_getaffinity(0) - set(a.busy_cores)
+        for t in os.listdir("/proc/self/task"):
+            os.sched_setaffinity(int(t), keep)
+    return procs
+
+
 def cmd_timing(a):
-    m, norm = load_model(a.gguf), Norm(a.stats)
+    procs = side_loads(a)
+    try:
+        timing(a)
+    finally:
+        for p in procs:
+            p.terminate()
+            p.wait()
+
+
+def timing(a):
+    m, norm = load_model(a.gguf, a.phase), Norm(a.stats)
     ep, i, task, rgb, raw, _ = next(s for s in samples(a.ds, 3) if s[2] == a.task)
     rng = np.random.default_rng(0)
     for _ in range(10):
         observe(m, norm, task, rgb, raw, rng)
+    side = ["eager with phase events" if a.phase else "HIP graph"]
+    if a.keepalive:
+        side.append(f"keepalive kernel every {a.keepalive} us")
+    if a.busy_cores:
+        side.append(f"busy cores {','.join(map(str, a.busy_cores))}")
     print(f"{task!r}: episode {ep} frame {i}, {rgb.shape[1]}x{rgb.shape[0]} view, "
-          f"{tokens(task).size} tokens, {m.num_steps} steps")
+          f"{tokens(task).size} tokens, {m.num_steps} steps, {', '.join(side)}")
     for hz in a.hz:
         n = int(a.seconds * hz) if hz else a.calls
         period, nxt = (1.0 / hz if hz else 0.0), time.perf_counter()
-        obs, eng = [], []
+        obs, eng, ph = [], [], []
         for _ in range(n):
             if period:
                 nxt += period
@@ -232,11 +281,19 @@ def cmd_timing(a):
             t0 = time.perf_counter()
             observe(m, norm, task, rgb, raw, rng)
             obs.append(1e3 * (time.perf_counter() - t0))
-            eng.append(m.last_stats.ms_total)
+            s = m.last_stats
+            eng.append(s.ms_total)
+            ph.append((s.ms_vision, s.ms_prefix, s.ms_denoise))
         p = lambda x, q: float(np.percentile(x, q))
         rate = f"{hz:g} Hz" if hz else "back to back"
-        print(f"{rate:>12}: {n} calls, observation to action p50 {p(obs, 50):.1f} p99 {p(obs, 99):.1f} "
-              f"max {max(obs):.1f} ms; engine p50 {p(eng, 50):.1f} p99 {p(eng, 99):.1f} ms")
+        line = (f"{rate:>12}: {n} calls, observation to action p50 {p(obs, 50):.1f} p99 {p(obs, 99):.1f} "
+                f"max {max(obs):.1f} ms; engine p50 {p(eng, 50):.1f} p99 {p(eng, 99):.1f} ms")
+        if a.phase:
+            ph = np.asarray(ph)
+            rest = np.asarray(eng) - ph.sum(1)
+            line += (f"; vision {p(ph[:, 0], 50):.2f} prefix {p(ph[:, 1], 50):.2f} "
+                     f"denoise {p(ph[:, 2], 50):.2f} rest {p(rest, 50):.2f} ms")
+        print(line)
 
 
 def main():
@@ -252,6 +309,9 @@ def main():
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--calls", type=int, default=100)
     ap.add_argument("--task", default="squat")
+    ap.add_argument("--phase", action="store_true")
+    ap.add_argument("--keepalive", type=int, default=0, metavar="US")
+    ap.add_argument("--busy-cores", type=lambda s: [int(x) for x in s.split(",")], default=[])
     a = ap.parse_args()
     {"inputs": cmd_inputs, "openloop": cmd_openloop, "timing": cmd_timing}[a.cmd](a)
 

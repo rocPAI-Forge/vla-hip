@@ -71,8 +71,12 @@ test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 bench: vla-hip vla-oracle
 	./bench/bench.sh
 
+# Side load for bench/gr00t_sonic.py timing --keepalive; not part of all.
+bench/gpu_keepalive: bench/gpu_keepalive.hip
+	$(HIPCC) -std=c++17 -O2 -Wall --offload-arch=$(HIP_ARCH) -o $@ $<
+
 clean:
 	rm -f vla-hip vla-oracle libvla_hip.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
-		tests/*.o tests/*.d
+		tests/*.o tests/*.d bench/gpu_keepalive
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

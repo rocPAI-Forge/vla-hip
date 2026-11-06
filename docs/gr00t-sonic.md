@@ -281,18 +281,24 @@ calls (`Stats.ms_total`). In ms, p50 (p99):
 
 Paced calls cost about 2.5 ms more in the engine and 0.8 ms more on the host
 than back-to-back ones. The GPU sits idle 130-360 ms between them and the
-next call starts on an idle GPU. Split by phase (eager, BF16, 4 steps), the
-cost sits at the start of the call: vision 10.86 ms against 9.74 back to
-back, 2.1 ms outside the phases against 0.5 (input upload, first launch);
-prefix and denoise do not move (12.20 / 39.37 against 12.22 / 39.34).
-Keeping the GPU from idling removes most of it: with a separate process
-launching a one-wave kernel every 2 ms, the 5 Hz engine p50 drops from 64.2
-to 62.2 ms (back to back it costs 0.2 ms) and vision returns to 9.92 ms.
-Keeping the CPU awake instead (one busy core per CCD, the PyTorch ROCm baseline's
+next call starts on an idle GPU. Split by phase (eager, BF16, 4 steps,
+`--phase`), the cost sits at the start of the call: vision 10.86 ms against
+9.74 back to back, 2.1 ms outside the phases against 0.5 (input upload, first
+launch); prefix and denoise do not move (12.20 / 39.37 against 12.22 /
+39.34). Keeping the GPU from idling removes most of it: with a separate
+process launching a one-wave kernel every 2 ms (`--keepalive 2000`), the 5 Hz
+engine p50 drops from 64.2 to 62.2 ms (back to back it costs 0.2 ms) and
+vision returns to 9.92 ms. Keeping the CPU awake instead (one busy core per
+CCD, `--busy-cores 0,8` with the script on cores 1-7; the PyTorch ROCm baseline's
 workaround for package C-states without root) does not help (65.2 ms): the
-busy cores take package power and memory bandwidth. The PyTorch ROCm baseline's VLA
-renders its view on the GPU right before every inference, which wakes the
-GPU; its 5 Hz p50 equals its idle one, and vla-hip's engine comes within
+busy cores take package power and memory bandwidth. These numbers came from
+a scratch probe; the options above rerun them (section 11; 2026-11-06, 150
+calls at 5 Hz each, `outputs/sonic/paced-20261106.log`): engine 64.0 at 5 Hz
+against 61.8, vision 10.46 against 9.79, 1.98 ms outside the phases against
+0.47; with the keepalive 62.2 and vision 9.82; with the busy cores 65.0.
+The PyTorch ROCm baseline's VLA renders its view on the GPU right before every
+inference, which wakes the GPU; its 5 Hz p50 equals its idle one, and
+vla-hip's engine comes within
 1 ms of its back-to-back time next to a render (62.5 against 61.5; next
 section). `taskset -c 0-7`, the cores the PyTorch ROCm baseline gives its
 VLA, changes nothing (BF16 at 5 Hz 65.7 (66.9); int8 DiT at 2 steps 40.2
@@ -514,6 +520,12 @@ $PY bench/gr00t_sonic.py timing
 VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py timing
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py timing
 taskset -c 0-7 $PY bench/gr00t_sonic.py timing --hz 0,5
+# paced calls (section 9): phases, a GPU keepalive, one busy core per CCD
+make HIP_ARCH=gfx1151 bench/gpu_keepalive
+$PY bench/gr00t_sonic.py timing --hz 0,5 --seconds 30 --phase
+$PY bench/gr00t_sonic.py timing --hz 0,5 --seconds 30 --keepalive 2000
+$PY bench/gr00t_sonic.py timing --hz 0,5 --seconds 30 --phase --keepalive 2000
+taskset -c 1-7 $PY bench/gr00t_sonic.py timing --hz 5 --seconds 30 --busy-cores 0,8
 
 # 6. open-loop accuracy
 $PY bench/gr00t_sonic.py openloop
@@ -584,7 +596,8 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 |------|---------|
 | `/home/amd/HF-MODELS/gr00t-sonic/` | the checkpoint, `expected_sha256.txt` (from the API), `sha256.txt`, `gr00t-sonic.gguf` |
 | `/home/amd/HF-MODELS/sonic-vla-ds/` | the dataset: `data/`, `videos/`, `meta/` |
-| `bench/gr00t_sonic.py` | preprocessing; `inputs`, `openloop`, `timing` |
+| `bench/gr00t_sonic.py` | preprocessing; `inputs`, `openloop`, `timing` (`--phase`, and the side loads `--keepalive`, `--busy-cores`) |
+| `bench/gpu_keepalive.hip` | the `--keepalive` side load, a one-wave kernel every N µs (`make HIP_ARCH=gfx1151 bench/gpu_keepalive`) |
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `bench/ab.sh`, set `gr00t-sonic` | the engine cases (`GR00T_SONIC_GGUF`) |
 | `tests/run_gate_gr00t.sh` | the 16 checks against vla.cpp |
@@ -594,4 +607,5 @@ git -C Isaac-GR00T show 3df8b38:gr00t/model/gr00t_n1d7/image_augmentations.py
 | `bench/gr00t_sonic_loop.py`, `bench/gr00t_sonic_loop.sh` | the rebuilt closed loop and its 12 runs |
 | `/home/amd/HF-MODELS/gear-sonic/` | the SONIC decoder (`model_decoder.release.onnx`), its configs, `g1/` (MJCF and meshes) |
 | `outputs/sonic/loop-20261105.log` | the closed-loop runs (not in git) |
+| `outputs/sonic/paced-20261106.log` | the paced-call reruns with `--phase`, `--keepalive`, `--busy-cores` (not in git) |
 | `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log` | the FFN-only and 30-minute closed-loop runs (not in git) |
