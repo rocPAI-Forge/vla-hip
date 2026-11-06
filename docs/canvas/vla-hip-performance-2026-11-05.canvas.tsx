@@ -147,24 +147,13 @@ const grootRows = [
   ["VLA-HWBench · Thor · FlashRT NVFP4", "45.6", "对方快 1.3×（对 INT8 DiT）"],
 ];
 
-const sonicRows = [
-  ["BF16，4 步，GPU 空闲，p50", "123（优化前 287）", "61.4（引擎）；62.4（观测到动作）", "vla-hip 快 2.0×"],
-  ["BF16，4 步，5 Hz 闭环，p50（p99）", "123（124）", "64.6（65.6）", "vla-hip 快 1.9×"],
-  ["BF16，4 步，5 Hz 闭环 30 分钟，p50（p99）", "123（177）", "64.7（66.0），9,000 次调用", "vla-hip 快 1.9×（p99 快 2.7×）"],
-  ["INT8 DiT FFN，2 步，GPU 空闲，p50", "81", "38.0（引擎；全部 DiT 量化为 36.0）", "vla-hip 快 2.1×"],
-  ["INT8 DiT FFN，2 步，5 Hz 闭环，p50（p99）", "81（118）", "40.9（41.6）", "vla-hip 快 2.0×"],
-  ["开环 motion token MSE / 落在录制网格点的比例", "0.0022–0.0027 / 约 71%", "0.00242 / 0.00269，71.4% / 70.9%", "一致"],
-];
-
-const sonicTones: Array<"success" | undefined> = ["success", "success", "success", "success", "success", undefined];
-
 export default function VlaHipPerformance20261105() {
   return (
     <Stack gap={20}>
       <Stack gap={6}>
         <H1>vla-hip 当前性能与对标平台（2026-11-05）</H1>
         <Text tone="secondary" size="small">
-          本机：Strix Halo（Ryzen AI Max+ 395，Radeon 8060S，gfx1151），ROCm 7.2.1。vla-hip 在 5862f02 上用 bench/ab.sh 测量：每轮前 GPU 空闲 15 秒，期间没有其他进程打开 /dev/kfd，取 3 轮中位数。SmolVLA、GR00T N1.7、VLA-JEPA 取 HIP graph 30 次重放的 p50；π0.5 还没有 graph 路径，取逐个下发 50 次调用的 p50。vla.cpp CPU 列沿用之前测得的数据（vla-oracle --bench 5，16 线程）。外部平台的数字摘自公开结果或 FlashRT 项目在本机的实测，本机没有复测。2026-11-06 修订：加入 GR00T N1.7 GEAR-SONIC 检查点对 PyTorch ROCm 基线一节；v0.2.0 发布附件是修订前的版本。
+          本机：Strix Halo（Ryzen AI Max+ 395，Radeon 8060S，gfx1151），ROCm 7.2.1。vla-hip 在 5862f02 上用 bench/ab.sh 测量：每轮前 GPU 空闲 15 秒，期间没有其他进程打开 /dev/kfd，取 3 轮中位数。SmolVLA、GR00T N1.7、VLA-JEPA 取 HIP graph 30 次重放的 p50；π0.5 还没有 graph 路径，取逐个下发 50 次调用的 p50。vla.cpp CPU 列沿用之前测得的数据（vla-oracle --bench 5，16 线程）。外部平台的数字摘自公开结果或 FlashRT 项目在本机的实测，本机没有复测。
         </Text>
       </Stack>
 
@@ -176,7 +165,7 @@ export default function VlaHipPerformance20261105() {
       </Row>
 
       <Callout tone="info" title="怎么读这些对比">
-        每个对比都按对方的工作量重跑：图像槽位数、提示词 token 数（补齐的也算）、去噪步数、动作块长度都一致。剩下的差别（硬件、精度、checkpoint、计时边界、统计口径）写在每行最后。同一颗 gfx1151 上的对比（FlashRT 本机实测、VLA-HWBench 的 Halo 数据、PyTorch ROCm 基线）比的是实现；Thor、RTX 5090 比的是平台，硬件和精度的差异都算在里面。完整口径见 vla-hip.c 的 docs/pi05-comparison.md，“Matching the work” 一节。
+        每个对比都按对方的工作量重跑：图像槽位数、提示词 token 数（补齐的也算）、去噪步数、动作块长度都一致。剩下的差别（硬件、精度、checkpoint、计时边界、统计口径）写在每行最后。同一颗 gfx1151 上的对比（FlashRT 本机实测、VLA-HWBench 的 Halo 数据）比的是实现；Thor、RTX 5090 比的是平台，硬件和精度的差异都算在里面。完整口径见 vla-hip.c 的 docs/pi05-comparison.md，“Matching the work” 一节。
       </Callout>
 
       <H2>四个模型：vla-hip 对 vla.cpp CPU（同一台机器、同一组输入）</H2>
@@ -253,47 +242,8 @@ export default function VlaHipPerformance20261105() {
         </Stack>
       </Grid>
 
-      <Divider />
-
-      <Stack gap={20} style={{ breakBefore: "page" }}>
-        <H2>GR00T N1.7 GEAR-SONIC 检查点：对 PyTorch ROCm 基线（同型号芯片上的 PyTorch）</H2>
-        <Text tone="secondary" size="small">
-          PyTorch ROCm 基线在同型号芯片上用 PyTorch（ROCm 7.2.4）跑 Unitree G1 的 wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2。vla-hip 用 vla.cpp 的转换脚本把同一检查点转成 GGUF，输入取它的训练数据：1 路 640×480 第一视角画面、8 条指令，按 Isaac-GR00T 3df8b38 的评测预处理；4 步去噪、40 个动作、输出 78 维（motion token 64 维，两只手各 7 维）。
-        </Text>
-        <Grid columns="3fr 2fr" gap={24} align="start">
-          <Stack gap={8}>
-            <H3>同口径的延迟和精度（ms）</H3>
-            <Table
-              headers={["配置", "PyTorch ROCm 基线（PyTorch）", "vla-hip", "对比"]}
-              rows={sonicRows}
-              columnAlign={["left", "right", "right", "left"]}
-              rowTone={sonicTones}
-            />
-            <Text tone="tertiary" size="small">
-              “引擎”是 vla_hip_predict 本身（bench/ab.sh，HIP graph p50）；“观测到动作”从原始画面算到反归一化的动作，含预处理，和基线的计时范围一致。闭环各行在重建的闭环负载旁测得（bench/gr00t_sonic_loop.py）：总线进程在 15 号核以 1 kHz 跑 MuJoCo G1，WBC 进程在 14 号核以 50 Hz 跑 GEAR-SONIC 解码器（ONNX Runtime CPU），VLA 进程在 0–7 号核，每次先用 EGL 渲染骨盆相机再推理。INT8 只量化 DiT 的 FFN（VLA_HIP_GR00T_I8_FFN=1），和基线的量化范围相同；开环精度为 BF16 4 步、两个噪声种子。绿色行表示 vla-hip 更快。
-            </Text>
-          </Stack>
-          <Stack gap={8}>
-            <H3>测出来的几件事</H3>
-            <Text size="small">
-              周期调用：5 Hz 比连续调用慢约 2.5 ms，原因是两次调用之间 GPU 空闲。推理前先在 GPU 上渲染一帧（基线的 VLA 就是这样），或另开进程让 GPU 保持忙碌，能拿回大部分；让 CPU 核空转反而更慢。
-            </Text>
-            <Text size="small">
-              长跑：30 分钟 9,000 次调用，p99 只比 p50 高 1.3 ms，最慢一次 75.6 ms；同期 WBC 的 90,005 个周期没有一次超时。
-            </Text>
-            <Text size="small">
-              和 vla.cpp CPU 比：8 条指令各取一帧，78 维全比，BF16、INT8 DiT、只量化 FFN 三种都过门控。
-            </Text>
-            <H3>还对不齐的地方</H3>
-            <Text size="small">
-              ROCm 7.2.4 和 PREEMPT_RT 6.18 内核需要 sudo 和重启，本机仍是 ROCm 7.2.1 和普通内核；SCHED_FIFO 和 PM QoS 需要 root。基线的闭环代码没有公开，闭环负载按基线的频率和核分配用公开组件重建。
-            </Text>
-          </Stack>
-        </Grid>
-      </Stack>
-
       <Text tone="tertiary" size="small">
-        数据出处：vla-hip.c 的 README、docs/smolvla.md、docs/pi05.md、docs/pi05-comparison.md、docs/roofline.md（提交 3f35829、ececb8c），GEAR-SONIC 检查点见 docs/gr00t-sonic.md（2026-11-05 测量，提交 d784211、ac29a20、7a744a3）；PyTorch ROCm 基线 v0.5 的延迟和精度表；VLA-HWBench 见 arXiv 2610.34717v2 表 3、7、9、12、14、15；FlashRT 见其 README 和 docs/thor/pi05.md 等文档，以及 FlashRT 项目在本机的结果文件（results/gfx1151_pi05_20261022/）。
+        数据出处：vla-hip.c 的 README、docs/smolvla.md、docs/pi05.md、docs/pi05-comparison.md、docs/roofline.md（提交 3f35829、ececb8c）；VLA-HWBench 见 arXiv 2610.34717v2 表 3、7、9、12、14、15；FlashRT 见其 README 和 docs/thor/pi05.md 等文档，以及 FlashRT 项目在本机的结果文件（results/gfx1151_pi05_20261022/）。
       </Text>
     </Stack>
   );
