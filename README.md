@@ -9,15 +9,20 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)**
-(2026-11-04): opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while
-predicting, outputs bitwise unchanged. First release
-[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0): SmolVLA,
-pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked
-in the LIBERO closed loop on all four suites. On `main` since v0.1.1:
-VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views, gated the same way;
-95-100% on the four LIBERO suites, vla.cpp's CPU engine 93.5-99.75% in the
-same harness.
+**Latest release: [v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)**
+(2026-11-05): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
+gated against vla.cpp's CPU engine like the other models and 95-100% on the
+four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness);
+GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 in 61.4 ms, against
+123 ms for PyTorch on this chip, also behind Isaac-GR00T's policy-server
+protocol; GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T
+N1.7 give v0.1.1's outputs bit for bit. Earlier:
+[v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)
+(opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting) and
+the first release,
+[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0):
+SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine
+and checked in the LIBERO closed loop on all four suites.
 
 ## On the robot: LIBERO-10 against the clock
 
@@ -48,14 +53,14 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ## Scope
 
-| Item | v0.1.1, and `main` |
+| Item | v0.2.0 |
 |------|--------|
-| Models | SmolVLA, pi0.5, GR00T N1.7; VLA-JEPA on `main` |
+| Models | SmolVLA, pi0.5, GR00T N1.7 (LIBERO and GEAR-SONIC checkpoints), VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
-| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero` |
+| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero`; GEAR-SONIC: `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2` through vla.cpp's converter ([docs/gr00t-sonic.md](docs/gr00t-sonic.md#5-conversion-to-gguf)) |
 | Precision | BF16; opt-in int8 (W8A16) action-expert / DiT weights |
 | Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 vs vla.cpp's CPU engine (`make HIP_ARCH=gfx1151 test`) |
-| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol |
+| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, servers for vla.cpp's `vla-server` protocol and for Isaac-GR00T's policy-server protocol (GR00T N1.7) |
 
 Limits: one observation per call (no batching); pi0.5 launches its kernels
 eagerly (a HIP graph would save at most ~0.5 ms there); LIBERO's success
