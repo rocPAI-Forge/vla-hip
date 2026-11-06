@@ -10,7 +10,7 @@ Correctness oracle and GGUF packaging stay with
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
 **Latest release: [v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)**
-(2026-11-05): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
+(2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
 gated against vla.cpp's CPU engine like the other models and 95-100% on the
 four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness);
 GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 in 61.4 ms, against
