@@ -322,19 +322,18 @@ def pct(x, q):
 
 
 def main():
+    sys.path.insert(0, str(HERE))
+    import gr00t_sonic as gs
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hz", type=float, default=5.0)
     ap.add_argument("--seconds", type=float, default=45.0)
     ap.add_argument("--load", choices=("full", "render", "none"), default="full")
     ap.add_argument("--task", default="squat")
-    ap.add_argument("--gguf", type=Path, default=Path("/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf"))
-    ap.add_argument("--stats", type=Path,
-                    default=Path("/home/amd/HF-MODELS/gr00t-sonic/experiment_cfg/dataset_statistics.json"))
-    ap.add_argument("--ds", type=Path, default=Path("/home/amd/HF-MODELS/sonic-vla-ds"))
+    ap.add_argument("--gguf", type=Path, default=gs.GGUF)
+    ap.add_argument("--stats", type=Path, default=gs.STATS)
+    ap.add_argument("--ds", type=Path, default=gs.DS)
     a = ap.parse_args()
     os.sched_setaffinity(0, set(range(8, 14)))
-    sys.path.insert(0, str(HERE))
-    import gr00t_sonic as gs
     stand = next(s for s in gs.samples(a.ds, 1) if s[2] == "stand")[5][0]
     shm = shared_memory.SharedMemory(create=True, size=235 * 8)
     arr = np.ndarray((235,), np.float64, shm.buf)

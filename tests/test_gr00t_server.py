@@ -3,6 +3,9 @@
 
     python tests/test_gr00t_server.py [--gguf G] [--tokenizer DIR] [--port 5599]
 
+Defaults: GR00T_SONIC_GGUF and the paths of bench/gr00t_sonic.py; SONIC_TOKENIZER,
+a directory with Qwen3-VL's tokenizer.json.
+
 Computes two dataset frames' actions in-process the way bench/gr00t_sonic.py does
 (the state rounded to float32, as Isaac-GR00T's interface carries it), frees the
 model, then asks the server through Isaac-GR00T's wire protocol (msgpack-numpy
@@ -12,6 +15,7 @@ the flat form; kill. The actions must match bit for bit.
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -48,13 +52,13 @@ def start(args, flat):
 
 
 def main():
+    import gr00t_sonic as gs
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gguf", default="/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf")
-    ap.add_argument("--tokenizer", default=str(ROOT / ".cache/cosmos_r2_tok"))
+    ap.add_argument("--gguf", default=str(gs.GGUF))
+    ap.add_argument("--tokenizer", default=os.environ.get("SONIC_TOKENIZER", str(ROOT / ".cache/cosmos_r2_tok")))
     ap.add_argument("--port", type=int, default=5599)
     args = ap.parse_args()
     import zmq
-    import gr00t_sonic as gs
 
     picked = {}
     for s in gs.samples(gs.DS, 2):

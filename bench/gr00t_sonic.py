@@ -10,6 +10,9 @@ Model: wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2 through vla.cpp's
 scripts/convert_gr00t_n1_7_to_gguf.py, embodiment unitree_g1_sonic (this script
 sets VLA_GR00T_EMBODIMENT; the vla-hip and vla-oracle CLIs need it set by hand).
 Data: wsagi/SONIC-VLA-BonesSeed-V2, 54 episodes, one 640x480 ego view at 50 fps.
+Paths: SONIC_CKPT (the checkpoint directory), SONIC_DS (the dataset) and
+GR00T_SONIC_GGUF (default $SONIC_CKPT/gr00t-sonic.gguf), or --stats / --ds /
+--gguf.
 Observations follow the eval path of Isaac-GR00T 3df8b38, the commit that added
 the embodiment and the one the PyTorch ROCm baseline pins; vla.cpp's client does the same:
 
@@ -25,7 +28,7 @@ the embodiment and the one the PyTorch ROCm baseline pins; vla.cpp's client does
 
 inputs writes one input set per prompt, from its first episode, halfway through
 the frames that leave 40 ahead; ref.f32 comes from ./vla-oracle (REGEN=1
-tests/run_gate_gr00t.sh). openloop predicts --per-episode frames of every
+tests/run_gate_gr00t_sonic.sh). openloop predicts --per-episode frames of every
 episode that leave a full 40-frame horizon and compares the motion tokens with
 the recorded ones: MSE before snapping, and the share of the 40 x 64 values that
 equal the recorded value once snapped to the 1/16 grid. timing runs one
@@ -52,8 +55,10 @@ from pathlib import Path
 
 import numpy as np
 
-DS = Path("/home/amd/HF-MODELS/sonic-vla-ds")
-STATS = Path("/home/amd/HF-MODELS/gr00t-sonic/experiment_cfg/dataset_statistics.json")
+CKPT = Path(os.environ.get("SONIC_CKPT", "/home/amd/HF-MODELS/gr00t-sonic"))
+DS = Path(os.environ.get("SONIC_DS", "/home/amd/HF-MODELS/sonic-vla-ds"))
+STATS = CKPT / "experiment_cfg/dataset_statistics.json"
+GGUF = Path(os.environ.get("GR00T_SONIC_GGUF", CKPT / "gr00t-sonic.gguf"))
 EMB = "unitree_g1_sonic"
 EDGE, CROP = 256, 0.95
 CHUNK, MAX_DIM, ACT = 40, 132, 78
@@ -301,7 +306,7 @@ def main():
     ap.add_argument("cmd", choices=("inputs", "openloop", "timing"))
     ap.add_argument("--ds", type=Path, default=DS)
     ap.add_argument("--stats", type=Path, default=STATS)
-    ap.add_argument("--gguf", type=Path, default=Path("/home/amd/HF-MODELS/gr00t-sonic/gr00t-sonic.gguf"))
+    ap.add_argument("--gguf", type=Path, default=GGUF)
     ap.add_argument("--out", type=Path, default=Path("tests/data/gr00t_sonic"))
     ap.add_argument("--per-episode", type=int, default=5)
     ap.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
