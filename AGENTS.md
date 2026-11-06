@@ -78,15 +78,25 @@ Examples: SmolVLA in `docs/smolvla.md`, GR00T N1.7 and VLA-JEPA in
 input sets in `tests/bitwise.sh` and `bench/ab.sh`, and a `build_<arch>()` in
 `bench/roofline/roofline.py`.
 
+Performance history: the numbers the ledgers and reports quote come from
+sessions recorded in `docs/perf/history.csv`, one row per number.
+`python3 bench/perf_history.py record outputs/ab/<log>` adds a `bench/ab.sh`
+session (the log names the build), `add` a number measured otherwise
+(vla.cpp's CPU time, a LIBERO count), and `report` regenerates
+`docs/perf/history.md`. A new `bench/ab.sh` case gets a row in `CASES` of
+`bench/perf_history.py`. Other platforms' numbers go to `docs/perf/external.csv` with their
+source. A dated report (`docs/perf/vla-hip-performance-<date>*`) is not edited
+once published; new numbers get a new date.
+
 ## Releases
 
 A published tag is not moved. Later changes go into the next version: a
 patch (v0.2.1) for documents, tests, bench scripts and opt-in options that
 leave the default outputs bitwise; a minor (v0.3.0) for new models, new
 interfaces or a numeric change on a default path. On the commit that gets
-the tag: clean build, `make HIP_ARCH=gfx1151 test`, and `tests/bitwise.sh`
-against a build of the previous tag; the release notes say which outputs
-stayed bitwise.
+the tag: clean build, `make HIP_ARCH=gfx1151 test`, `tests/bitwise.sh`
+against a build of the previous tag, and a `bench/ab.sh` session recorded in
+`docs/perf/history.csv`; the release notes say which outputs stayed bitwise.
 
 ## Layout (planned)
 

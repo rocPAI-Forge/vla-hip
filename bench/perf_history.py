@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Performance history: docs/perf/history.csv and the page made from it.
+
+    perf_history.py record LOG [--lab A] [--commit C] [--date D] [--replace]
+    perf_history.py add --engine E --commit C --date D --case CASE --metric M --value V
+                        --method TEXT --source TEXT [--precision P] [--unit U]
+    perf_history.py report
+
+record reads a bench/ab.sh log, takes the median over its rounds of each
+case's numbers for one of its builds (--lab, A by default), the way ab.sh's
+summary does, leaving out runs that started next to another /dev/kfd user,
+and appends one row per number to docs/perf/history.csv. The build's version
+comes from the log's "# A = BIN (version)" line; older logs need --commit.
+The gr00t-sonic set is left out: GR00T N1.7's GEAR-SONIC checkpoint keeps its
+numbers in docs/gr00t-sonic.md. A number already in the file (same date,
+engine, commit, case, precision and metric) is refused unless --replace.
+
+add appends one number measured some other way, such as vla.cpp's CPU time
+(`vla-oracle --bench 5`) or a LIBERO success count.
+
+report writes docs/perf/history.md: the sessions, then for each model the
+end-to-end p50 of every workload per session with the change from the
+previous one, the vla.cpp CPU baseline, and the phase split.
+
+Every case of bench/ab.sh's generic sets has a row in CASES; a new case needs
+one there too.
+"""
+
+import argparse
+import csv
+import re
+import statistics as st
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CSV = ROOT / "docs/perf/history.csv"
+MD = ROOT / "docs/perf/history.md"
+FIELDS = ["date", "engine", "commit", "version", "model", "case", "cameras", "tokens", "steps",
+          "actions", "precision", "metric", "value", "unit", "method", "rocm", "source"]
+MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA"]
+
+# case: model, cameras, token ids fed to vla-hip, flow steps, actions
+CASES = {
+    "smol_1v": ("SmolVLA", 1, 6, 10, 50),
+    "smol_2v": ("SmolVLA", 2, 11, 10, 50),
+    "smol_3v": ("SmolVLA", 3, 48, 10, 50),
+    "pi05_10x50": ("pi0.5", 2, 50, 10, 50),
+    "pi05_10x10": ("pi0.5", 2, 50, 10, 10),
+    "pi05_t13_10x10": ("pi0.5", 2, 13, 10, 10),
+    "pi05_t62_10x10": ("pi0.5", 2, 62, 10, 10),
+    "pi05_t144_10x10": ("pi0.5", 2, 144, 10, 10),
+    "pi05_t144_10x50": ("pi0.5", 2, 144, 10, 50),
+    "pi05_t200_10x10": ("pi0.5", 2, 200, 10, 10),
+    "pi05_3v_t200_10x50": ("pi0.5", 3, 200, 10, 50),
+    "pi05_5s_10x10": ("pi0.5", 2, 50, 5, 10),
+    "pi05_t144_5s_10x10": ("pi0.5", 2, 144, 5, 10),
+    "gr00t_2v": ("GR00T N1.7", 2, 148, 4, 40),
+    "gr00t_1v": ("GR00T N1.7", 1, 82, 4, 40),
+    "vlajepa_2v": ("VLA-JEPA", 2, 226, 4, 7),
+    "vlajepa_1v": ("VLA-JEPA", 1, 160, 4, 7),
+}
+
+
+def rel(p):
+    return p.relative_to(ROOT) if p.is_relative_to(ROOT) else p
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True).stdout.strip()
+
+
+def describe(commit):
+    return git("describe", "--tags", "--always", commit) or commit
+
+
+def case_info(name):
+    """(base case, precision, phases?) of an ab.sh case name; KeyError for an unknown one."""
+    phases = name.endswith("_phase")
+    base = name[:-len("_phase")] if phases else name
+    i8 = base.endswith("_i8")
+    base = base[:-len("_i8")] if i8 else base
+    if base not in CASES:
+        raise KeyError(name)
+    return base, "int8" if i8 else "bf16", phases
+
+
+def row(**kw):
+    base = kw.pop("base")
+    model, cams, toks, steps, acts = CASES[base]
+    return {"model": model, "case": base, "cameras": cams, "tokens": toks, "steps": steps, "actions": acts, **kw}
+
+
+def load():
+    if not CSV.exists():
+        return []
+    with open(CSV, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def save(rows):
+    metrics = ["p50", "p95", "mean", "min", "vision", "prefix", "denoise", "prefix+denoise"]
+    rows = sorted(rows, key=lambda r: (r["date"], r["engine"] != "vla-hip", r["engine"], MODELS.index(r["model"]),
+                                       list(CASES).index(r["case"]), r["precision"],
+                                       metrics.index(r["metric"]) if r["metric"] in metrics else 99, r["metric"]))
+    CSV.parent.mkdir(parents=True, exist_ok=True)
+    with open(CSV, "w", newline="") as f:
+        w = csv.DictWriter(f, FIELDS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def key(r):
+    return r["date"], r["engine"], r["commit"], r["case"], r["precision"], r["metric"]
+
+
+def merge(new, replace):
+    rows = load()
+    keys = {key(r) for r in new}
+    clash = [r for r in rows if key(r) in keys]
+    if clash and not replace:
+        sys.exit(f"{len(clash)} rows of this session are in {CSV.name} already; --replace to overwrite them")
+    rows = [r for r in rows if r not in clash] + new
+    save(rows)
+    return len(new)
+
+
+def cmd_record(a):
+    text = Path(a.log).read_text().splitlines()
+    head = [l for l in text if l.startswith("#")]
+    date = a.date or next((m.group(1) for l in head if (m := re.search(r"(\d{4}-\d{2}-\d{2})T", l))), None)
+    if not date:
+        sys.exit("no date in the log's header; pass --date")
+    idle = next((m.group(1) for l in head if (m := re.search(r"idle[= ](\d+) ?s", l))), "?")
+    rocm = a.rocm or next((m.group(1) for l in head if (m := re.search(r"\brocm=(\S+)", l))), "")
+    version = next((m.group(1) for l in head if (m := re.match(rf"# {a.lab} = \S+ \((\S+)\)", l))), None)
+    if a.commit:
+        commit, version = a.commit, describe(a.commit)
+    elif version and version != "unknown":
+        m = re.search(r"-g([0-9a-f]+)", version)
+        commit = m.group(1) if m else version.removesuffix("-dirty")
+        commit = git("rev-parse", "--short", commit) or commit
+    else:
+        sys.exit(f"no version for build {a.lab} in the log's header; pass --commit")
+    if version.endswith("-dirty"):
+        print(f"warning: build {a.lab} came from a tree with uncommitted changes ({version})", file=sys.stderr)
+    runs, rounds, busy = {}, 0, 0
+    for l in text:
+        m = re.match(r"^(\S+) ([AB]) r(\d+) (.*)$", l)
+        if not m or m.group(2) != a.lab:
+            continue
+        rounds = max(rounds, int(m.group(3)))
+        if "kfd busy" in m.group(4):
+            busy += 1
+            continue
+        vals = {k: float(v) for k, v in re.findall(r"\b(p50|p95|vision|prefix|denoise)=([0-9.]+)", m.group(4))}
+        if vals:
+            runs.setdefault(m.group(1), []).append(vals)
+    new, skipped = [], []
+    for name, rs in runs.items():
+        if name.startswith("sonic"):
+            continue
+        try:
+            base, prec, phases = case_info(name)
+        except KeyError:
+            sys.exit(f"case {name} is not in CASES of {Path(__file__).name}; add it")
+        pi05 = base.startswith("pi05")
+        how = ("eager, 20 calls, events at the phase boundaries" if phases else
+               "eager, 50 calls" if pi05 else "HIP graph, 30 replays")
+        method = f"bench/ab.sh: {how}; median of {len(rs)} runs, {idle} s idle before each"
+        for k in (["vision", "prefix", "denoise"] if phases else ["p50", "p95"]):
+            xs = [r[k] for r in rs if k in r]
+            if not xs:
+                skipped.append(f"{name}:{k}")
+                continue
+            new.append(row(base=base, date=date, engine="vla-hip", commit=commit, version=version, precision=prec,
+                           metric=k, value=f"{st.median(xs):.2f}", unit="ms", method=method, rocm=rocm,
+                           source=str(rel(Path(a.log).resolve()))))
+    if busy:
+        print(f"note: left out {busy} run(s) that started next to another /dev/kfd user", file=sys.stderr)
+    if skipped:
+        print(f"note: no value for {', '.join(skipped)}", file=sys.stderr)
+    n = merge(new, a.replace)
+    print(f"{rel(CSV)}: {n} rows from {a.log} ({date}, {version}, {rounds} rounds)")
+
+
+def cmd_add(a):
+    base, prec, _ = case_info(a.case)
+    r = row(base=base, date=a.date, engine=a.engine, commit=a.commit,
+            version=describe(a.commit) if a.engine == "vla-hip" else a.commit, precision=a.precision or prec,
+            metric=a.metric, value=a.value, unit=a.unit, method=a.method, rocm=a.rocm, source=a.source)
+    merge([r], a.replace)
+    print(f"{rel(CSV)}: {a.engine} {a.case} {a.metric} {a.value} {a.unit} ({a.date})")
+
+
+def workload(model, r):
+    cams = int(r["cameras"])
+    if model == "SmolVLA":
+        what = f"{cams} camera{'s' * (cams > 1)}, prompt padded to 48"
+    elif model == "pi0.5":
+        what = f"{cams} image slots, {r['tokens']} tokens"
+    else:
+        what = f"{cams} view{'s' * (cams > 1)}, {r['tokens']} tokens"
+    return f"{what}, {r['steps']} steps x {r['actions']}"
+
+
+def cmd_report(a):
+    rows = load()
+    hip = [r for r in rows if r["engine"] == "vla-hip"]
+    sessions = sorted({(r["date"], r["version"]) for r in hip})
+    label = {s: f"{s[0]} {s[1]}" for s in sessions}
+    out = ["# Performance history", "",
+           "Generated by `bench/perf_history.py report` from [history.csv](history.csv) (one row per "
+           "number); do not edit by hand. `bench/perf_history.py record` adds a `bench/ab.sh` session, "
+           "`add` a number measured otherwise. Other platforms' numbers are in [external.csv](external.csv); "
+           "the dated reports (`vla-hip-performance-<date>`) are snapshots of the same data.", "",
+           "Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median of the "
+           "session's runs; token counts are the ids fed to vla-hip (SmolVLA pads its prompt to 48).", "",
+           "## Sessions", "", "| date | build | ROCm | runs | source |", "|------|-------|------|------|--------|"]
+    for s in sessions:
+        rs = [r for r in hip if (r["date"], r["version"]) == s]
+        m = re.search(r"median of (\d+) runs", rs[0]["method"])
+        out.append(f"| {s[0]} | `{s[1]}` | {rs[0]['rocm'] or '?'} | {m.group(1) if m else '?'} | "
+                   f"{', '.join(sorted({'`' + r['source'] + '`' for r in rs}))} |")
+    for model in MODELS:
+        mrows = [r for r in rows if r["model"] == model]
+        if not mrows:
+            continue
+        out += ["", f"## {model}", ""]
+        e2e = [r for r in mrows if r["engine"] == "vla-hip" and r["metric"] == "p50"]
+        keys = sorted({(r["case"], r["precision"]) for r in e2e}, key=lambda k: (list(CASES).index(k[0]), k[1]))
+        ss = [s for s in sessions if any((r["date"], r["version"]) == s for r in e2e)]
+        out.append("| workload | precision | " + " | ".join(label[s] for s in ss) + " | change |")
+        out.append("|----------|-----------|" + "------:|" * len(ss) + "-------:|")
+        for case, prec in keys:
+            vals = {(r["date"], r["version"]): float(r["value"]) for r in e2e if (r["case"], r["precision"]) == (case, prec)}
+            seq = [vals.get(s) for s in ss]
+            have = [v for v in seq if v is not None]
+            chg = f"{100 * (have[-1] / have[-2] - 1):+.1f}%" if len(have) > 1 else ""
+            r0 = next(r for r in e2e if r["case"] == case)
+            out.append(f"| {workload(model, r0)} | {prec} | " +
+                       " | ".join(f"{v:.2f}" if v is not None else "" for v in seq) + f" | {chg} |")
+        cpu = [r for r in mrows if r["engine"] != "vla-hip"]
+        if cpu:
+            out += ["", "vla.cpp CPU, 16 threads:", "",
+                    "| workload | metric | value | date | vla.cpp | method |", "|----------|--------|------:|------|---------|--------|"]
+            order = ["mean", "min", "vision", "prefix", "denoise", "prefix+denoise"]
+            for r in sorted(cpu, key=lambda r: (list(CASES).index(r["case"]),
+                                                order.index(r["metric"]) if r["metric"] in order else 99, r["date"])):
+                out.append(f"| {workload(model, r)} | {r['metric']} | {float(r['value']):.1f} | {r['date']} | "
+                           f"`{r['commit']}` | {r['method']} |")
+        ph = [r for r in mrows if r["engine"] == "vla-hip" and r["metric"] in ("vision", "prefix", "denoise")]
+        if ph:
+            last = max((r["date"], r["version"]) for r in ph)
+            out += ["", f"Phases, {label[last]} (eager, events at the phase boundaries):", "",
+                    "| workload | precision | vision | prefix | denoise |", "|----------|-----------|-------:|-------:|--------:|"]
+            pk = sorted({(r["case"], r["precision"]) for r in ph if (r["date"], r["version"]) == last},
+                        key=lambda k: (list(CASES).index(k[0]), k[1]))
+            for case, prec in pk:
+                v = {r["metric"]: float(r["value"]) for r in ph
+                     if (r["date"], r["version"]) == last and (r["case"], r["precision"]) == (case, prec)}
+                r0 = next(r for r in ph if r["case"] == case)
+                out.append(f"| {workload(model, r0)} | {prec} | " +
+                           " | ".join(f"{v[k]:.2f}" if k in v else "" for k in ("vision", "prefix", "denoise")) + " |")
+    MD.write_text("\n".join(out) + "\n")
+    print(f"wrote {rel(MD)}: {len(sessions)} session(s), {len(rows)} rows")
+
+
+def main():
+    global CSV, MD
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--csv", type=Path, default=CSV)
+    ap.add_argument("--md", type=Path, default=MD)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("record")
+    r.add_argument("log")
+    r.add_argument("--lab", default="A", choices=("A", "B"))
+    r.add_argument("--commit")
+    r.add_argument("--date")
+    r.add_argument("--rocm", help="for logs whose header lacks it")
+    r.add_argument("--replace", action="store_true")
+    d = sub.add_parser("add")
+    for k in ("engine", "commit", "date", "case", "metric", "value", "method", "source"):
+        d.add_argument(f"--{k}", required=True)
+    d.add_argument("--precision")
+    d.add_argument("--unit", default="ms")
+    d.add_argument("--rocm", default="")
+    d.add_argument("--replace", action="store_true")
+    sub.add_parser("report")
+    a = ap.parse_args()
+    CSV, MD = a.csv.resolve(), a.md.resolve()
+    {"record": cmd_record, "add": cmd_add, "report": cmd_report}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

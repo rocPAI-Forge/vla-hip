@@ -160,6 +160,8 @@ cases=(
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }
+# the source tree a build sits in, as git describe sees it
+bin_version() { git -C "$(dirname "$(readlink -f "$1")")" describe --tags --always --dirty 2> /dev/null || echo unknown; }
 # -w: no other /dev/kfd user, then IDLE s with none arriving, within WAIT s
 wait_idle() {
     local t0=$SECONDS b last=
@@ -180,7 +182,8 @@ wait_idle() {
 
 {
     echo "# bench/ab.sh $(date -Iseconds) rounds=$R idle=${IDLE}s wait=${WAIT}s sets=$SETS"
-    for i in "${!BINS[@]}"; do echo "# ${LAB[$i]} = ${BINS[$i]}"; done
+    echo "# env rocm=$(cat "${ROCM_PATH:-/opt/rocm}/.info/version" 2> /dev/null || echo unknown) kernel=$(uname -r) host=$(hostname)"
+    for i in "${!BINS[@]}"; do echo "# ${LAB[$i]} = ${BINS[$i]} ($(bin_version "${BINS[$i]}"))"; done
 } | tee "$LOG"
 for c in "${cases[@]}"; do
     IFS='|' read -r name set gguf dir env mode <<< "$c"
@@ -234,4 +237,4 @@ for name, d in runs.items():
             txt += f" ({100 * (med[1]['p50'] / med[0]['p50'] - 1):+.1f}%)"
     print(f"{name:25s} {txt}")
 EOF
-echo "log: $LOG"
+echo "log: $LOG (python3 bench/perf_history.py record $LOG adds build A to docs/perf/history.csv)"
