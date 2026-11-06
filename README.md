@@ -13,10 +13,8 @@ AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 (2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
 gated against vla.cpp's CPU engine like the other models and 95-100% on the
 four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness);
-GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 in 61.4 ms, against
-123 ms for PyTorch on this chip, also behind Isaac-GR00T's policy-server
-protocol; GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T
-N1.7 give v0.1.1's outputs bit for bit. Earlier:
+GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T N1.7 give
+v0.1.1's outputs bit for bit. Earlier:
 [v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)
 (opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting) and
 the first release,
@@ -55,12 +53,12 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 | Item | v0.2.0 |
 |------|--------|
-| Models | SmolVLA, pi0.5, GR00T N1.7 (LIBERO and GEAR-SONIC checkpoints), VLA-JEPA |
+| Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
-| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero`; GEAR-SONIC: `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2` through vla.cpp's converter ([docs/gr00t-sonic.md](docs/gr00t-sonic.md#5-conversion-to-gguf)) |
+| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero` |
 | Precision | BF16; opt-in int8 (W8A16) action-expert / DiT weights |
 | Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 vs vla.cpp's CPU engine (`make HIP_ARCH=gfx1151 test`) |
-| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, servers for vla.cpp's `vla-server` protocol and for Isaac-GR00T's policy-server protocol (GR00T N1.7) |
+| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol |
 
 Limits: one observation per call (no batching); pi0.5 launches its kernels
 eagerly (a HIP graph would save at most ~0.5 ms there); LIBERO's success
@@ -120,13 +118,6 @@ for FlashRT FP16 on Jetson AGX Thor in VLA-HWBench's Thor run. FlashRT has no
 GR00T N1.7 path for gfx1151, so there is no FlashRT number on this chip to
 compare with:
 [docs/roofline.md](docs/roofline.md#gr00t-n17-2-views-148-tokens-40-actions-4-steps-713-ms-measured-601-with-int8-dit-50-ms-floor).
-On GR00T N1.7's GEAR-SONIC checkpoint for the Unitree G1 (one 640x480 ego
-view), the PyTorch ROCm baseline runs PyTorch on this chip in
-123 ms, 81 ms with int8 DiT FFN weights and 2 flow steps; vla-hip takes 61.4
-ms on frames of the same training data, 38.0 ms with int8 DiT FFN weights and 2
-steps (36.0 with int8 for every DiT GEMM), with the same open-loop token
-error, and 64.6 / 40.9 ms at 5 Hz next to a rebuilt closed loop's load:
-[docs/roofline.md](docs/roofline.md#gear-sonic-checkpoint-against-the-sonic-demos-pytorch-on-this-chip).
 
 BF16 is the default. Int8 expert weights are opt-in for all four models (for
 GR00T N1.7 and VLA-JEPA the DiT GEMM weights): action error vs CPU is ~1.6×
@@ -175,11 +166,10 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
-- Isaac-GR00T's policy-server protocol over vla-hip for GR00T N1.7 GGUFs, a drop-in for `run_gr00t_server` (`python/vla_hip_gr00t_server.py`): [docs/python.md](docs/python.md#isaac-gr00ts-policy-server-protocol)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
 - VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-529-ms-measured-517-with-int8-dit-28-ms-floor)
-- GR00T N1.7's GEAR-SONIC checkpoint against the PyTorch ROCm baseline, from the download to the numbers (conversion, int8 DiT weights, preprocessing, gate, latency, open-loop accuracy): [docs/gr00t-sonic.md](docs/gr00t-sonic.md)
+- GR00T N1.7's GEAR-SONIC checkpoint (Unitree G1), on its own: download, conversion, gate, the Isaac-GR00T policy server and the tests aligned with the PyTorch ROCm baseline: [docs/gr00t-sonic.md](docs/gr00t-sonic.md)
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 
