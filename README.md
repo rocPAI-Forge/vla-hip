@@ -9,7 +9,10 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)**
+**Latest release: [v0.2.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.1)**
+(2026-11-06): documents, tests and bench scripts only; the engine is
+unchanged and gives v0.2.0's outputs bit for bit.
+[v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)
 (2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
 gated against vla.cpp's CPU engine like the other models and 95-100% on the
 four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness);
@@ -51,7 +54,7 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ## Scope
 
-| Item | v0.2.0 |
+| Item | v0.2.1 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |

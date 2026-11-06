@@ -78,6 +78,16 @@ Examples: SmolVLA in `docs/smolvla.md`, GR00T N1.7 and VLA-JEPA in
 input sets in `tests/bitwise.sh` and `bench/ab.sh`, and a `build_<arch>()` in
 `bench/roofline/roofline.py`.
 
+## Releases
+
+A published tag is not moved. Later changes go into the next version: a
+patch (v0.2.1) for documents, tests, bench scripts and opt-in options that
+leave the default outputs bitwise; a minor (v0.3.0) for new models, new
+interfaces or a numeric change on a default path. On the commit that gets
+the tag: clean build, `make HIP_ARCH=gfx1151 test`, and `tests/bitwise.sh`
+against a build of the previous tag; the release notes say which outputs
+stayed bitwise.
+
 ## Layout (planned)
 
 | Path | Role |
