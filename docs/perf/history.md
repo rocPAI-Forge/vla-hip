@@ -10,20 +10,21 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 |------|-------|------|------|--------|
 | 2026-11-05 | `v0.1.1-13-g5862f02` | 7.2.1 | 3 | `outputs/ab/20261105-163710.log`, `outputs/ab/20261105-172606.log`, `outputs/ab/20261105-smol-i8-phase.log` |
 | 2026-11-06 | `v0.2.1` | 7.2.1 | 3 | `outputs/ab/v0.2.1-20261106.log` |
+| 2026-11-07 | `v0.2.1-10-g2a76f36` | 7.2.1 | 3 | `outputs/ab/2026-11-07-rope.log` |
 | 2026-11-07 | `v0.2.1-4-g8aedf44` | 7.2.1 | 3 | `outputs/ab/2026-11-07-f32q.log` |
 | 2026-11-07 | `v0.2.1-5-g1607384` | 7.2.1 | 3 | `outputs/ab/2026-11-07-f32q.log` |
 | 2026-11-07 | `v0.2.1-7-gafa82ed` | 7.2.1 | 3 | `outputs/ab/2026-11-07-attn.log` |
 
 ## SmolVLA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | change |
-|----------|-----------|------:|------:|-------:|
-| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 35.13 | 35.04 | -0.3% |
-| 1 camera, prompt padded to 48, 10 steps x 50 | int8 | 32.79 | 32.82 | +0.1% |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 47.29 | 47.34 | +0.1% |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | int8 | 44.48 | 44.67 | +0.4% |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 58.47 | 58.94 | +0.8% |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | int8 | 56.13 | 56.53 | +0.7% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | change |
+|----------|-----------|------:|------:|------:|-------:|
+| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 35.13 | 35.04 | 34.92 | -0.3% |
+| 1 camera, prompt padded to 48, 10 steps x 50 | int8 | 32.79 | 32.82 | 32.85 | +0.1% |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 47.29 | 47.34 | 46.68 | -1.4% |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | int8 | 44.48 | 44.67 | 44.49 | -0.4% |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 58.47 | 58.94 | 58.15 | -1.3% |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | int8 | 56.13 | 56.53 | 56.48 | -0.1% |
 
 vla.cpp CPU, 16 threads:
 
@@ -32,37 +33,37 @@ vla.cpp CPU, 16 threads:
 | 1 camera, prompt padded to 48, 10 steps x 50 | mean | 267.7 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 | 2 cameras, prompt padded to 48, 10 steps x 50 | mean | 548.4 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 
-Phases, 2026-11-06 v0.2.1 (eager, events at the phase boundaries):
+Phases, 2026-11-07 v0.2.1-10-g2a76f36 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 8.43 | 6.81 | 22.21 |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 16.78 | 9.81 | 20.88 |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 26.20 | 12.58 | 21.36 |
+| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 8.36 | 6.79 | 20.44 |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 16.51 | 9.75 | 20.87 |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 25.71 | 12.44 | 21.32 |
 
 ## pi0.5
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | change |
-|----------|-----------|------:|------:|-------:|
-| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 133.71 | 134.45 | +0.6% |
-| 2 image slots, 50 tokens, 10 steps x 50 | int8 | 121.39 | 120.63 | -0.6% |
-| 2 image slots, 50 tokens, 10 steps x 10 | bf16 | 125.43 | 125.87 | +0.4% |
-| 2 image slots, 50 tokens, 10 steps x 10 | int8 | 113.71 | 114.46 | +0.7% |
-| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 123.97 | 124.65 | +0.5% |
-| 2 image slots, 13 tokens, 10 steps x 10 | int8 | 112.25 | 113.65 | +1.2% |
-| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 | +0.6% |
-| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 | +1.7% |
-| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 | -0.6% |
-| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 | +0.5% |
-| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 | +0.9% |
-| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 | +1.9% |
-| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 | +0.4% |
-| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 | +0.2% |
-| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 | +1.0% |
-| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 | +0.3% |
-| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 | +0.2% |
-| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 | +0.5% |
-| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 | +2.0% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | change |
+|----------|-----------|------:|------:|------:|-------:|
+| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 133.71 | 134.45 | 133.13 | -1.0% |
+| 2 image slots, 50 tokens, 10 steps x 50 | int8 | 121.39 | 120.63 | 120.15 | -0.4% |
+| 2 image slots, 50 tokens, 10 steps x 10 | bf16 | 125.43 | 125.87 | 125.25 | -0.5% |
+| 2 image slots, 50 tokens, 10 steps x 10 | int8 | 113.71 | 114.46 | 112.96 | -1.3% |
+| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 123.97 | 124.65 | 123.91 | -0.6% |
+| 2 image slots, 13 tokens, 10 steps x 10 | int8 | 112.25 | 113.65 | 112.49 | -1.0% |
+| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 |  | +0.6% |
+| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 |  | +1.7% |
+| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 |  | -0.6% |
+| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 |  | +0.5% |
+| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 |  | +0.9% |
+| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 |  | +1.9% |
+| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 |  | +0.4% |
+| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 |  | +0.2% |
+| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 |  | +1.0% |
+| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 |  | +0.3% |
+| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 |  | +0.2% |
+| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  | +0.5% |
+| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  | +2.0% |
 
 vla.cpp CPU, 16 threads:
 
@@ -70,25 +71,21 @@ vla.cpp CPU, 16 threads:
 |----------|--------|------:|------|---------|--------|
 | 2 image slots, 50 tokens, 10 steps x 50 | min | 1783.0 | 2026-10-21 | `8b86c0c` | vla-oracle --bench 5, 16 threads, fastest of 5 |
 
-Phases, 2026-11-06 v0.2.1 (eager, events at the phase boundaries):
+Phases, 2026-11-07 v0.2.1-10-g2a76f36 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 17.26 | 72.09 | 43.89 |
-| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 17.20 | 71.12 | 36.44 |
-| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 17.19 | 87.41 | 36.90 |
-| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 17.30 | 87.38 | 24.99 |
-| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 17.28 | 97.36 | 37.08 |
-| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 17.31 | 96.91 | 25.08 |
+| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 17.13 | 71.58 | 43.97 |
+| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 16.94 | 70.33 | 36.48 |
 
 ## GR00T N1.7
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
-|----------|-----------|------:|------:|------:|------:|------:|-------:|
-| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 71.15 | 70.38 | 69.94 | -0.6% |
-| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 59.96 | 59.32 | 58.62 | -1.2% |
-| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 61.95 | 60.93 | 60.69 | -0.4% |
-| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 50.24 | 49.30 | 49.31 | +0.0% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|-------:|
+| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 69.52 | 71.15 | 70.38 | 69.94 | -0.6% |
+| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 58.27 | 59.96 | 59.32 | 58.62 | -1.2% |
+| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 60.71 | 61.95 | 60.93 | 60.69 | -0.4% |
+| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 49.25 | 50.24 | 49.30 | 49.31 | +0.0% |
 
 vla.cpp CPU, 16 threads:
 
@@ -111,12 +108,12 @@ Phases, 2026-11-07 v0.2.1-7-gafa82ed (eager, events at the phase boundaries):
 
 ## VLA-JEPA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
-|----------|-----------|------:|------:|------:|------:|------:|-------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 52.98 | 52.68 | 52.03 | -1.2% |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 51.85 | 51.46 | 50.87 | -1.1% |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 37.67 | 37.33 | 36.71 | -1.7% |
-| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 36.30 | 35.89 | 35.34 | -1.5% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|-------:|
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 51.72 | 52.98 | 52.68 | 52.03 | -1.2% |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 50.54 | 51.85 | 51.46 | 50.87 | -1.1% |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | -1.7% |
+| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | -1.5% |
 
 vla.cpp CPU, 16 threads:
 
