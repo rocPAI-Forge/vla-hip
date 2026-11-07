@@ -218,6 +218,14 @@ int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float 
                 float scale, int causal, int batch, int64_t zq, int64_t zk, int64_t zo,
                 hipStream_t s);
 /*
+ * vk_attn_f32 with the score work items forced: map 0 (keys x 8 q rows),
+ * 1 (two keys x one q row, 16-row tiles only); the outputs are the same bits.
+ */
+int vk_attn_f32_map(int map, const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                    int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                    int head_dim, float scale, int causal, int batch, int64_t zq, int64_t zk,
+                    int64_t zo, hipStream_t s);
+/*
  * Y[T][N] (+)= X[T][K] . W[N][K]^T with bf16 W/X and f32 accumulate on WMMA.
  * Needs N % 16 == 0 and K % 16 == 0. The last row tile reads up to 15 rows
  * past T of X, so X allocations need that much tail slack. Returns -1 when

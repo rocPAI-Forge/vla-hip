@@ -1046,17 +1046,20 @@ extern "C" void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx
  * time (softmax(scale * scores) as k_softmax_rows). Then each thread sums
  * p . v down the keys, four at a time, for 2 dims x PR rows with float2 v
  * reads (pv2; vision 85 -> 62 us) or 1 dim x RPG rows. Every score and
- * output is the same sum in all these splits.
+ * output is the same sum in all these splits. QKL: below 512 score work
+ * items the item is (two keys, one q row), lane = row, so a half-wave shares
+ * its keys; q and score rows are padded by 4 floats against bank conflicts
+ * (GR00T N1.7's LM at 148 tokens 48 -> 37 us, the DiT's 41 queries 9 -> 7).
  */
-template <int D, int TQ>
+template <int D, int TQ, int QKL>
 __global__ void __launch_bounds__(256)
 k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
            const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld, int T,
            int S, int g, float scale, int causal, int64_t zq, int64_t zk, int64_t zo, int pv2) {
     extern __shared__ float sm[];
-    constexpr int RQ = 8, NRG = TQ / RQ;
-    const int Sp = (S + 3) & ~3;
-    float *qs = sm, *sc = sm + TQ * D;
+    constexpr int RQ = 8, NRG = TQ / RQ, DQ = QKL ? D + 4 : D;
+    const int Sp = ((S + 3) & ~3) + (QKL ? 4 : 0);
+    float *qs = sm, *sc = sm + TQ * DQ;
     const int t0 = blockIdx.x * TQ, h = blockIdx.y, tid = threadIdx.x;
     const int hk = h / g, nr = min(TQ, T - t0);
     q += blockIdx.z * zq + (int64_t)h * D;
@@ -1065,7 +1068,7 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
     out += blockIdx.z * zo + (int64_t)h * D;
     for (int i = tid; i < TQ * D; i += 256) {
         const int r = i / D;
-        qs[i] = r < nr ? q[(int64_t)(t0 + r) * q_ld + i % D] : 0.f;
+        qs[r * DQ + i % D] = r < nr ? q[(int64_t)(t0 + r) * q_ld + i % D] : 0.f;
     }
     __syncthreads();
     const int s_end = causal ? min(S, t0 + nr) : S, s_pad = (s_end + 3) & ~3;
@@ -1083,7 +1086,7 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
                 for (int r = 0; r < RQ; ++r)
                     acc[j][r] = 0.f;
             }
-            const float *qg = qs + rg * RQ * D;
+            const float *qg = qs + rg * RQ * DQ;
 #pragma unroll 4
             for (int d = 0; d < D; d += 4) {
                 float4 kv[KS];
@@ -1092,7 +1095,7 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
                     kv[j] = *reinterpret_cast<const float4 *>(kr[j] + d);
 #pragma unroll
                 for (int r = 0; r < RQ; ++r) {
-                    const float4 qv = *reinterpret_cast<const float4 *>(qg + r * D + d);
+                    const float4 qv = *reinterpret_cast<const float4 *>(qg + r * DQ + d);
 #pragma unroll
                     for (int j = 0; j < KS; ++j)
                         acc[j][r] += qv.x * kv[j].x + qv.y * kv[j].y + qv.z * kv[j].z + qv.w * kv[j].w;
@@ -1105,10 +1108,29 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
                     sc[(rg * RQ + r) * Sp + s0 + j] = s0 + j < s_end ? acc[j][r] : 0.f;
         }
     };
-    if (s_pad * NRG >= 512)
+    if constexpr (QKL) {
+        for (int w = tid; w < TQ * (s_pad / 2); w += 256) {
+            const int r = w % TQ, s0 = w / TQ * 2;
+            const float *kr0 = k + (int64_t)min(s0, s_end - 1) * k_ld;
+            const float *kr1 = k + (int64_t)min(s0 + 1, s_end - 1) * k_ld;
+            const float *qr = qs + r * DQ;
+            float a0 = 0.f, a1 = 0.f;
+#pragma unroll 4
+            for (int d = 0; d < D; d += 4) {
+                const float4 qv = *reinterpret_cast<const float4 *>(qr + d);
+                const float4 k0 = *reinterpret_cast<const float4 *>(kr0 + d);
+                const float4 k1 = *reinterpret_cast<const float4 *>(kr1 + d);
+                a0 += qv.x * k0.x + qv.y * k0.y + qv.z * k0.z + qv.w * k0.w;
+                a1 += qv.x * k1.x + qv.y * k1.y + qv.z * k1.z + qv.w * k1.w;
+            }
+            sc[r * Sp + s0] = s0 < s_end ? a0 : 0.f;
+            sc[r * Sp + s0 + 1] = s0 + 1 < s_end ? a1 : 0.f;
+        }
+    } else if (s_pad * NRG >= 512) {
         scores(std::integral_constant<int, 2>{});
-    else
+    } else {
         scores(std::integral_constant<int, 1>{});
+    }
     __syncthreads();
     const int wave = tid / VLA_WAVE, lane = tid % VLA_WAVE, nw = 256 / VLA_WAVE;
     for (int r = wave; r < nr; r += nw) {
@@ -1193,10 +1215,11 @@ k_attn_f32(const float *__restrict__ q, int q_ld, const float *__restrict__ k, i
             out[(int64_t)(t0 + r0 + i) * out_ld + d] = f2bf(acc[i]);
 }
 
-extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v,
-                           int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
-                           int head_dim, float scale, int causal, int batch, int64_t zq,
-                           int64_t zk, int64_t zo, hipStream_t s) {
+/* map -1 picks the score mapping, 0 / 1 force it (QKL; tests compare the two) */
+static int attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+                    uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv, int head_dim,
+                    float scale, int causal, int batch, int64_t zq, int64_t zk, int64_t zo,
+                    int map, hipStream_t s) {
     if (T <= 0 || S <= 0 || Hq % Hkv || (causal && S != T) || q_ld % 4 || k_ld % 4 ||
         ((uintptr_t)k & 15) || zk % 4 || head_dim % 4)
         return -1;
@@ -1206,17 +1229,21 @@ extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, c
      */
     const int Sp = (S + 3) & ~3;
     const int tq = Sp <= 448 ? 16 : 8;
-    const size_t lds = (size_t)tq * (head_dim + Sp) * sizeof(float);
+    /* where (keys, 8 rows) items would take one key each in every block */
+    const int qkl = map >= 0 ? map : tq == 16 && Sp * (tq / 8) < 512;
+    if (qkl && tq != 16)
+        return -1;
+    const size_t lds = (size_t)tq * (head_dim + Sp + (qkl ? 8 : 0)) * sizeof(float);
     if (lds > 60 * 1024)
         return -1;
     const dim3 grid((unsigned)((T + tq - 1) / tq), (unsigned)Hq, (unsigned)batch);
     const int g = Hq / Hkv;
     const int pv2 = v_ld % 2 == 0 && zk % 2 == 0 && ((uintptr_t)v & 7) == 0;
-#define ATT(DD, TT)                                                                           \
-    k_attn_f32<DD, TT><<<grid, 256, lds, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, g, \
-                                              scale, causal, zq, zk, zo, pv2)
+#define ATT(DD, TT, QL)                                                                     \
+    k_attn_f32<DD, TT, QL><<<grid, 256, lds, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, \
+                                                  S, g, scale, causal, zq, zk, zo, pv2)
 #define ATT3(DD) \
-    if (tq == 16) ATT(DD, 16); else ATT(DD, 8)
+    if (qkl) ATT(DD, 16, 1); else if (tq == 16) ATT(DD, 16, 0); else ATT(DD, 8, 0)
     if (head_dim == 48) ATT3(48);
     else if (head_dim == 64) ATT3(64);
     else if (head_dim == 128) ATT3(128);
@@ -1224,4 +1251,20 @@ extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, c
 #undef ATT3
 #undef ATT
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+extern "C" int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                           int v_ld, uint16_t *out, int out_ld, int T, int S, int Hq, int Hkv,
+                           int head_dim, float scale, int causal, int batch, int64_t zq,
+                           int64_t zk, int64_t zo, hipStream_t s) {
+    return attn_f32(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, Hq, Hkv, head_dim, scale,
+                    causal, batch, zq, zk, zo, -1, s);
+}
+
+extern "C" int vk_attn_f32_map(int map, const float *q, int q_ld, const float *k, int k_ld,
+                               const float *v, int v_ld, uint16_t *out, int out_ld, int T, int S,
+                               int Hq, int Hkv, int head_dim, float scale, int causal, int batch,
+                               int64_t zq, int64_t zk, int64_t zo, hipStream_t s) {
+    return attn_f32(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, Hq, Hkv, head_dim, scale,
+                    causal, batch, zq, zk, zo, map, s);
 }

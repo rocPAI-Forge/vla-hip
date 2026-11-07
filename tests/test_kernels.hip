@@ -639,6 +639,30 @@ static void test_attn_f32(int T, int S, int Hq, int Hkv, int hd, int causal, int
     CK(hipFree(dout));
 }
 
+/* vk_attn_f32's two score mappings (vk_attn_f32_map 0 / 1) give the same bits. */
+static void test_attn_map(int T, int S, int Hq, int Hkv, int hd, int causal, int batch) {
+    const int qw = Hq * hd, kw = Hkv * hd;
+    std::vector<float> q((size_t)batch * T * qw), k((size_t)batch * S * kw), v(k.size());
+    for (auto &x : q) x = frand();
+    for (auto &x : k) x = frand();
+    for (auto &x : v) x = frand();
+    std::vector<uint16_t> o((size_t)batch * T * qw);
+    float *dq = dev(q), *dk = dev(k), *dv = dev(v);
+    uint16_t *oa = dev(o), *ob = dev(o);
+    const float scale = 1.0f / sqrtf((float)hd);
+    int rc = 0;
+    for (int m = 0; m < 2; ++m)
+        rc |= vk_attn_f32_map(m, dq, qw, dk, kw, dv, kw, m ? ob : oa, qw, T, S, Hq, Hkv, hd,
+                              scale, causal, batch, (int64_t)T * qw, (int64_t)S * kw,
+                              (int64_t)T * qw, 0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "attn_f32 maps T=%d S=%d H=%d/%d hd=%d%s x%d", T, S, Hq, Hkv, hd,
+             causal ? " causal" : "", batch);
+    report_bitwise(what, ndiff_dev(oa, ob, o.size()), rc);
+    CK(hipFree(dq)); CK(hipFree(dk)); CK(hipFree(dv)); CK(hipFree(oa)); CK(hipFree(ob));
+}
+
 /*
  * vk_gemm_packed_rope == packed GEMM + vk_qkv_store_d (nkv > 0) or
  * vk_rope_neox_d (nkv = 0), bitwise on q, k, v and the fp16 copies.
@@ -1368,6 +1392,16 @@ int main(int argc, char **argv) {
     test_attn_f32(41, 41, 32, 32, 48, 0, 1);   /* DiT self / cross */
     test_attn_f32(41, 20, 32, 32, 48, 0, 1);
     test_attn_f32(41, 128, 32, 32, 48, 0, 1);
+    test_attn_map(148, 148, 16, 8, 128, 1, 1); /* GR00T N1.7 LM */
+    test_attn_map(226, 226, 16, 8, 128, 1, 1); /* VLA-JEPA LM */
+    test_attn_map(73, 73, 16, 8, 128, 1, 1);   /* GEAR-SONIC, one view */
+    test_attn_map(148, 148, 32, 32, 64, 0, 1); /* VL self-attention */
+    test_attn_map(41, 41, 32, 32, 48, 0, 1);   /* DiT self / cross */
+    test_attn_map(41, 20, 32, 32, 48, 0, 1);
+    test_attn_map(41, 128, 32, 32, 48, 0, 1);
+    test_attn_map(40, 32, 12, 12, 64, 0, 1);   /* VLA-JEPA DiT cross */
+    test_attn_map(256, 256, 16, 16, 64, 0, 2); /* vision, forced */
+    test_attn_map(37, 37, 4, 2, 64, 1, 3);     /* partial tiles, GQA, batch copies */
     test_gemm(50, 480, 960, 960, 0.f, 1);
     test_gemm(1024, 768, 768, 768, 0.f, 1);
     test_gemm(113, 320, 320, 320, 0.f, 1);
