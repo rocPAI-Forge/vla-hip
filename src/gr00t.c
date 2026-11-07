@@ -1103,8 +1103,13 @@ static void run_vision(gr00t_model *m) {
     for (int l = 0; l < m->vit_layers; ++l) {
         const vit_layer *L = &m->vit[l];
         vk_layernorm(m->d_hv, L->ln1w, L->ln1b, NULL, m->d_vb, R, H, m->vit_eps, s);
-        lin_v(m, &L->wqkv, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R, L->bqkv, 0, VK_EPI_F32);
-        vk_rope2d_qk(m->d_vqkv, 3 * H, m->cos_rep, m->sin_rep, R, H, hd, s);
+        /* the 2D RoPE in the qkv GEMM's epilogue where its waves hold whole heads (same bits) */
+        if (L->wqkv.grp || hd != 64 ||
+            vk_gemm_packed_wide_rope2d(L->wqkv.p, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R,
+                                       L->bqkv, m->cos_rep, m->sin_rep, 2 * H, s)) {
+            lin_v(m, &L->wqkv, m->d_vb, H, m->d_vqkv, 3 * H, 3 * H, H, R, L->bqkv, 0, VK_EPI_F32);
+            vk_rope2d_qk(m->d_vqkv, 3 * H, m->cos_rep, m->sin_rep, R, H, hd, s);
+        }
         const float *x = m->d_vqkv;
         attn(m, x, 3 * H, x + H, 3 * H, x + 2 * H, 3 * H, m->d_vb, P, P, m->vit_heads,
              m->vit_heads, hd, 0, V, (int64_t)P * 3 * H, (int64_t)P * 3 * H);

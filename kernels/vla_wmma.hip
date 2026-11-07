@@ -629,7 +629,8 @@ template <> struct wfrag<uint8_t> {
  * PK_F32 and PK_GELU(_LUT) add bias[n] (when non-NULL) to the sum first;
  * PK_GELU writes bf16 gelu_tanh(sum + bias) (k_bias_gelu_bf16).
  */
-enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2, PK_GELU = 3, PK_GELU_LUT = 4, PK_F16 = 5 };
+enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2, PK_GELU = 3, PK_GELU_LUT = 4, PK_F16 = 5,
+       PK_ROPE2D = 6 };
 
 __device__ __forceinline__ uint16_t f2h_w(float x) {
     const __half h = __float2half_rn(x);
@@ -1086,14 +1087,16 @@ __device__ __forceinline__ v16s ld_v16_kx(const uint16_t *p, int kx) {
  * the operands are in k order in both lane halves, or with XO in rocWMMA's
  * lane order (lds_v16x / ld_v16_kx), where every output matches
  * k_gemm_bf16_tiled without the K rotation bitwise. Epilogues as
- * k_gemm_bf16_packed's PK_F32 / PK_GELU(_LUT), and PK_F16: Y (fp16) =
- * a + bias.
+ * k_gemm_bf16_packed's PK_F32 / PK_GELU(_LUT), PK_F16: Y (fp16) = a + bias,
+ * and PK_ROPE2D: Y (f32) = a + bias, then the first rope_cols columns as
+ * k_rope2d_qk turns them with the [T][64] tables cs / sn.
  */
 template <int FM, int FN, int NW, int EPI, int XO>
 __global__ void __launch_bounds__(NW * 32)
     k_gemm_bf16_wide(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                      void *__restrict__ Yv, int ldy, int K, int T, float beta,
-                     const float *__restrict__ bias) {
+                     const float *__restrict__ bias, const float *__restrict__ cs,
+                     const float *__restrict__ sn, int rope_cols) {
     constexpr int BK = 64, PD = 2, KC = BK / 16, LDK = BK + 8, NT = NW * 32, BM = FM * 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR, AV = (BM + RPP - 1) / RPP;
     __shared__ __align__(16) uint16_t xs[2][BM * LDK];
@@ -1156,6 +1159,37 @@ __global__ void __launch_bounds__(NW * 32)
                 b[slot][j] = XO ? ld_v16_kx(pb[j] + (size_t)kn * 256, kx)
                                 : ld_v16(pb[j] + (size_t)kn * 256);
         }
+    }
+    if constexpr (EPI == PK_ROPE2D) {
+        /* a wave's 4 tiles are one 64-wide head; the pair (d, d + 32) is tiles j, j + 2 of a lane */
+        static_assert(FN == 4, "one head of 64 a wave");
+        const int cw = nt0 * 16;
+        float *Y = static_cast<float *>(Yv);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int d0 = j * 16 + c, d1 = d0 + 32;
+            const float b0 = bias ? bias[cw + d0] : 0.0f, b1 = bias ? bias[cw + d1] : 0.0f;
+#pragma unroll
+            for (int i = 0; i < FM; ++i)
+#pragma unroll
+                for (int e = 0; e < 8; ++e) {
+                    const int row = r0 + i * 16 + rowg + 2 * e;
+                    if (row >= T)
+                        continue;
+                    const float x0 = bias ? acc[i][j][e] + b0 : acc[i][j][e];
+                    const float x1 = bias ? acc[i][j + 2][e] + b1 : acc[i][j + 2][e];
+                    float *y = Y + (size_t)row * ldy + cw;
+                    if (cw < rope_cols) {
+                        const float *cr = cs + (size_t)row * 64, *sr = sn + (size_t)row * 64;
+                        y[d0] = __fadd_rn(__fmul_rn(x0, cr[d0]), __fmul_rn(-x1, sr[d0]));
+                        y[d1] = __fadd_rn(__fmul_rn(x1, cr[d1]), __fmul_rn(x0, sr[d1]));
+                    } else {
+                        y[d0] = x0;
+                        y[d1] = x1;
+                    }
+                }
+        }
+        return;
     }
 #pragma unroll
     for (int j = 0; j < FN; ++j) {
@@ -2663,11 +2697,12 @@ extern "C" int vk_gemm_bf16_packed_mid(const uint16_t *P, const uint16_t *X, int
 #if VLA_HAVE_WMMA
 template <int FM, int FN, int EPI, int XO>
 static void launch_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
-                        int K, int T, float beta, const float *bias, hipStream_t s) {
+                        int K, int T, float beta, const float *bias, hipStream_t s,
+                        const float *cs = nullptr, const float *sn = nullptr, int rope_cols = 0) {
     constexpr int NW = 4;
     const dim3 grid((unsigned)((T + FM * 16 - 1) / (FM * 16)), (unsigned)(N / (NW * FN * 16)));
     k_gemm_bf16_wide<FM, FN, NW, EPI, XO><<<grid, NW * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T,
-                                                                   beta, bias);
+                                                                   beta, bias, cs, sn, rope_cols);
 }
 
 template <int EPI, int XO>
@@ -2738,6 +2773,29 @@ extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)bias; (void)epi; (void)xo; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_packed_wide_rope2d(const uint16_t *P, const uint16_t *X, int ldx, float *Y,
+                                          int ldy, int N, int K, int T, const float *bias,
+                                          const float *cs, const float *sn, int rope_cols,
+                                          hipStream_t s) {
+#if VLA_HAVE_WMMA
+    /* only where vk_gemm_packed_wide picks 64 x 64 waves (cfg 0), so the sums are its own */
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("VLA_HIP_WIDE_CFG");
+        env = e ? atoi(e) : 0;
+    }
+    if (env || T < 512 || N >= 4096 || N % 256 || K < 64 || K % 64 || ldx % 8 ||
+        ((uintptr_t)X & 15) || rope_cols % 64)
+        return -1;
+    launch_wide<4, 4, PK_ROPE2D, 0>(P, X, ldx, Y, ldy, N, K, T, 0.0f, bias, s, cs, sn, rope_cols);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)bias;
+    (void)cs; (void)sn; (void)rope_cols; (void)s;
     return -1;
 #endif
 }

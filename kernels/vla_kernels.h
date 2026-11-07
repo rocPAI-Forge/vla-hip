@@ -340,6 +340,15 @@ int vk_gemm_bf16_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, float
 int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                         int K, int T, float beta, const float *bias, int epi, int xo,
                         hipStream_t s);
+/*
+ * vk_gemm_packed_wide (xo = 0, f32 out, beta = 0) then vk_rope2d_qk on the
+ * first rope_cols columns with head dim 64, in one kernel and with the same
+ * bits; only where vk_gemm_packed_wide takes 64 x 64 waves (T >= 512,
+ * N < 4096, N % 256 == 0), -1 otherwise.
+ */
+int vk_gemm_packed_wide_rope2d(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy,
+                               int N, int K, int T, const float *bias, const float *cs,
+                               const float *sn, int rope_cols, hipStream_t s);
 
 /*
  * Gate / up GEMM with the SwiGLU in the epilogue, T <= 64: P packs (bf16, or

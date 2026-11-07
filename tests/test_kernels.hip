@@ -493,6 +493,35 @@ static void test_f32q(int T, int N, int K, int ldx, int ldy) {
     CK(hipFree(dq));
 }
 
+/* vk_gemm_packed_wide_rope2d == vk_gemm_packed_wide then vk_rope2d_qk, bitwise (the ViT's qkv). */
+static void test_wide_rope(int T, int N, int K) {
+    const int H = N / 3;
+    std::vector<uint16_t> wb((size_t)N * K), xb((size_t)T * K);
+    for (auto &v : wb) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> b(N), cs((size_t)T * 64), sn((size_t)T * 64), y((size_t)T * N);
+    for (auto &v : b) v = frand();
+    for (size_t i = 0; i < cs.size(); ++i) {
+        cs[i] = cosf(0.01f * i);
+        sn[i] = sinf(0.01f * i);
+    }
+    float *scale = NULL;
+    void *P = pack_dev(wb, N, K, 0, &scale);
+    uint16_t *dx = dev(xb);
+    float *db = dev(b), *dc = dev(cs), *ds = dev(sn), *ya = dev(y), *yb = dev(y);
+    int rc = vk_gemm_packed_wide((const uint16_t *)P, dx, K, ya, N, N, K, T, 0.f, db, VK_EPI_F32, 0,
+                                 0);
+    vk_rope2d_qk(ya, N, dc, ds, T, H, 64, 0);
+    rc |= vk_gemm_packed_wide_rope2d((const uint16_t *)P, dx, K, yb, N, N, K, T, db, dc, ds, 2 * H,
+                                     0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "wide_rope2d T=%d N=%d K=%d", T, N, K);
+    report_bitwise(what, ndiff_dev(ya, yb, y.size()), rc);
+    CK(hipFree(P)); CK(hipFree(dx)); CK(hipFree(db)); CK(hipFree(dc)); CK(hipFree(ds));
+    CK(hipFree(ya)); CK(hipFree(yb));
+}
+
 /*
  * The _grp GEMMs on vk_pack_bf16_grp weights == vk_gemm_packed_mid (T > 64)
  * or vk_gemm_packed_ex (T <= 64, or force_packed) on vk_pack_bf16 weights,
@@ -1371,6 +1400,9 @@ int main(int argc, char **argv) {
     test_f32q(1, 1536, 1024, 1024, 1536);  /* state encoder: one row a block */
     test_f32q(7, 768, 1536, 1536, 768);    /* VLA-JEPA's 7 actions */
     test_f32q(41, 100, 300, 320, 112);     /* K tail, strided X and Y */
+    test_wide_rope(512, 3072, 1024);       /* GR00T N1.7 ViT qkv, 2 views */
+    test_wide_rope(768, 3072, 1024);       /* 3 views */
+    test_wide_rope(600, 2304, 768);        /* partial row block, other widths */
     test_packed_mid_eq(113, 1600, 960, 0.f); /* SmolVLA prefix qkv, 1 camera */
     test_packed_mid_eq(128, 960, 960, 1.f);  /* o */
     test_packed_mid_eq(128, 5120, 960, 0.f); /* gate|up (2 column tiles per packed block) */
