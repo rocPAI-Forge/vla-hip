@@ -464,6 +464,36 @@ static void test_packed_mid_eq(int T, int N, int K, float beta) {
 }
 
 /*
+ * vk_gemm_f32q_epi on vk_f32_pack_quad weights == vk_gemm_f32_epi_wide on the
+ * plain ones, bitwise, for every epilogue (Euler and the store read Y first),
+ * strided X / Y and K that is not a multiple of 128.
+ */
+static void test_f32q(int T, int N, int K, int ldx, int ldy) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * ldx), b(N), y0((size_t)T * ldy);
+    for (auto &v : w) v = frand() * 0.05f;
+    for (auto &v : x) v = frand();
+    for (auto &v : b) v = frand();
+    for (auto &v : y0) v = frand();
+    float *dw = dev(w), *dx = dev(x), *db = dev(b), *ya = dev(y0), *yb = dev(y0), *dq;
+    CK(hipMalloc(&dq, vk_f32_quad_elems(N, K) * 4));
+    int rc = vk_f32_pack_quad(dw, dq, N, K, 0);
+    size_t nd = 0;
+    for (int epi : {VK_F32_STORE, VK_F32_BIAS, VK_F32_BIAS_SILU, VK_F32_EULER, VK_F32_BIAS_RELU}) {
+        CK(hipMemcpy(ya, y0.data(), y0.size() * 4, hipMemcpyHostToDevice));
+        CK(hipMemcpy(yb, y0.data(), y0.size() * 4, hipMemcpyHostToDevice));
+        rc |= vk_gemm_f32_epi_wide(dw, dx, ldx, ya, ldy, N, K, T, db, epi, 0.1f, 0);
+        rc |= vk_gemm_f32q_epi(dq, dx, ldx, yb, ldy, N, K, T, db, epi, 0.1f, 0);
+        CK(hipDeviceSynchronize());
+        nd += ndiff_dev(ya, yb, y0.size());
+    }
+    char what[96];
+    snprintf(what, sizeof what, "f32q T=%d N=%d K=%d, 5 epilogues", T, N, K);
+    report_bitwise(what, nd, rc);
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(db)); CK(hipFree(ya)); CK(hipFree(yb));
+    CK(hipFree(dq));
+}
+
+/*
  * The _grp GEMMs on vk_pack_bf16_grp weights == vk_gemm_packed_mid (T > 64)
  * or vk_gemm_packed_ex (T <= 64, or force_packed) on vk_pack_bf16 weights,
  * bitwise, with the residual-add and GELU epilogues; the mid-T one also with
@@ -687,6 +717,45 @@ static void bench_gemm(int T, int N, int K) {
            wb.size() * 2.0 / us * 1e-3);
     for (auto p : ws) CK(hipFree(p));
     CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(dy));
+}
+
+/* The f32 rows kernel vs its lane-quad form on cold weights (copies past the 32 MB cache). */
+static void bench_f32rows(int T, int N, int K) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * K), b(N), y((size_t)T * N);
+    for (auto &v : w) v = frand() * 0.05f;
+    for (auto &v : x) v = frand();
+    for (auto &v : b) v = frand();
+    const int copies = (int)(256.0e6 / (w.size() * 4.0)) + 1;
+    std::vector<float *> ws(copies), wq(copies);
+    for (int c = 0; c < copies; ++c) {
+        ws[c] = dev(w, 0);
+        CK(hipMalloc(&wq[c], vk_f32_quad_elems(N, K) * 4));
+        if (vk_f32_pack_quad(ws[c], wq[c], N, K, 0)) exit(1);
+    }
+    float *dx = dev(x), *db = dev(b), *ya = dev(y), *yb = dev(y);
+    hipEvent_t a, e;
+    CK(hipEventCreate(&a)); CK(hipEventCreate(&e));
+    for (int q = 0; q < 2; ++q) {
+        auto run = [&](int i) {
+            const int rc = q ? vk_gemm_f32q_epi(wq[i], dx, K, yb, N, N, K, T, db, VK_F32_BIAS, 0.f, 0)
+                             : vk_gemm_f32_epi_wide(ws[i], dx, K, ya, N, N, K, T, db, VK_F32_BIAS,
+                                                    0.f, 0);
+            if (rc) exit(1);
+        };
+        for (int i = 0; i < copies; ++i) run(i);
+        CK(hipEventRecord(a, 0));
+        for (int i = 0; i < copies * 4; ++i) run(i % copies);
+        CK(hipEventRecord(e, 0));
+        CK(hipEventSynchronize(e));
+        float ms;
+        CK(hipEventElapsedTime(&ms, a, e));
+        const double us = ms * 1e3 / (copies * 4);
+        printf("bench f32 %-5s T=%d N=%-5d K=%-5d %8.2f us %6.1f GB/s\n", q ? "quad" : "rows", T, N,
+               K, us, w.size() * 4.0 / us * 1e-3);
+    }
+    printf("  outputs %s\n", ndiff_dev(ya, yb, y.size()) ? "DIFFER" : "bitwise equal");
+    for (int c = 0; c < copies; ++c) { CK(hipFree(ws[c])); CK(hipFree(wq[c])); }
+    CK(hipFree(dx)); CK(hipFree(db)); CK(hipFree(ya)); CK(hipFree(yb));
 }
 
 /*
@@ -1067,6 +1136,10 @@ int main(int argc, char **argv) {
         bench_gemm(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
         return 0;
     }
+    if (argc > 4 && !strcmp(argv[1], "--bench-f32rows")) {
+        bench_f32rows(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        return 0;
+    }
     if (argc > 8 && !strcmp(argv[1], "--bench-attn-f32")) {
         /* T S Hq Hkv head_dim causal batch */
         const int T = atoi(argv[2]), S = atoi(argv[3]), Hq = atoi(argv[4]), Hkv = atoi(argv[5]);
@@ -1267,6 +1340,13 @@ int main(int argc, char **argv) {
     test_grp(64, 4096, 2048, 0);
     test_grp(100, 1600, 960, 1);   /* packed kernel, 2 column tiles per block */
     test_grp(160, 2048, 2048, 1);  /* packed kernel, 192-row path */
+    test_f32q(40, 1536, 3072, 3072, 1536); /* GR00T N1.7 action encoder W2 */
+    test_f32q(40, 1536, 1536, 1536, 1536); /* W3 */
+    test_f32q(40, 1024, 1024, 1024, 1024); /* action decoder l1 */
+    test_f32q(40, 132, 1024, 1024, 132);   /* l2 (Euler into the actions) */
+    test_f32q(1, 1536, 1024, 1024, 1536);  /* state encoder: one row a block */
+    test_f32q(7, 768, 1536, 1536, 768);    /* VLA-JEPA's 7 actions */
+    test_f32q(41, 100, 300, 320, 112);     /* K tail, strided X and Y */
     test_packed_mid_eq(113, 1600, 960, 0.f); /* SmolVLA prefix qkv, 1 camera */
     test_packed_mid_eq(128, 960, 960, 1.f);  /* o */
     test_packed_mid_eq(128, 5120, 960, 0.f); /* gate|up (2 column tiles per packed block) */

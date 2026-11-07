@@ -386,6 +386,19 @@ int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, 
 /* vk_gemm_f32_epi for any K (T <= 256); the same kernel, so K <= 1024 gives the same bits. */
 int vk_gemm_f32_epi_wide(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K,
                          int T, const float *bias, int epi, float dt, hipStream_t s);
+/*
+ * W [N][K] f32 in lane-quad order for vk_gemm_f32q_epi: vk_f32_quad_elems
+ * floats (K padded to 128 with zeros).
+ */
+size_t vk_f32_quad_elems(int N, int K);
+int vk_f32_pack_quad(const float *W, float *Wq, int N, int K, hipStream_t s);
+/*
+ * vk_gemm_f32_epi_wide on vk_f32_pack_quad weights: each lane still sums its k
+ * in vk_gemm_f32_epi_wide's order, so the outputs are the same bit for bit;
+ * 16-byte weight loads instead of 4. T <= 256; -1 otherwise.
+ */
+int vk_gemm_f32q_epi(const float *Wq, const float *X, int ldx, float *Y, int ldy, int N, int K,
+                     int T, const float *bias, int epi, float dt, hipStream_t s);
 
 /* fp16 copy of a strided f32 block (for the K/V caches the attention reads). */
 void vk_f32_to_f16_2d(const float *src, int src_ld, uint16_t *dst, int dst_ld, int rows,

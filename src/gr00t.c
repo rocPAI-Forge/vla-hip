@@ -85,6 +85,7 @@ typedef struct {
 /* f32 linear [out][in] (an embodiment slice of vla.cpp's stacked MLPs). */
 typedef struct {
     float *w, *b;
+    float *wq; /* w in lane-quad order (vk_f32_pack_quad) when in > 256, else NULL */
     int in, out;
 } f32_lin;
 
@@ -299,6 +300,21 @@ static uint16_t f32_to_bf16(float f) {
 }
 
 /*
+ * The lane-quad copy lin_f32 reads (vk_gemm_f32q_epi, same sums): 1.2-1.9x the
+ * rows kernel from 1024 inputs up, slower at the action encoder's 132.
+ */
+static void pack_quad(gr00t_model *m, f32_lin *L) {
+    L->wq = NULL;
+    if (L->in <= 256)
+        return;
+    L->wq = dmalloc_s(vk_f32_quad_elems(L->out, L->in) * 4, DM_SLACK_W);
+    if (vk_f32_pack_quad(L->w, L->wq, L->out, L->in, m->stream)) {
+        fprintf(stderr, "vla-hip(gr00t): quad pack %dx%d failed\n", L->out, L->in);
+        exit(3);
+    }
+}
+
+/*
  * Embodiment slice of a stacked [out][in][n_emb] (ggml order) weight and its
  * [out][n_emb] bias, as vla.cpp's ActionExpert::declare reads it: the slab of
  * one embodiment is [in][out] (out fastest) and becomes W [out][in] in f32.
@@ -327,6 +343,7 @@ static void up_emb_lin(gr00t_model *m, const char *pfx, f32_lin *L) {
     L->b = upload(b, (size_t)out * 4);
     L->in = in;
     L->out = out;
+    pack_quad(m, L);
     free(w);
     free(b);
 }
@@ -341,6 +358,7 @@ static void up_lin(gr00t_model *m, const char *pfx, f32_lin *L) {
     L->out = (int)W->ne[1];
     L->w = up_f32(m, wn, (int64_t)L->in * L->out);
     L->b = up_f32(m, bn, L->out);
+    pack_quad(m, L);
 }
 
 /* ---------------------------------------------------------------------------- */
@@ -421,6 +439,8 @@ static void lin_v(gr00t_model *m, const pw *W, const uint16_t *X, int ldx, void 
 static void lin_f32(gr00t_model *m, const f32_lin *L, const float *X, int ldx, float *Y, int ldy,
                     int T, int epi, float dt) {
     hipStream_t s = m->stream;
+    if (L->wq && !vk_gemm_f32q_epi(L->wq, X, ldx, Y, ldy, L->out, L->in, T, L->b, epi, dt, s))
+        return;
     if (!vk_gemm_f32_epi_wide(L->w, X, ldx, Y, ldy, L->out, L->in, T, L->b, epi, dt, s))
         return;
     if (epi == VK_F32_EULER) {

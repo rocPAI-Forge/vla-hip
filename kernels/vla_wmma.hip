@@ -136,6 +136,7 @@ typedef unsigned v4u __attribute__((ext_vector_type(4)));
 typedef unsigned v8u __attribute__((ext_vector_type(8)));
 typedef short v16s __attribute__((ext_vector_type(16)));
 typedef float v8f __attribute__((ext_vector_type(8)));
+typedef float v4f __attribute__((ext_vector_type(4)));
 
 /*
  * One lane's 16 bf16 of a WMMA A/B operand straight from LDS: two 16-byte
@@ -3175,4 +3176,143 @@ extern "C" int vk_gemm_f32_epi_wide(const float *W, const float *X, int ldx, flo
     if (T > 256 || 8 * 4 > VLA_WAVE)
         return -1;
     return gemm_f32_rows(W, X, ldx, Y, ldy, N, K, T, 0.0f, bias, epi, dt, s);
+}
+
+/*
+ * k_gemm_f32_rows on weights in lane-quad order (vk_f32_pack_quad). Its lane l
+ * sums k = l, l + 32, l + 64, ... in order, four bytes a load; here each
+ * column's weights are 128-k blocks of [lane][4], Wq[n][q][l][i] =
+ * W[n][128 q + l + 32 i], so one 16-byte load gives a lane its next four k and
+ * a wave reads 512 contiguous bytes. X goes through LDS in the same order.
+ * Each lane's FMA sequence and the shuffle tree are k_gemm_f32_rows', so the
+ * sums are the same bit for bit.
+ */
+#define F32Q_KC 1024
+template <int RB, int CPW>
+__global__ void __launch_bounds__(256)
+k_gemm_f32q_rows(const float *__restrict__ Wq, const float *__restrict__ X, int ldx,
+                 float *__restrict__ Y, int ldy, int N, int K, int T,
+                 const float *__restrict__ bias, int epi, float dt) {
+    constexpr int UNR = 4; /* 128-k blocks whose weight loads go out together */
+    static_assert(CPW * RB <= VLA_WAVE, "one output per lane");
+    extern __shared__ v4f xs4[]; /* [RB][min(Kp, F32Q_KC) / 4], X in quad order */
+    constexpr int WAVES = 256 / VLA_WAVE;
+    const int lane = threadIdx.x % VLA_WAVE, wave = threadIdx.x / VLA_WAVE;
+    const int Kp = (K + 127) / 128 * 128, KC = Kp < F32Q_KC ? Kp : F32Q_KC, KQ = KC / 4;
+    const int t0 = blockIdx.x * RB;
+    const int nb = (blockIdx.y * WAVES + wave) * CPW;
+    float acc[CPW][RB] = {};
+    for (int k0 = 0; k0 < Kp; k0 += KC) {
+        const int kc = Kp - k0 < KC ? Kp - k0 : KC;
+        if (k0)
+            __syncthreads();
+        for (int r = 0; r < RB; ++r)
+            for (int j = threadIdx.x; j < kc / 4; j += 256) {
+                /* quad j = 32 q + l holds k = 128 q + l + 32 i */
+                const int k = k0 + (j >> 5) * 128 + (j & 31);
+                v4f v;
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    v[i] = t0 + r < T && k + 32 * i < K ? X[(size_t)(t0 + r) * ldx + k + 32 * i]
+                                                        : 0.0f;
+                xs4[r * KQ + j] = v;
+            }
+        __syncthreads();
+        for (int qb = 0; qb < kc; qb += 128 * UNR) {
+            v4f w[UNR][CPW];
+#pragma unroll
+            for (int u = 0; u < UNR; ++u)
+#pragma unroll
+                for (int c = 0; c < CPW; ++c)
+                    w[u][c] = qb + 128 * u < kc && nb + c < N
+                                  ? *reinterpret_cast<const v4f *>(
+                                        Wq + (size_t)(nb + c) * Kp + k0 + qb + 128 * u + 4 * lane)
+                                  : v4f{0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+            for (int u = 0; u < UNR; ++u) {
+                if (qb + 128 * u >= kc)
+                    break;
+                const int kl = k0 + qb + 128 * u + lane;
+                const bool full = k0 + qb + 128 * (u + 1) <= K;
+#pragma unroll
+                for (int r = 0; r < RB; ++r) {
+                    const v4f x = xs4[r * KQ + (qb >> 2) + 32 * u + lane];
+#pragma unroll
+                    for (int c = 0; c < CPW; ++c)
+#pragma unroll
+                        for (int i = 0; i < 4; ++i)
+                            if (full || kl + 32 * i < K)
+                                acc[c][r] = fmaf(x[i], w[u][c][i], acc[c][r]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < CPW; ++c)
+#pragma unroll
+        for (int r = 0; r < RB; ++r)
+            for (int o = VLA_WAVE / 2; o > 0; o >>= 1)
+                acc[c][r] += __shfl_xor(acc[c][r], o);
+    const int c = lane / RB, r = lane % RB;
+    if (lane < CPW * RB && nb + c < N && t0 + r < T) {
+        float v = 0.0f;
+#pragma unroll
+        for (int cc = 0; cc < CPW; ++cc)
+#pragma unroll
+            for (int rr = 0; rr < RB; ++rr)
+                if (cc == c && rr == r)
+                    v = acc[cc][rr];
+        float *y = Y + (size_t)(t0 + r) * ldy + nb + c;
+        /* k_gemm_f32_rows' epilogue */
+        switch (epi) {
+        case VK_F32_BIAS: *y = v + bias[nb + c]; break;
+        case VK_F32_BIAS_SILU: *y = silu_w(v + bias[nb + c]); break;
+        case VK_F32_EULER: *y = *y + (v + bias[nb + c]) * dt; break;
+        case VK_F32_BIAS_RELU: {
+            const float a = v + bias[nb + c];
+            *y = a > 0.0f ? a : 0.0f;
+        } break;
+        default: *y = v;
+        }
+    }
+}
+
+__global__ void k_f32_pack_quad(const float *__restrict__ W, float *__restrict__ Wq, int N, int K,
+                                int Kp) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (size_t)N * Kp)
+        return;
+    const int n = (int)(i / Kp), j = (int)(i % Kp);
+    const int k = (j & ~127) + ((j >> 2) & 31) + 32 * (j & 3);
+    Wq[i] = k < K ? W[(size_t)n * K + k] : 0.0f;
+}
+
+extern "C" size_t vk_f32_quad_elems(int N, int K) { return (size_t)N * ((K + 127) / 128 * 128); }
+
+extern "C" int vk_f32_pack_quad(const float *W, float *Wq, int N, int K, hipStream_t s) {
+    const int Kp = (K + 127) / 128 * 128;
+    const size_t n = (size_t)N * Kp;
+    k_f32_pack_quad<<<(unsigned)((n + 255) / 256), 256, 0, s>>>(W, Wq, N, K, Kp);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+template <int RB, int CPW>
+static int launch_f32q_rows(const float *Wq, const float *X, int ldx, float *Y, int ldy, int N,
+                            int K, int T, const float *bias, int epi, float dt, hipStream_t s) {
+    const int cols_per_block = (256 / VLA_WAVE) * CPW;
+    const int Kp = (K + 127) / 128 * 128;
+    dim3 grid((T + RB - 1) / RB, (N + cols_per_block - 1) / cols_per_block);
+    const size_t lds = (size_t)RB * (Kp < F32Q_KC ? Kp : F32Q_KC) * sizeof(float);
+    k_gemm_f32q_rows<RB, CPW><<<grid, 256, lds, s>>>(Wq, X, ldx, Y, ldy, N, K, T, bias, epi, dt);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+extern "C" int vk_gemm_f32q_epi(const float *Wq, const float *X, int ldx, float *Y, int ldy,
+                                int N, int K, int T, const float *bias, int epi, float dt,
+                                hipStream_t s) {
+    if (T > 256 || 4 * 4 > VLA_WAVE)
+        return -1;
+    /* one row a block up to 8 rows (more blocks), else 4: 1536 x 3072 at 40 rows 281 -> 144 us */
+    return T <= 8 ? launch_f32q_rows<1, 4>(Wq, X, ldx, Y, ldy, N, K, T, bias, epi, dt, s)
+                  : launch_f32q_rows<4, 2>(Wq, X, ldx, Y, ldy, N, K, T, bias, epi, dt, s);
 }

@@ -150,7 +150,7 @@ The prefix GEMMs (T=177) run at 17–26% of roof. The roofline tool times them
 through the generic tiled / packed paths, not the exact SmolVLA kernels, so
 treat SmolVLA "measured" columns as indicative.
 
-## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 71.3 ms measured (60.1 with int8 DiT), 50 ms floor
+## GR00T N1.7 (2 views, 148 tokens, 40 actions, 4 steps): 70.4 ms measured (59.3 with int8 DiT), 50 ms floor
 
 ![gr00t n1.7 roofline](img/gr00tn1d7_roofline.svg)
 
@@ -168,9 +168,9 @@ with 2 images and a task string.
 | part | weights (BF16) | floor | GEMMs, plan | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|------------:|--------------------------:|-------|
 | vision (24 ViT layers + 4 mergers, 2 views) | 769 MiB | 8.1 ms | 14.4 ms | 15.3 ms | compute (ViT GEMMs ~71% of WMMA; f32 attention 2.9 ms) |
-| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 15.8 ms | weights and X staging (mid-T GEMMs at 130-190 GB/s) |
-| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 39.7 / 28.6 ms | DRAM (packed GEMMs at 191-209 GB/s) |
-| **total** | | **50.3 ms** | **62.6 ms** | **71.3 / 60.1 ms** | |
+| prefix (16 LM layers, 4 VL self-attention layers, DiT cross K/V) | 2.1 GiB | 11.1 ms | 14.7 ms | 15.6 ms | weights and X staging (mid-T GEMMs at 130-190 GB/s) |
+| denoise (4 steps x 32 DiT layers) | 1.55 GiB, read every step | 31.1 ms | 33.5 ms | 38.9 / 27.6 ms | DRAM (packed GEMMs at 191-209 GB/s) |
+| **total** | | **50.3 ms** | **62.6 ms** | **70.4 / 59.3 ms** | |
 
 Floor and plan: `python3 bench/roofline/roofline.py <gguf> --views 2 --measure
 tests/test_kernels` (GEMMs only; the plan column timed the prefix shapes on
@@ -178,7 +178,7 @@ warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
 iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
-tokens): 61.8 / 50.2 ms.
+tokens): 60.9 / 49.3 ms.
 
 ### Against vla.cpp's CPU engine
 
@@ -221,8 +221,8 @@ GPU's 40-action DiT stays at about 39.5 ms, so the speedup drops to 4.6x.
   GEMM's epilogue (`vk_gemm_packed_ex`); the adaLN modulation of every (step,
   layer) is baked at load, the cross K/V once per inference; the embodiment
   MLPs run in f32 on the short-T rows kernel (staging X 1024 columns at a
-  time, for the K = 3072 action-encoder layer), the Euler step in the last
-  one's epilogue.
+  time, for the K = 3072 action-encoder layer), above 256 inputs on its
+  lane-quad form (below), the Euler step in the last one's epilogue.
 - The forward is one HIP graph per geometry (views, tokens), the last 8 of
   them kept. A geometry's first call runs eagerly once and then captures
   (about twice a call), later ones replay: alternating two prompt lengths
@@ -328,6 +328,26 @@ towers run with `xo = 1` and keep their earlier outputs bit for bit; on
 SmolVLA, k order moved the actions twice as far from vla.cpp
 ([smolvla.md](smolvla.md#tried-and-dropped), [pi05.md](pi05.md)).
 
+`k_gemm_f32_rows`, the f32 GEMM of the embodiment MLPs, gives each output
+to one wave: lane l sums k = l, l + 32, ... in order, and a shuffle tree adds
+the 32 lanes. That fixes the sums, but each load brings a lane 4 bytes of
+weights, and with 40 rows the 8-row blocks read every weight 5 times: the
+action encoder's 1536 x 3072 layer streamed 67 GB/s. Bigger row blocks are
+slower on cold weights (16, 20 and 40 rows: 332, 469 and 575-1461 us against
+281 at 1536 x 3072): fewer waves, and at 40 rows one LDS read per FMA. At
+load, `vk_f32_pack_quad` stores each column's weights in 128-k blocks of
+[lane][4], Wq[n][q][l][i] = W[n][128 q + l + 32 i], so one 16-byte load gives
+a lane its next four k and a wave reads 512 contiguous bytes; X goes through
+LDS in the same order. Each lane's FMA sequence and the shuffle tree stay the
+rows kernel's, so `vk_gemm_f32q_epi` gives the same bits (`tests/test_kernels`
+checks five epilogues, strided X and Y, and K that is not a multiple of 128).
+A block of 8 waves takes 4 rows and 2 columns a wave (up to 8 rows: 1 row and
+4 columns). Per call on cold weights at 40 rows (us, rows kernel -> lane-quad,
+`tests/test_kernels --bench-f32rows T N K`): 1536 x 3072 281 -> 144-153,
+1536 x 1536 105 -> 77-80, 1024 x 1024 78 -> 41-44, 132 x 1024 17.5 -> 11;
+the state encoder's 1536 x 1024 at one row 87-91 -> 74-75. The 132-input
+layer stays on the rows kernel (20 against 23 us).
+
 ### Ledger (front set, 2 views)
 
 Totals are eager up to the HIP graph row; phases are eager (`--phase`).
@@ -348,7 +368,8 @@ Totals are eager up to the HIP graph row; phases are eager (`--phase`).
 | ViT GEMMs on `vk_gemm_packed_wide` (packed weights straight to registers) | 72.6 ms | 15.5 | 17.2 | 39.5 |
 | prefix weights in groups of 4 column tiles (`vk_pack_bf16_grp`, bitwise) | 72.5 ms | 15.5 | 16.9 | 39.6 |
 | non-temporal weight loads in the mid-T GEMM when one call takes all the rows (bitwise) | 71.3 ms | 15.4 | 15.8 | 39.7 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 60.1 ms | 15.4 | 15.8 | 28.5 |
+| embodiment MLPs on lane-quad f32 weights (16-byte loads, same sums; bitwise) | 70.4 ms | 15.3 | 15.6 | 38.9 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 59.3 ms | 15.3 | 15.7 | 27.6 |
 
 The column-group row was measured on 2026-11-04 against `653398a`, the two
 builds alternating (`bench/ab.sh -s gr00t`, median of 3). Totals went
@@ -359,7 +380,13 @@ session of the rows above. The non-temporal row ran on 2026-11-05 against
 `d64f68f` (`bench/ab.sh -s gr00t,vlajepa`): 72.47 -> 71.30 ms with 2 views,
 61.27 -> 60.09 with int8 DiT, 62.72 -> 61.77 with 1 view and 51.05 -> 50.06
 with 1 view and int8; prefix 16.75 -> 15.82 ms. An earlier run of the same
-kernels gave -1.00 / -1.14 / -1.16 / -1.23 ms.
+kernels gave -1.00 / -1.14 / -1.16 / -1.23 ms. The lane-quad row ran on
+2026-11-07 against `8aedf44` (`bench/ab.sh -s gr00t,vlajepa,gr00t-sonic`):
+71.15 -> 70.38 ms with 2 views, 59.96 -> 59.32 with int8 DiT, 61.95 -> 60.93
+with 1 view and 50.24 -> 49.30 with 1 view and int8; denoise 39.64 -> 38.92
+ms (int8 28.51 -> 27.61). The GEAR-SONIC checkpoint (one view, 73 tokens)
+went 61.63 -> 60.74 ms at 4 steps, 42.04 -> 41.56 at 2, 49.77 -> 48.84 with
+int8 DiT and 53.14 -> 52.24 with int8 DiT FFN only.
 
 With one view the vision tower ran on the default 64x128 tiles (T = 256 is
 below the T >= 512 rule), 25.3 ms for half the rows of two views; 64x64 BK
@@ -531,7 +558,7 @@ GR00T N1.7 latencies above use the libero_object checkpoint.
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (vision 99.5 ms, prefill 49.8 ms,
-24.2 ms per step, horizon 16), against vla-hip's 15.3 / 15.8 / 9.9 ms (7.1
+24.2 ms per step, horizon 16), against vla-hip's 15.3 / 15.6 / 9.7 ms (6.9
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
 There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
@@ -540,16 +567,29 @@ frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
 here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
 537 ms (vision 222 ms; table above).
 
-Left to the floor: the prefix (15.8 ms against 11.1) streams its weights at
+Left to the floor: the prefix (15.6 ms against 11.1) streams its weights at
 130-190 GB/s instead of ~230. Its X staging and WMMAs alone take about as
 long as the weight read and overlap with it only partly, so a faster weight
 stream barely helps: the column-group layout lifts the weight loads alone to
 214-233 GB/s but the prefix by only 0.4-0.6 ms. The
 ViT GEMMs (9.4 ms against 6.7 of WMMA time) run at ~71% of WMMA, and the f32
-vision attention (2.9 ms) runs on SIMT FMAs; the BF16 denoise is at the DRAM
-roof, so only narrower weights move it.
+vision attention (2.9 ms) runs on SIMT FMAs. In the BF16 denoise (38.9 ms
+against 31.1) the DiT GEMMs stream 193-218 GB/s, 82-93% of the roof, 31.9 ms
+in all (rocprofv3 kernel trace, 2026-11-07); the rest is the f32 attention
+(1.3 ms), the 260 modulated LayerNorms (1.1 ms), the embodiment MLPs and
+about 2.4 ms between its 934 kernels, while the DRAM mostly idles. The same
+GEMMs read their weights 2.1-2.3x faster from the 32 MB MALL
+(`tests/test_kernels --bench-wq` with `BENCH_COPIES=1`), so weights read
+ahead during those gaps would pay; the int8 GEMMs gain only 1.1-1.4x there,
+bound by the int8 -> bf16 conversion rather than the DRAM. Folding each
+LayerNorm into the next GEMM does not pay as it stands: every block of a DiT
+GEMM needs all 41 normalized rows, so each would redo the row statistics
+(for the 384 blocks of ff0 about 26 us of the GPU's FP32 rate) against the
+~6.7 us the kernel and its gap cost. A bitwise form that pays would have the
+GEMM's first 41 blocks normalize a row each while the others load weights
+and wait on a flag, an inter-block wait inside the kernel; not tried.
 
-## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 52.9 ms measured (51.7 with int8 DiT), 28 ms floor
+## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 52.7 ms measured (51.5 with int8 DiT), 28 ms floor
 
 ![vla-jepa roofline](img/vla_jepa_roofline.svg)
 
@@ -575,10 +615,10 @@ instead of embodiment slices.
 
 | part | weights (BF16) | floor | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 15.2 / 15.2 ms | compute, as GR00T N1.7's |
-| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 29.6 / 29.6 ms | compute: the mid-T GEMMs at 23-29 TFLOP/s |
-| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.8 / 5.6 ms | DRAM (packed GEMMs at ~180 GB/s) |
-| **total** | | **28.0 ms** | **52.9 / 51.7 ms** | |
+| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 15.0 / 15.1 ms | compute, as GR00T N1.7's |
+| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 29.5 / 29.6 ms | compute: the mid-T GEMMs at 23-29 TFLOP/s |
+| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.7 / 5.5 ms | DRAM (packed GEMMs at ~180 GB/s) |
+| **total** | | **28.0 ms** | **52.7 / 51.5 ms** | |
 
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
 and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
@@ -621,7 +661,8 @@ the action head as separate graphs. Times in ms.
 | on GR00T N1.7's path: 226 rows in two mid-T launches (128 + 98), so every LM weight is read twice | 61.8 ms | 15.5 | 38.6 | 6.8 |
 | mid-T GEMM with 16 row fragments: all 226 rows in one block | 55.5 ms | 15.2 | 31.2 | 6.8 |
 | the 226 rows as two 128-row blocks per column group in one grid (bitwise) | 53.3 ms | 15.6 | 30.3 | 6.9 |
-| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 51.9 ms | 15.3 | 29.8 | 5.6 |
+| state / action encoders and decoder on lane-quad f32 weights (same sums; bitwise) | 52.7 ms | 15.0 | 29.5 | 6.7 |
+| int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 51.5 ms | 15.1 | 29.6 | 5.5 |
 
 The first two builds ran on 2026-11-04 in one alternating run (`bench/ab.sh
 -s vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3
@@ -633,7 +674,10 @@ eager (`--phase`). Non-temporal weight loads in the mid-T GEMM (GR00T N1.7's
 ledger) leave 2 views as they were, since their 226 rows run the two-block
 grid (53.29 -> 53.00 ms, int8 DiT 51.74 -> 51.79, against `d64f68f`), and
 take 1 view from 39.38 to 37.41 ms (int8 DiT 38.13 -> 36.17, prefix
-22.19 -> 20.26).
+22.19 -> 20.26). The lane-quad row ran on 2026-11-07 against `8aedf44`
+(with GR00T N1.7's): 52.98 -> 52.68 ms, int8 DiT 51.85 -> 51.46, 1 view
+37.67 -> 37.33 (int8 DiT 36.30 -> 35.89), denoise 6.82 -> 6.70 ms; the
+encoders here take 7 rows, so they run one row a block.
 
 The mid-T GEMM's block keeps every row's accumulators in registers, 8 VGPRs
 per 16 rows, up to 12 fragments (192 rows) in GR00T N1.7's prefix. One block
