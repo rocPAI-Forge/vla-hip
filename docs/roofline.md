@@ -449,6 +449,21 @@ Measured and not adopted:
   score or output `acc + fma(fma(fma(mul)))`, five dependent instructions,
   and the ISA carries 297 `s_delay_alu`: scores and p . v issue about half
   the VALU rate.
+- Reading the next DiT GEMM's weights into the MALL ahead of it, while the
+  DRAM idles (2026-11-07). Branches of a HIP graph do run side by side
+  (two 517 us kernels on forked branches: 562 us), but each forked kernel
+  added 3.8 us to the chain of 64 short kernels it ran next to, against the
+  12-27 us a layer could gain. Extra blocks in the LayerNorm and attention
+  kernels that read the first bytes of the next GEMM's weights: next to a
+  compute-only kernel of 11-30 us they save 3.9 us per MB on that GEMM
+  (2 MB: ff0 -7.8 us, o -7.5, qkv -14.7), and in the engine the GEMMs do
+  speed up (1 MB ahead of ff0 86.6 -> 82.8 us, 1.5 MB ahead of o 24.0 ->
+  18.0), but the 80 reading blocks reach about 120 GB/s, so the LayerNorm
+  went 4.7 -> 8.7 us and the attention 6.5 -> 13.7: the denoise's kernel sum
+  rose 0.5 ms. Over 7 sizes (0.1-4 MB) and 80 / 160 / 320 reading blocks the
+  denoise stayed within +-0.2 ms, and 1-6 MB ahead of the LM's and VL
+  self-attention's o GEMMs moved the prefix by -0.1 to +0.2 ms (those GEMMs
+  are bound by X staging and WMMA as much as by the weights).
 - ViT GEMM tiles that load WMMA operands in k order (two 16-byte LDS reads,
   no lane-half swap, so the odd rows round differently): up to 6% faster on
   fc2 in short runs (128x64 tiles, 64x32 waves: 138 vs 147 us), but 20-35%
@@ -606,8 +621,9 @@ in all (rocprofv3 kernel trace, 2026-11-07); the rest is the f32 attention
 (1.3 ms), the 260 modulated LayerNorms (1.1 ms), the embodiment MLPs and
 about 2.4 ms between its 934 kernels, while the DRAM mostly idles. The same
 GEMMs read their weights 2.1-2.3x faster from the 32 MB MALL
-(`tests/test_kernels --bench-wq` with `BENCH_COPIES=1`), so weights read
-ahead during those gaps would pay; the int8 GEMMs gain only 1.1-1.4x there,
+(`tests/test_kernels --bench-wq` with `BENCH_COPIES=1`), but reading them
+ahead in those gaps did not pay (measured and not adopted, above); the int8
+GEMMs gain only 1.1-1.4x there,
 bound by the int8 -> bf16 conversion rather than the DRAM. Folding each
 LayerNorm into the next GEMM does not pay as it stands: every block of a DiT
 GEMM needs all 41 normalized rows, so each would redo the row statistics
