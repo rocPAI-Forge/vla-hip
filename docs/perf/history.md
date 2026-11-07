@@ -12,6 +12,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-06 | `v0.2.1` | 7.2.1 | 3 | `outputs/ab/v0.2.1-20261106.log` |
 | 2026-11-07 | `v0.2.1-4-g8aedf44` | 7.2.1 | 3 | `outputs/ab/2026-11-07-f32q.log` |
 | 2026-11-07 | `v0.2.1-5-g1607384` | 7.2.1 | 3 | `outputs/ab/2026-11-07-f32q.log` |
+| 2026-11-07 | `v0.2.1-7-gafa82ed` | 7.2.1 | 3 | `outputs/ab/2026-11-07-attn.log` |
 
 ## SmolVLA
 
@@ -82,12 +83,12 @@ Phases, 2026-11-06 v0.2.1 (eager, events at the phase boundaries):
 
 ## GR00T N1.7
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | change |
-|----------|-----------|------:|------:|------:|------:|-------:|
-| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 71.15 | 70.38 | -1.1% |
-| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 59.96 | 59.32 | -1.1% |
-| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 61.95 | 60.93 | -1.6% |
-| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 50.24 | 49.30 | -1.9% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
+|----------|-----------|------:|------:|------:|------:|------:|-------:|
+| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 71.15 | 70.38 | 69.94 | -0.6% |
+| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 59.96 | 59.32 | 58.62 | -1.2% |
+| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 61.95 | 60.93 | 60.69 | -0.4% |
+| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 50.24 | 49.30 | 49.31 | +0.0% |
 
 vla.cpp CPU, 16 threads:
 
@@ -100,22 +101,22 @@ vla.cpp CPU, 16 threads:
 | 1 view, 82 tokens, 4 steps x 40 | vision | 87.3 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 | 1 view, 82 tokens, 4 steps x 40 | prefix+denoise | 196.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 
-Phases, 2026-11-07 v0.2.1-5-g1607384 (eager, events at the phase boundaries):
+Phases, 2026-11-07 v0.2.1-7-gafa82ed (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 148 tokens, 4 steps x 40 | bf16 | 15.25 | 15.64 | 38.92 |
-| 2 views, 148 tokens, 4 steps x 40 | int8 | 15.32 | 15.69 | 27.61 |
-| 1 view, 82 tokens, 4 steps x 40 | bf16 | 9.75 | 12.54 | 38.52 |
+| 2 views, 148 tokens, 4 steps x 40 | bf16 | 15.34 | 15.53 | 38.76 |
+| 2 views, 148 tokens, 4 steps x 40 | int8 | 15.33 | 15.41 | 27.46 |
+| 1 view, 82 tokens, 4 steps x 40 | bf16 | 9.75 | 12.47 | 38.32 |
 
 ## VLA-JEPA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | change |
-|----------|-----------|------:|------:|------:|------:|-------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 52.98 | 52.68 | -0.6% |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 51.85 | 51.46 | -0.8% |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 37.67 | 37.33 | -0.9% |
-| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 36.30 | 35.89 | -1.1% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | change |
+|----------|-----------|------:|------:|------:|------:|------:|-------:|
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 52.98 | 52.68 | 52.03 | -1.2% |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 51.85 | 51.46 | 50.87 | -1.1% |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 37.67 | 37.33 | 36.71 | -1.7% |
+| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 36.30 | 35.89 | 35.34 | -1.5% |
 
 vla.cpp CPU, 16 threads:
 
@@ -130,10 +131,10 @@ vla.cpp CPU, 16 threads:
 | 1 view, 160 tokens, 4 steps x 7 | prefix | 200.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 | 1 view, 160 tokens, 4 steps x 7 | denoise | 32.8 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
 
-Phases, 2026-11-07 v0.2.1-5-g1607384 (eager, events at the phase boundaries):
+Phases, 2026-11-07 v0.2.1-7-gafa82ed (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 15.02 | 29.51 | 6.70 |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 15.12 | 29.58 | 5.46 |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 9.89 | 19.96 | 6.71 |
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 15.15 | 29.13 | 6.55 |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 15.12 | 29.03 | 5.32 |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 9.86 | 19.73 | 6.55 |
