@@ -22,6 +22,7 @@ __pycache__/
 build/
 /vla-hip
 /vla-oracle
+/vla-oracle-rocm
 /tests/test_kernels
 /bench/gpu_keepalive
 .DS_Store

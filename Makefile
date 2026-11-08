@@ -18,9 +18,11 @@ else
   VLA_WAVE := 64
 endif
 
-# vla.cpp CPU build that provides libvla.so for the numeric oracle.
-VLA_CPP_DIR   ?= /home/amd/Repo/vla.cpp
-VLA_CPP_BUILD ?= $(VLA_CPP_DIR)/build-cpu
+# vla.cpp CPU build that provides libvla.so for the numeric oracle, and a ROCm/HIP build of
+# vla.cpp (-DGGML_HIP=ON) for bench/vlacpp.sh's comparison with vla.cpp's own GPU backend.
+VLA_CPP_DIR        ?= /home/amd/Repo/vla.cpp
+VLA_CPP_BUILD      ?= $(VLA_CPP_DIR)/build-cpu
+VLA_CPP_ROCM_BUILD ?= $(VLA_CPP_DIR)/build-rocm
 
 # -fPIC everywhere: the same objects link vla-hip and libvla_hip.so (python/vla_hip.py)
 CFLAGS := -std=c11 -O3 -fPIC -MMD -MP -Wall -Wextra -Wshadow -D_GNU_SOURCE \
@@ -32,7 +34,7 @@ LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o \
 	kernels/vla_kernels.o kernels/vla_wmma.o
 
-.PHONY: all clean oracle test bench
+.PHONY: all clean oracle oracle-rocm test bench
 
 all: vla-hip libvla_hip.so
 
@@ -47,6 +49,12 @@ oracle: vla-oracle
 vla-oracle: tools/oracle.c src/io.c
 	$(CC) -std=c11 -O2 -Wall -D_GNU_SOURCE -Isrc -I$(VLA_CPP_DIR)/include -o $@ $^ \
 		-L$(VLA_CPP_BUILD) -Wl,-rpath,$(VLA_CPP_BUILD) -Wl,-rpath,$(VLA_CPP_BUILD)/bin -lvla -lm
+
+oracle-rocm: vla-oracle-rocm
+
+vla-oracle-rocm: tools/oracle.c src/io.c
+	$(CC) -std=c11 -O2 -Wall -D_GNU_SOURCE -Isrc -I$(VLA_CPP_DIR)/include -o $@ $^ \
+		-L$(VLA_CPP_ROCM_BUILD) -Wl,-rpath,$(VLA_CPP_ROCM_BUILD) -Wl,-rpath,$(VLA_CPP_ROCM_BUILD)/bin -lvla -lm
 
 src/%.o: src/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -77,7 +85,7 @@ bench/gpu_keepalive: bench/gpu_keepalive.hip
 	$(HIPCC) -std=c++17 -O2 -Wall --offload-arch=$(HIP_ARCH) -o $@ $<
 
 clean:
-	rm -f vla-hip vla-oracle libvla_hip.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+	rm -f vla-hip vla-oracle vla-oracle-rocm libvla_hip.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
 		tests/*.o tests/*.d bench/gpu_keepalive
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

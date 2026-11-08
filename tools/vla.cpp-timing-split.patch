@@ -1,4 +1,4 @@
-From f80a0b0a08bc8f01dbfe4e7551f5f9fc6d1184fa Mon Sep 17 00:00:00 2001
+From 2a11ca2bdf9962ce45d3fa4cc23e3244dd159b8d Mon Sep 17 00:00:00 2001
 From: AlexHe <heye_dev@163.com>
 Date: Wed, 21 Oct 2026 17:56:41 +0800
 Subject: [PATCH] smolvla: VLA_TIMING_SPLIT reports ms_prefill / ms_denoise on
@@ -14,14 +14,14 @@ drops the language padding, so it runs ~4x slower than the default path.
 Co-authored-by: Cursor <cursoragent@cursor.com>
 ---
  CMakeLists.txt         |  5 ++++
- src/models/smolvla.cpp | 61 ++++++++++++++++++++++++++++++++++++++++--
- 2 files changed, 64 insertions(+), 2 deletions(-)
+ src/models/smolvla.cpp | 60 ++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 63 insertions(+), 2 deletions(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index c726cf4..abd97da 100644
+index 3d78ea0..5fcfd9f 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -395,6 +395,11 @@ if(GGML_OPENVINO AND NOT GGML_CUDA AND NOT GGML_SYCL AND NOT GGML_METAL)
+@@ -489,6 +489,11 @@ if(GGML_OPENVINO AND NOT GGML_CUDA AND NOT GGML_SYCL AND NOT GGML_METAL)
      target_compile_definitions(vla_core PRIVATE VLA_FQ_OPENVINO)
  endif()
  
@@ -34,14 +34,13 @@ index c726cf4..abd97da 100644
  # backend_fallback.cpp runs those on the CPU. It reaches into ggml's internal
  # headers for the backend vtable, hence the private include.
 diff --git a/src/models/smolvla.cpp b/src/models/smolvla.cpp
-index 41f991c..6d515e0 100644
+index 02c1141..bb3a370 100644
 --- a/src/models/smolvla.cpp
 +++ b/src/models/smolvla.cpp
-@@ -32,6 +32,16 @@
- #include "ggml-backend.h"
- #include "gguf.h"
- #include "backend.h"
-+#include "env_flag.h"
+@@ -32,6 +32,15 @@
+ #include "modules/preprocess.h"
+ #include "scratch_ctx.h"
+ 
 +// struct ggml_cgraph, to time the prefix and denoise node ranges separately.
 +#if defined(__GNUC__)
 +#pragma GCC diagnostic push
@@ -51,10 +50,10 @@ index 41f991c..6d515e0 100644
 +#if defined(__GNUC__)
 +#pragma GCC diagnostic pop
 +#endif
- 
- #include "nlohmann/json.hpp"
- 
-@@ -288,8 +298,12 @@ struct SmolVLAModelArch : public ModelArchBase {
+ #include "ggml.h"
+ #include "ggml-backend.h"
+ #include "gguf.h"
+@@ -314,8 +323,12 @@ struct SmolVLAModelArch : public ModelArchBase {
          ggml_tensor *mask_prefill = nullptr, *pos_prefill = nullptr, *mask_full = nullptr;
          ggml_tensor *mask_pfx_only = nullptr, *pos_full = nullptr, *pos_rebased = nullptr, *x_t = nullptr;
          std::vector<ggml_tensor *> k_cache, v_cache, k_leaf, v_leaf;
@@ -67,7 +66,7 @@ index 41f991c..6d515e0 100644
  
      std::vector<ggml_tensor *> time_bcasts;
  };
-@@ -1256,6 +1270,8 @@ void build_graph(SmolVLAModelArch * m, ggml_context * ctx, SmolVLAModelArch::Mai
+@@ -1567,6 +1580,8 @@ void build_graph(SmolVLAModelArch * m, ggml_context * ctx, SmolVLAModelArch::Mai
              xv_cache[li] = ggml_cast(ctx, xv_cache[li], GGML_TYPE_F16);
          }
      }
@@ -76,7 +75,7 @@ index 41f991c..6d515e0 100644
  
      const float dt = -1.f/static_cast<float>(cfg.num_steps);
      ggml_tensor * x_t = io.x0;
-@@ -1404,6 +1420,17 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
+@@ -1771,6 +1786,17 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
              [&](ggml_context * C, SmolVLAModelArch::MainIO & gio) -> ggml_cgraph * {
                  build_graph(m, C, gio, n_views, n_lang, false);
                  ggml_cgraph * g = ggml_new_graph_custom(C, max_nodes, false);
@@ -94,7 +93,7 @@ index 41f991c..6d515e0 100644
                  ggml_build_forward_expand(g, gio.x_t);
                  return g;
              });
-@@ -1537,11 +1564,41 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
+@@ -1904,11 +1930,41 @@ std::vector<float> predict_impl(SmolVLAModelArch* m, const Inputs& in) {
  
      graph_unique_names(gf);
      const auto t0 = clock::now();

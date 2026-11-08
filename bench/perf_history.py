@@ -12,15 +12,19 @@ summary does, leaving out runs that started next to another /dev/kfd user,
 and appends one row per number to docs/perf/history.csv. The build's version
 comes from the log's "# A = BIN (version)" line; older logs need --commit.
 The gr00t-sonic set is left out: GR00T N1.7's GEAR-SONIC checkpoint keeps its
-numbers in docs/gr00t-sonic.md. A number already in the file (same date,
-engine, commit, case, precision and metric) is refused unless --replace.
+numbers in docs/gr00t-sonic.md. A bench/vlacpp.sh log gives vla.cpp's rows
+instead (engines vla.cpp-cpu and vla.cpp-rocm, the vla.cpp commit from its
+header): each case's mean and phases, medians over the rounds; a case with
+split runs (SmolVLA's prefix / denoise) takes its CPU phases from those. A number
+already in the file (same date, engine, commit, case, precision and metric) is
+refused unless --replace.
 
-add appends one number measured some other way, such as vla.cpp's CPU time
-(`vla-oracle --bench 5`) or a LIBERO success count.
+add appends one number measured some other way, such as a LIBERO success
+count.
 
 report writes docs/perf/history.md: the sessions, then for each model the
 end-to-end p50 of every workload per session with the change from the
-previous one, the vla.cpp CPU baseline, and the phase split.
+previous one, vla.cpp's CPU and ROCm numbers, and the phase split.
 
 Every case of bench/ab.sh's generic sets has a row in CASES; a new case needs
 one there too.
@@ -131,6 +135,50 @@ def merge(new, replace):
     return len(new)
 
 
+VLACPP = {"cpu": "vla.cpp-cpu", "rocm": "vla.cpp-rocm", "split": "vla.cpp-cpu"}
+
+
+def record_vlacpp(a, text, head, date, idle, rocm):
+    commit = a.commit or next((m.group(1) for l in head if (m := re.match(r"# vla\.cpp = (\S+)", l))), None)
+    if not commit or commit == "unknown":
+        sys.exit("no vla.cpp commit in the log's header; pass --commit")
+    threads = next((m.group(1) for l in head if (m := re.match(r"# cpu backend = CPU \((\d+) threads\)", l))), None)
+    runs = {}
+    for l in text:
+        m = re.match(r"^(\S+) (cpu|rocm|split) r\d+ (.*)$", l)
+        if m and (vals := {k: float(v) for k, v in
+                           re.findall(r"\b(mean|vision|inference|prefill|denoise)=([0-9.]+)", m.group(3))}):
+            runs.setdefault((m.group(1), m.group(2)), []).append(vals)
+    new = []
+    split_cases = {name for name, eng in runs if eng == "split"}
+    for (name, eng), rs in runs.items():
+        try:
+            base, prec, _ = case_info(name)
+        except KeyError:
+            sys.exit(f"case {name} is not in CASES of {Path(__file__).name}; add it")
+        if eng == "split":
+            metrics = {"vision": "vision", "prefix": "prefill", "denoise": "denoise"}
+            how = "vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch"
+        elif eng == "cpu" and name in split_cases:
+            # the phases come from the split runs, one process for all three
+            metrics = {"mean": "mean"}
+            how = f"vla-oracle --bench 5, CPU engine, {threads or '?'} threads"
+        else:
+            split = all("prefill" in r and "denoise" in r for r in rs)
+            metrics = {"mean": "mean", "vision": "vision",
+                       **({"prefix": "prefill", "denoise": "denoise"} if split else {"prefix+denoise": "inference"})}
+            how = (f"vla-oracle --bench 5, CPU engine, {threads or '?'} threads" if eng == "cpu" else
+                   "vla-oracle --bench 20, ROCm/HIP backend")
+        method = f"bench/vlacpp.sh: {how}, mean; median of {len(rs)} runs, {idle} s idle before each"
+        for k, src in metrics.items():
+            if xs := [r[src] for r in rs if src in r]:
+                new.append(row(base=base, date=date, engine=VLACPP[eng], commit=commit, version=commit,
+                               precision=prec, metric=k, value=f"{st.median(xs):.1f}", unit="ms", method=method,
+                               rocm=rocm, source=str(rel(Path(a.log).resolve()))))
+    n = merge(new, a.replace)
+    print(f"{rel(CSV)}: {n} rows from {a.log} ({date}, vla.cpp {commit})")
+
+
 def cmd_record(a):
     text = Path(a.log).read_text().splitlines()
     head = [l for l in text if l.startswith("#")]
@@ -139,6 +187,8 @@ def cmd_record(a):
         sys.exit("no date in the log's header; pass --date")
     idle = next((m.group(1) for l in head if (m := re.search(r"idle[= ](\d+) ?s", l))), "?")
     rocm = a.rocm or next((m.group(1) for l in head if (m := re.search(r"\brocm=(\S+)", l))), "")
+    if any(l.startswith("# bench/vlacpp.sh") for l in head):
+        return record_vlacpp(a, text, head, date, idle, rocm)
     version = next((m.group(1) for l in head if (m := re.match(rf"# {a.lab} = \S+ \((\S+)\)", l))), None)
     if a.commit:
         commit, version = commit_of(a.commit), describe(a.commit)
@@ -246,15 +296,17 @@ def cmd_report(a):
             r0 = next(r for r in e2e if r["case"] == case)
             out.append(f"| {workload(model, r0)} | {prec} | " +
                        " | ".join(f"{v:.2f}" if v is not None else "" for v in seq) + f" | {chg} |")
-        cpu = [r for r in mrows if r["engine"] != "vla-hip"]
-        if cpu:
-            out += ["", "vla.cpp CPU, 16 threads:", "",
-                    "| workload | metric | value | date | vla.cpp | method |", "|----------|--------|------:|------|---------|--------|"]
+        ext = [r for r in mrows if r["engine"] != "vla-hip"]
+        if ext:
+            out += ["", "vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:", "",
+                    "| workload | engine | metric | value | date | vla.cpp | method |",
+                    "|----------|--------|--------|------:|------|---------|--------|"]
             order = ["mean", "min", "vision", "prefix", "denoise", "prefix+denoise"]
-            for r in sorted(cpu, key=lambda r: (list(CASES).index(r["case"]),
-                                                order.index(r["metric"]) if r["metric"] in order else 99, r["date"])):
-                out.append(f"| {workload(model, r)} | {r['metric']} | {float(r['value']):.1f} | {r['date']} | "
-                           f"`{r['commit']}` | {r['method']} |")
+            name = {"vla.cpp-cpu": "CPU", "vla.cpp-rocm": "ROCm"}
+            for r in sorted(ext, key=lambda r: (list(CASES).index(r["case"]), r["engine"], r["date"],
+                                                order.index(r["metric"]) if r["metric"] in order else 99)):
+                out.append(f"| {workload(model, r)} | {name.get(r['engine'], r['engine'])} | {r['metric']} | "
+                           f"{float(r['value']):.1f} | {r['date']} | `{r['commit']}` | {r['method']} |")
         ph = [r for r in mrows if r["engine"] == "vla-hip" and r["metric"] in ("vision", "prefix", "denoise")]
         if ph:
             last = max((r["date"], r["version"]) for r in ph)
