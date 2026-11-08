@@ -98,12 +98,15 @@ times vary by up to ~15% between sessions on this machine. GPU times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs, all four models in one `bench/ab.sh` session on
 v0.2.2's code (2026-11-08, `68e3208`; every recorded session:
-[docs/perf/history.md](docs/perf/history.md)). The 2026-11-05 session
-(`5862f02`), with the comparisons to FlashRT, NVIDIA and VLA-HWBench below,
-as one report: [PDF](docs/perf/vla-hip-performance-2026-11-05-en.pdf) /
-[HTML](docs/perf/vla-hip-performance-2026-11-05-en.html) (Chinese:
-[PDF](docs/perf/vla-hip-performance-2026-11-05.pdf) /
-[HTML](docs/perf/vla-hip-performance-2026-11-05.html)).
+[docs/perf/history.md](docs/perf/history.md)). This session, with the
+comparisons to FlashRT, NVIDIA and VLA-HWBench below (pi0.5's other shapes
+measured the same day on the same binary), as one report:
+[PDF](docs/perf/vla-hip-performance-2026-11-08-en.pdf) /
+[HTML](docs/perf/vla-hip-performance-2026-11-08-en.html) (Chinese:
+[PDF](docs/perf/vla-hip-performance-2026-11-08.pdf) /
+[HTML](docs/perf/vla-hip-performance-2026-11-08.html)); the report of
+2026-11-05: [PDF](docs/perf/vla-hip-performance-2026-11-05-en.pdf) /
+[HTML](docs/perf/vla-hip-performance-2026-11-05-en.html).
 
 On the NVIDIA-published pi0.5 shape (10 denoise steps, 10 actions, Thor's
 13-token prompt) vla-hip is 124 ms BF16, FlashRT on the same gfx1151 219 ms,
@@ -168,7 +171,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
 [VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
 
-- Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html)
+- Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html); it and the performance reports are Cursor canvases in `docs/canvas`, rendered with `tools/canvas_export/export.sh`
 - Performance history: every recorded `bench/ab.sh` session and the vla.cpp CPU baselines, one row per number in `docs/perf/history.csv` (other platforms in `docs/perf/external.csv`): [docs/perf/history.md](docs/perf/history.md)
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
