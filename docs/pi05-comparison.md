@@ -1,12 +1,14 @@
 # pi0.5 latency: vla-hip vs FlashRT, NVIDIA and VLA-HWBench
 
 Measured on Strix Halo gfx1151 (Ryzen AI Max+ 395, Radeon 8060S, ROCm 7.2).
-All vla-hip rows were refreshed on 2026-11-05 on `5862f02`: each is the
-median of three 50-call runs (stage columns: 20-call `--phase` runs), with no
-other process on `/dev/kfd` and the GPU idle for 15 s before each run
-(`bench/ab.sh -s pi05` and `-s pi05-shapes`, the same build an hour apart).
-The 2026-11-01 rows (`9b57272`) and the build before them, `ba2cc82`, timed
-in an A/B session that alternated the two, are kept as references
+All vla-hip rows were refreshed on 2026-11-08 on `68e3208` (v0.2.2's code;
+pi0.5's kernels are those of 2026-11-05): each is the median of three 50-call
+runs (stage columns: 20-call `--phase` runs), with no other process on
+`/dev/kfd` and the GPU idle for 15 s before each run (`bench/ab.sh -s pi05` in
+the v0.2.2 release session and `-s pi05-shapes` on the same binary three
+hours later). The 2026-11-05 rows (`5862f02`), the 2026-11-01 rows
+(`9b57272`) and the build before them, `ba2cc82`, timed in an A/B session
+that alternated the two, are kept as references
 ([below](#same-shape-10-denoise-steps--10-actions)). FlashRT gfx1151
 numbers are local measurements from the FlashRT project (2026-10-22,
 `baaf5398`); NVIDIA numbers are FlashRT's published results, and VLA-HWBench numbers come from
@@ -16,11 +18,11 @@ VLA-HWBench's tables. Neither was remeasured here.
 
 FlashRT's published NVIDIA numbers use a 13-token prompt (the task text only)
 with 2×224 cameras, 10 denoise steps and 10 actions. At that shape vla-hip
-runs pi0.5 in **124 ms BF16** (P95 129 ms) and **112 ms with int8 expert
+runs pi0.5 in **124 ms BF16** (P95 128 ms) and **112 ms with int8 expert
 weights**. FlashRT's HIP path on the same machine takes 219 ms (1.76× slower);
 FlashRT FP8 on Jetson AGX Thor takes 40.7 ms (3.0× faster than vla-hip). At
 the 574 prefix rows of FlashRT's own VLA-HWBench run on Thor, vla-hip takes
-127 ms BF16 / 114 ms int8 against FlashRT's 72.8 / 47.9 / 44.4 ms in FP16 / FP8 /
+126 ms BF16 / 114 ms int8 against FlashRT's 72.8 / 47.9 / 44.4 ms in FP16 / FP8 /
 NVFP4.
 
 The gap to NVIDIA sits in vision and prefix, which are compute-bound: they
@@ -37,7 +39,7 @@ alone is ~100 ms.
 VLA-HWBench ran LeRobot's PyTorch pi0.5 on a Ryzen AI Max+ PRO 395, the same
 gfx1151 chip. Its fastest configuration there (torch.compile, 10 actions, the
 prompt padded to 200 tokens) takes 347 ms. vla-hip runs the same work in
-153 ms BF16 and 141 ms with int8 expert weights, 2.3× and 2.5× faster; see
+152 ms BF16 and 140 ms with int8 expert weights, 2.3× and 2.5× faster; see
 [VLA-HWBench](#vla-hwbench-lerobot-pytorch-on-the-same-chip).
 
 ## Matching the work: how to compare with other platforms
@@ -61,7 +63,7 @@ precision, checkpoint, timer).
 - **Denoise** runs the action expert over the action rows once per step and
   reads all its weights each time (622 MB BF16, 311 MB with int8 expert
   weights), so it scales with the steps and the weight bytes. 50 actions
-  instead of 10 add about 8 ms; a longer prefix adds a little through the
+  instead of 10 add 7-8 ms; a longer prefix adds a little through the
   attention to its K/V.
 - **Precision** sets the compute rate and the bytes: FP8 or NVFP4 on NVIDIA
   against BF16 here. gfx1151 has no FP8 WMMA, and int8 expert weights only
@@ -167,31 +169,32 @@ The other models' external comparisons follow the same rules:
 
 | Hardware | Runtime | Precision | Graph | Prompt | P50 ms | P95 ms | vs vla-hip BF16, same prompt |
 |----------|---------|-----------|-------|--------|-------:|-------:|------------------------------|
-| **gfx1151** | **vla-hip** | **BF16** | no | 13 tok | **124.0** | 128.6 | 1.0× |
-| gfx1151 | vla-hip | BF16 + int8 expert | no | 13 tok | 112.3 | 117.9 | 1.10× faster |
+| **gfx1151** | **vla-hip** | **BF16** | no | 13 tok | **124.1** | 128.5 | 1.0× |
+| gfx1151 | vla-hip | BF16 + int8 expert | no | 13 tok | 112.3 | 117.6 | 1.10× faster |
 | gfx1151 | FlashRT, run here by the FlashRT project | BF16 | no | 13 tok | 218.76 | 220.78 | 1.76× slower |
 | Jetson AGX Thor | FlashRT, published by FlashRT | FP8 | yes | 13 tok | 40.71 | — | 3.0× faster |
 | Jetson AGX Thor | FlashRT, published by FlashRT | NVFP4 + FA4 | yes | 13 tok | 20.33 | — | 6.1× faster |
 | RTX 5090 | FlashRT, published by FlashRT | FP8 | yes | task text | 13.10 | 13.18 | 9.5× faster |
 | RTX 5090 | FlashRT, published by FlashRT | NVFP4 | yes | task text | 8.75 | 8.78 | 14× faster |
-| gfx1151 | vla-hip | BF16 | no | 50 tok | 125.4 | 130.5 | |
-| gfx1151 | vla-hip | BF16 + int8 expert | no | 50 tok | 113.7 | 119.1 | |
-| **gfx1151** | **vla-hip** | **BF16** | no | 62 tok (574 rows) | **127.1** | 131.3 | 1.0× |
-| gfx1151 | vla-hip | BF16 + int8 expert | no | 62 tok (574 rows) | 113.8 | 119.4 | 1.12× faster |
-| Jetson AGX Thor | FlashRT, run by VLA-HWBench | FP16 / FP8 / NVFP4 | yes | 574 rows | 72.8 / 47.9 / 44.4 | — | 1.7× / 2.7× / 2.9× faster |
-| gfx1151 | vla-hip | BF16 | no | 144 tok | 143.1 | 148.1 | 1.0× |
-| gfx1151 | vla-hip | BF16 + int8 expert | no | 144 tok | 130.5 | 137.7 | 1.10× faster |
-| gfx1151 | FlashRT, run here by the FlashRT project | BF16 | no | 144 tok | 264.93 | 267.45 | 1.85× slower |
+| gfx1151 | vla-hip | BF16 | no | 50 tok | 125.8 | 130.0 | |
+| gfx1151 | vla-hip | BF16 + int8 expert | no | 50 tok | 113.1 | 118.9 | |
+| **gfx1151** | **vla-hip** | **BF16** | no | 62 tok (574 rows) | **125.7** | 130.6 | 1.0× |
+| gfx1151 | vla-hip | BF16 + int8 expert | no | 62 tok (574 rows) | 113.9 | 119.5 | 1.10× faster |
+| Jetson AGX Thor | FlashRT, run by VLA-HWBench | FP16 / FP8 / NVFP4 | yes | 574 rows | 72.8 / 47.9 / 44.4 | — | 1.7× / 2.6× / 2.8× faster |
+| gfx1151 | vla-hip | BF16 | no | 144 tok | 142.7 | 147.8 | 1.0× |
+| gfx1151 | vla-hip | BF16 + int8 expert | no | 144 tok | 130.1 | 137.2 | 1.10× faster |
+| gfx1151 | FlashRT, run here by the FlashRT project | BF16 | no | 144 tok | 264.93 | 267.45 | 1.86× slower |
 | Jetson AGX Orin | FlashRT (`pi05_droid`) | BF16 / INT8 W8A8 | — | — | 193 / 124 | — | different checkpoint |
 
 The 574-row rows match the prefix that FlashRT ran on Thor in VLA-HWBench
 (10 actions, two image slots, its own unpadded prompt): 2 × 256 image tokens
 plus 62 prompt tokens.
 
-On 2026-11-01 `9b57272` gave P50s of 124.3 / 112.5 ms (BF16 / int8) at 13
-tokens, 125.4 / 113.6 at 50, 126.5 / 113.9 at 62 and 142.0 / 130.4 at 144.
-In that A/B session, alternating the two builds under the same protocol, the
-build before (`ba2cc82`) gave
+On 2026-11-05 `5862f02` gave P50s of 124.0 / 112.3 ms (BF16 / int8) at 13
+tokens, 125.4 / 113.7 at 50, 127.1 / 113.8 at 62 and 143.1 / 130.5 at 144,
+and on 2026-11-01 `9b57272` 124.3 / 112.5, 125.4 / 113.6, 126.5 / 113.9 and
+142.0 / 130.4. In that A/B session, alternating the two builds under the
+same protocol, the build before (`ba2cc82`) gave
 129.7 / 117.5 ms at 13 tokens, 130.6 / 118.7 at 50, 131.7 /
 119.2 at 62 and 148.0 / 135.1 at 144. A 50-call p50 depends on how many calls
 finish before the package reaches its ~117 W cap, and idle runs reach it
@@ -203,12 +206,12 @@ on 2026-10-28.
 
 | Runtime | Prompt | P50 ms | P95 ms |
 |---------|--------|-------:|-------:|
-| vla-hip BF16 | 144 tok | 149.5 | 157.3 |
-| vla-hip BF16 | 50 tok | 133.7 | 139.0 |
+| vla-hip BF16 | 144 tok | 150.2 | 156.8 |
+| vla-hip BF16 | 50 tok | 133.0 | 138.4 |
 | FlashRT BF16, run here by the FlashRT project | 144 tok | 317.62 | 319.25 |
 
 At the matched prompt vla-hip is 2.1× faster here. Going from 50 to 10
-actions saves vla-hip 6-8 ms (4-6%) and FlashRT 52.7 ms (17%). The FlashRT page
+actions saves vla-hip 7-8 ms (5-6%) and FlashRT 52.7 ms (17%). The FlashRT page
 notes that 50 actions fall outside its native small-M (M ≤ 48) GEMM and
 decoder GQA (Q ≤ 16) kernels and fall back to hipBLASLt / SDPA; vla-hip's
 packed expert GEMM covers up to 192 rows natively.
@@ -229,24 +232,24 @@ Same work, 10 denoise steps, ms:
 
 | Shape | VLA-HWBench, Halo, eager | VLA-HWBench, Halo, torch.compile | vla-hip BF16 | vla-hip int8 expert | vla-hip vs VLA-HWBench's torch.compile |
 |-------|----------------:|------------------------:|-------------:|--------------------:|-------------------------:|
-| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; VLA-HWBench's "FlashRT workload") | 631 | 347 | 153 | 141 | 2.3× / 2.5× |
-| 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 216 | 203 | 2.0× / 2.2× |
+| 10 actions, 2 image slots, 200-token prompt (712 prefix rows; VLA-HWBench's "FlashRT workload") | 631 | 347 | 152 | 140 | 2.3× / 2.5× |
+| 50 actions, 3 image slots, 200-token prompt (968 rows; LeRobot's LIBERO setup) | 781 | 442 | 215 | 202 | 2.1× / 2.2× |
 
 On Thor the first row goes from 318 ms eager to 128 ms compiled, then 72.8 ms on
 FlashRT FP16, 47.9 ms on FP8 and 44.4 ms on NVFP4. FlashRT runs it without
 LeRobot's padding, at 574 prefix rows. At those 574 rows (62 prompt tokens)
-vla-hip takes 127.1 ms BF16 and 113.8 ms int8: FlashRT on Thor is 1.7×
-faster in FP16, 2.7× in FP8 and 2.9× in NVFP4. The second row is 405 ms
+vla-hip takes 125.7 ms BF16 and 113.9 ms int8: FlashRT on Thor is 1.7×
+faster in FP16, 2.6× in FP8 and 2.8× in NVFP4. The second row is 405 ms
 eager and 159 ms compiled on Thor.
 
 Stages of the first row (VLA-HWBench Table 15; vla-hip `--phase`, median of 3 runs):
 
 | Stage | VLA-HWBench, Halo, torch.compile | vla-hip BF16 | vla-hip int8 expert | VLA-HWBench, Thor, FlashRT NVFP4 | Time / bound: VLA-HWBench Halo, vla-hip BF16, VLA-HWBench Thor |
 |-------|------------------------:|-------------:|--------------------:|-------------------:|---------------------------------------------|
-| Vision | 123.6 (FP32) | 17.2 | 17.2 | 5.66 (FP8) | 8.4×, 2.3×, 3.7× |
-| Prefix | 115.9 | 96.7 | 96.0 | 15.20 (574 rows) | 2.4×, 2.0×, 3.7× |
-| Denoise, per step | 8.09 | 3.70 | 2.49 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
-| End to end | 347 | 153 | 141 | 44.4 | |
+| Vision | 123.6 (FP32) | 17.2 | 17.1 | 5.66 (FP8) | 8.4×, 2.3×, 3.7× |
+| Prefix | 115.9 | 97.1 | 96.5 | 15.20 (574 rows) | 2.4×, 2.0×, 3.7× |
+| Denoise, per step | 8.09 | 3.70 | 2.50 | 1.92 (FP8) | 3.3×, 1.5×, 1.6× |
+| End to end | 347 | 152 | 140 | 44.4 | |
 
 The bound is max(F/P, W/B), with VLA-HWBench's F and W (vision 439.7 GFLOP;
 prefix 2896.8 GFLOP and 3964 MB; one denoise step 636 MB of BF16 weights) and
@@ -257,7 +260,7 @@ are lower.
 - **Vision, 7.2×.** LeRobot runs the SigLIP tower in FP32, which has no WMMA
   on RDNA 3.5; vla-hip runs it on BF16 WMMA.
 - **Prefix, 1.2×.** Both are compute-bound, at 42% (PyTorch) and 50%
-  (vla-hip) of the 59.4 TFLOP/s peak, and the prefix is 63% of vla-hip's call
+  (vla-hip) of the 59.4 TFLOP/s peak, and the prefix is 64% of vla-hip's call
   here. vla-hip's prefix GEMMs run at 63–79% of the ~46 TFLOP/s that WMMA
   sustains at the package power cap, which is where the rest of the gap to the
   59.4 TFLOP/s peak goes. Dropping LeRobot's padding (50 tokens, 562 rows)
@@ -270,9 +273,10 @@ are lower.
   gate against the vla.cpp CPU reference, with the same noise, is at worst
   cosine 0.99994 and max|Δ| 1.75e-2 over 8 inputs in both modes.
 
-vla-hip rows: `5862f02` (2026-11-05), p50 of 50 calls with the GPU idle for
-15 s before each run, median of 3 runs; the stage columns are 20-call
-`--phase` runs (at 712 rows the prefix attention keeps the pair kernel). In
+vla-hip rows: `68e3208` (v0.2.2's code, 2026-11-08), p50 of 50 calls with
+the GPU idle for 15 s before each run, median of 3 runs; the stage columns
+are 20-call `--phase` runs (at 712 rows the prefix attention keeps the pair
+kernel). On 2026-11-05 `5862f02` gave 152.6 / 140.8 and 215.8 / 203.1 ms. In
 an alternating A/B session under the same protocol on 2026-11-01, `ba2cc82`
 gave 158.5 / 145.8 and 223.4 / 211.6 ms against 152.5 / 141.4 and
 215.7 / 203.5 for `9b57272`. Back to back, without the
@@ -288,14 +292,15 @@ measured at 0.8 ms on the AMD platform.
 
 | Phase | Thor FlashRT FP8 | vla-hip BF16, 13 tok | vla-hip BF16, 144 tok | vla-hip int8 expert, 144 tok | vla-hip BF16 / Thor (13 tok) |
 |-------|-----------------:|---------------------:|----------------------:|-----------------------------:|-----------------------------:|
-| Vision (SigLIP, 27 layers) | 6.3 | 17.2 | 17.1 | 17.4 | 2.7× |
-| Prefix (Gemma-2B, 18 layers) | 19.8 | 71.3 | 87.2 | 88.3 | 3.6× |
-| Denoise (18 layers × 10 steps) | 24.5 | 36.4 | 36.9 | 25.0 | 1.5× (int8: 1.02×) |
-| End to end | 44 (current 40.71) | 124.0 | 143.1 | 130.5 | 3.0× |
+| Vision (SigLIP, 27 layers) | 6.3 | 17.1 | 17.1 | 17.2 | 2.7× |
+| Prefix (Gemma-2B, 18 layers) | 19.8 | 70.6 | 87.6 | 87.3 | 3.6× |
+| Denoise (18 layers × 10 steps) | 24.5 | 36.5 | 36.9 | 25.0 | 1.5× (int8: 1.02×) |
+| End to end | 44 (current 40.71) | 124.1 | 142.7 | 130.1 | 3.0× |
 
 vla-hip: `--phase` events at the vision / prefix / denoise boundaries, 10 ×
-10, 20-call runs on `5862f02` (2026-11-05), median of 3; 2026-11-01 on
-`9b57272` gave 17.1 / 71.1 / 36.4 ms at 13 tokens; back to back on `6dee57a`,
+10, 20-call runs on `68e3208` (2026-11-08), median of 3; 2026-11-05 on
+`5862f02` gave 17.2 / 71.3 / 36.4 ms at 13 tokens and 2026-11-01 on
+`9b57272` 17.1 / 71.1 / 36.4; back to back on `6dee57a`,
 before the wide ViT GEMM: vision 22.5–22.8 ms, prefix 71.2 at 13 tokens and
 87.6 at 144. End to end from the table above. Thor: FlashRT `docs/optimization-details.md` §2.1, from an
 earlier 44 ms run whose encoder sequence is 522 (a 10-token prompt).
@@ -405,16 +410,16 @@ All rows eager, 10 actions:
 
 | Denoise steps | Prompt | Expert weights | P50 ms | P95 ms | Roofline floor ms |
 |--------------:|--------|----------------|-------:|-------:|------------------:|
-| 10 | 13 tok | BF16 | 124.0 | 128.6 | ~84 |
-| 10 | 13 tok | int8 | 112.3 | 117.9 | ~71 |
-| 10 | 50 tok | BF16 | 125.4 | 130.5 | ~90–94 |
-| 10 | 50 tok | int8 | 113.7 | 119.1 | ~77–81 |
-| 10 | 144 tok | BF16 | 143.1 | 148.1 | ~98–102 |
-| 10 | 144 tok | int8 | 130.5 | 137.7 | ~85–89 |
-| 5 | 50 tok | BF16 | 107.3 | 111.0 | ~74–77 |
-| 5 | 50 tok | int8 | 101.4 | 105.4 | ~67–71 |
-| 5 | 144 tok | BF16 | 122.9 | 129.0 | ~82–86 |
-| 5 | 144 tok | int8 | 116.9 | 124.1 | ~75–79 |
+| 10 | 13 tok | BF16 | 124.1 | 128.5 | ~84 |
+| 10 | 13 tok | int8 | 112.3 | 117.6 | ~71 |
+| 10 | 50 tok | BF16 | 125.8 | 130.0 | ~90–94 |
+| 10 | 50 tok | int8 | 113.1 | 118.9 | ~77–81 |
+| 10 | 144 tok | BF16 | 142.7 | 147.8 | ~98–102 |
+| 10 | 144 tok | int8 | 130.1 | 137.2 | ~85–89 |
+| 5 | 50 tok | BF16 | 107.2 | 110.6 | ~74–77 |
+| 5 | 50 tok | int8 | 101.1 | 105.3 | ~67–71 |
+| 5 | 144 tok | BF16 | 123.1 | 128.7 | ~82–86 |
+| 5 | 144 tok | int8 | 117.1 | 123.6 | ~75–79 |
 
 Floors add the per-op roofline (WMMA at 48.8 TFLOP/s nominal or ~46
 sustained, DRAM 235 GB/s) and the launch floor. Vision is ~10 ms. The prefix
@@ -434,17 +439,17 @@ Levers, measured at 10 actions unless marked:
 
 | Lever | Δ P50 | Kind |
 |-------|------:|------|
-| Prompt 144 → 50 tokens | −17.7 ms | input |
-| Prompt 50 → 13 tokens (timing only for this GGUF) | −1.5 ms (same GEMM tiles) | input |
+| Prompt 144 → 50 tokens | −16.9 ms | input |
+| Prompt 50 → 13 tokens (timing only for this GGUF) | −1.7 ms (same GEMM tiles) | input |
 | Int8 expert weights | −12 to −13 ms | quantization, opt-in; LIBERO success as BF16's on all four suites ([pi05.md](pi05.md#libero-closed-loop)) |
-| 10 → 5 denoise steps | −18.1 ms | model behaviour |
+| 10 → 5 denoise steps | −18.6 ms | model behaviour |
 | Frame cache, every 2nd call reuses the prefix ([pi05.md](pi05.md#frame-cache-prefix-reuse)) | 93.9 ms mean per call at 144 tokens (full 151, reused 36.5; before the wide ViT GEMM) | stale observation on the reused calls |
 | Kernel work done on 2026-10-28: one-buffer prefix GEMM tiles, one-wave prefix attention | −1.6 to −3.7 ms (same-session A/B) | bitwise |
 | Kernel work done on 2026-11-01: ViT GEMMs on the wide GEMM, qkv bias / fc1 GELU in its epilogue | −4 to −8 ms (same-session A/B) | bitwise |
 | Further kernel work: prefix attention at 144–200 tokens, norm fusion | −1 to −3 ms (estimate); the prefix sits at the power cap | mostly bitwise |
 | HIP graph capture | ≤ −0.5 ms with the host CPU idle, ~2-3% with it saturated (GR00T N1.7 measures −0.2 / −3.7 ms; [Graph capture](#graph-capture)) | none |
 
-At 5 steps with int8 and a 50-token prompt it is 101.4 ms. The frame cache brings the mean per call
+At 5 steps with int8 and a 50-token prompt it is 101.1 ms. The frame cache brings the mean per call
 under 100 ms, but every other chunk then acts on the previous observation; the
 latency of a fresh observation does not change. Getting a fresh observation
 under 100 ms at 10 steps needs changes outside the kernels:

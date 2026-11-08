@@ -618,7 +618,7 @@ GR00T N1.7 latencies above use the libero_object checkpoint.
 
 On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 297 ms eager and 258 ms with torch.compile (vision 99.5 ms, prefill 49.8 ms,
-24.2 ms per step, horizon 16), against vla-hip's 14.9 / 15.4 / 9.7 ms (6.9
+24.2 ms per step, horizon 16), against vla-hip's 15.0 / 15.6 / 9.7 ms (6.9
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
 There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7

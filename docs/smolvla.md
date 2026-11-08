@@ -103,18 +103,18 @@ observation to the host action chunk.
 
 | VLA-HWBench configuration | VLA-HWBench, Halo | VLA-HWBench, Thor | vla-hip, 3 cameras, vs VLA-HWBench Halo |
 |---------------|----------:|-----------:|------------------------------------:|
-| eager (reference) | 140 | 191 | 2.39x |
-| torch.compile reduce-overhead | 109 | 66.4 | 1.86x |
-| torch.compile max-autotune | 77.7 | 71.9 | 1.33x |
-| vla-hip, HIP graph, LeRobot's 48-token prompt | **58.5** (int8 expert 56.1) | | |
+| eager (reference) | 140 | 191 | 2.37x |
+| torch.compile reduce-overhead | 109 | 66.4 | 1.85x |
+| torch.compile max-autotune | 77.7 | 71.9 | 1.32x |
+| vla-hip, HIP graph, LeRobot's 48-token prompt | **59.0** (int8 expert 56.1) | | |
 
 | phase, ms | vision | prefix | denoise | total |
 |-----------|-------:|-------:|--------:|------:|
 | VLA-HWBench, Halo, eager | 40.8 | 10.9 | 87.5 | 140 |
 | vla-hip, eager with phase events | 25.6 | 12.4 | 21.3 | 59.3 |
-| vla-hip, same, int8 expert | 25.3 | 12.3 | 19.0 | 56.5 |
+| vla-hip, same, int8 expert | 25.3 | 12.3 | 18.9 | 56.5 |
 
-- On this chip vla-hip is 33% faster than torch.compile and beats
+- On this chip vla-hip is 32% faster than torch.compile and beats
   VLA-HWBench's best Thor number (66.4 ms) by 13% (18% with the int8 expert).
   Vision is still the weakest phase: for 3 cameras it is only 1.6x faster
   than PyTorch eager. Its GEMMs (`vk_gemm_packed_wide`, see "Kernel
@@ -130,13 +130,14 @@ observation to the host action chunk.
   the prefix stays in the same GEMM tiles. vla-hip's timer leaves out CPU preprocessing (0.7 ms
   in VLA-HWBench's Halo run).
 
-vla-hip: 2026-11-05 on `5862f02`, p50 of 30 graph replays with no other
-process on `/dev/kfd` and the GPU idle for 15 s before each run (median of 3
-runs); phases from 20 eager runs (`bench/ab.sh`, cases `smol_3v*`; the int8
-phases by hand the same way, as `bench/ab.sh` has no int8 phase case for
-SmolVLA). The third camera is a copy of the first `rand2v` image. On
-2026-10-31 `87163f8` measured 58.5 ms (int8 expert 56.2) the same way, and
-the build before it (`ba2cc82`) 60.1 ms (57.7). On 2026-10-29, keeping only runs with no other
+vla-hip: 2026-11-08 on `68e3208` (v0.2.2's code), p50 of 30 graph replays
+with no other process on `/dev/kfd` and the GPU idle for 15 s before each run
+(median of 3 runs); phases from 20 eager runs (`bench/ab.sh`, cases
+`smol_3v*`; the int8 phases by hand the same way, as `bench/ab.sh` has no
+int8 phase case for SmolVLA). The third camera is a copy of the first
+`rand2v` image. On 2026-11-05 `5862f02` measured 58.5 ms (int8 expert 56.1)
+the same way, on 2026-10-31 `87163f8` 58.5 ms (56.2), and the build before
+that (`ba2cc82`) 60.1 ms (57.7). On 2026-10-29, keeping only runs with no other
 process on `/dev/kfd` but without the idle time (min of 3 runs), `39332b5`
 measured 60.8 ms (58.6) and `6dee57a` 65.6 ms; the 69.4 ms recorded for
 `6dee57a` on 2026-10-28 was taken while other GPU jobs came and went on this
@@ -234,9 +235,8 @@ and this one 35.2 / 47.2 / 58.9 (int8 33.1 / 44.8 / 56.5 and 32.9 / 44.8 /
 slower than the one behind the headline figures of the time for both builds.
 The headline figures now come from the session of all four models on v0.2.2's
 code (2026-11-08, `68e3208`): 35.1 / 47.2 / 59.0 ms at 1 / 2 / 3 cameras (int8
-32.7 / 44.9 / 56.1); the 2026-11-05 session on `5862f02`, behind the
-comparison with VLA-HWBench above, measured 35.1 / 47.3 / 58.5 (32.8 / 44.5 /
-56.1).
+32.7 / 44.9 / 56.1); the 2026-11-05 session on `5862f02` measured 35.1 /
+47.3 / 58.5 (32.8 / 44.5 / 56.1).
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 

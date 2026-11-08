@@ -15,7 +15,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-07 | `v0.2.1-5-g1607384` | 7.2.1 | 3 | `outputs/ab/2026-11-07-f32q.log` |
 | 2026-11-07 | `v0.2.1-7-gafa82ed` | 7.2.1 | 3 | `outputs/ab/2026-11-07-attn.log` |
 | 2026-11-08 | `v0.2.1` | 7.2.1 | 3 | `outputs/ab/v0.2.2-20261108.log` |
-| 2026-11-08 | `v0.2.1-12-g68e3208` | 7.2.1 | 3 | `outputs/ab/v0.2.2-20261108-smol-i8-phase.log`, `outputs/ab/v0.2.2-20261108.log` |
+| 2026-11-08 | `v0.2.1-12-g68e3208` | 7.2.1 | 3 | `outputs/ab/v0.2.2-20261108-pi05-shapes.log`, `outputs/ab/v0.2.2-20261108-smol-i8-phase.log`, `outputs/ab/v0.2.2-20261108.log` |
 
 ## SmolVLA
 
@@ -56,19 +56,19 @@ Phases, 2026-11-08 v0.2.1-12-g68e3208 (eager, events at the phase boundaries):
 | 2 image slots, 50 tokens, 10 steps x 10 | int8 | 113.71 | 114.46 | 112.96 | 114.05 | 113.08 | -0.9% |
 | 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 123.97 | 124.65 | 123.91 | 124.11 | 124.10 | -0.0% |
 | 2 image slots, 13 tokens, 10 steps x 10 | int8 | 112.25 | 113.65 | 112.49 | 112.14 | 112.34 | +0.2% |
-| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 |  |  |  | +0.6% |
-| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 |  |  |  | +1.7% |
-| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 |  |  |  | -0.6% |
-| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 |  |  |  | +0.5% |
-| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 |  |  |  | +0.9% |
-| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 |  |  |  | +1.9% |
-| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 |  |  |  | +0.4% |
-| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 |  |  |  | +0.2% |
-| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 |  |  |  | +1.0% |
-| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 |  |  |  | +0.3% |
-| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 |  |  |  | +0.2% |
-| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  |  |  | +0.5% |
-| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  |  |  | +2.0% |
+| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 |  |  | 125.65 | -1.7% |
+| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 |  |  | 113.90 | -1.5% |
+| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 |  |  | 142.67 | +0.3% |
+| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 |  |  | 130.06 | -0.8% |
+| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 |  |  | 150.20 | -0.4% |
+| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 |  |  | 152.09 | -2.2% |
+| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 |  |  | 140.05 | -0.9% |
+| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 |  |  | 215.14 | -0.5% |
+| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 |  |  | 202.30 | -1.4% |
+| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 |  |  | 107.18 | -0.4% |
+| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 |  |  | 101.11 | -0.5% |
+| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  |  | 123.09 | -0.3% |
+| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  |  | 117.11 | -1.7% |
 
 vla.cpp CPU, 16 threads:
 
@@ -82,6 +82,10 @@ Phases, 2026-11-08 v0.2.1-12-g68e3208 (eager, events at the phase boundaries):
 |----------|-----------|-------:|-------:|--------:|
 | 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 17.10 | 71.59 | 44.05 |
 | 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 17.05 | 70.57 | 36.47 |
+| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 17.11 | 87.58 | 36.94 |
+| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 17.15 | 87.26 | 25.00 |
+| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 17.15 | 97.11 | 36.98 |
+| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 17.11 | 96.52 | 25.02 |
 
 ## GR00T N1.7
 
