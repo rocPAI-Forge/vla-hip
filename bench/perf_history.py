@@ -75,6 +75,11 @@ def describe(commit):
     return git("describe", "--tags", "--always", commit) or commit
 
 
+def commit_of(ref):
+    """Short hash of the commit a ref names (an annotated tag's own hash is not one); ref if this repo lacks it."""
+    return git("rev-parse", "--verify", "-q", "--short", f"{ref}^{{commit}}") or ref
+
+
 def case_info(name):
     """(base case, precision, phases?) of an ab.sh case name; KeyError for an unknown one."""
     phases = name.endswith("_phase")
@@ -136,11 +141,10 @@ def cmd_record(a):
     rocm = a.rocm or next((m.group(1) for l in head if (m := re.search(r"\brocm=(\S+)", l))), "")
     version = next((m.group(1) for l in head if (m := re.match(rf"# {a.lab} = \S+ \((\S+)\)", l))), None)
     if a.commit:
-        commit, version = a.commit, describe(a.commit)
+        commit, version = commit_of(a.commit), describe(a.commit)
     elif version and version != "unknown":
         m = re.search(r"-g([0-9a-f]+)", version)
-        commit = m.group(1) if m else version.removesuffix("-dirty")
-        commit = git("rev-parse", "--short", commit) or commit
+        commit = commit_of(m.group(1) if m else version.removesuffix("-dirty"))
     else:
         sys.exit(f"no version for build {a.lab} in the log's header; pass --commit")
     if version.endswith("-dirty"):
@@ -187,8 +191,9 @@ def cmd_record(a):
 
 def cmd_add(a):
     base, prec, _ = case_info(a.case)
-    r = row(base=base, date=a.date, engine=a.engine, commit=a.commit,
-            version=describe(a.commit) if a.engine == "vla-hip" else a.commit, precision=a.precision or prec,
+    hip = a.engine == "vla-hip"
+    r = row(base=base, date=a.date, engine=a.engine, commit=commit_of(a.commit) if hip else a.commit,
+            version=describe(a.commit) if hip else a.commit, precision=a.precision or prec,
             metric=a.metric, value=a.value, unit=a.unit, method=a.method, rocm=a.rocm, source=a.source)
     merge([r], a.replace)
     print(f"{rel(CSV)}: {a.engine} {a.case} {a.metric} {a.value} {a.unit} ({a.date})")

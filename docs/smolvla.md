@@ -7,7 +7,7 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 ## Results
 
 Times are in ms, batch 1, and exclude model load. The GPU phases are eager
-runs on `5862f02` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
+runs on `68e3208` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
 CPU split comes from one `bench/bench.sh` run on `39332b5`. A "view" is one camera image: `front` uses one real
 front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
@@ -18,17 +18,18 @@ vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
 | case | cameras | GPU (HIP graph) | GPU, int8 expert | CPU (vla.cpp, 16 threads) | speedup |
 |------|---------|-----------------|------------------|---------------------------|---------|
-| front  | 1 | **35.1** | 32.8 | 267.7 | **7.6x** |
-| rand2v | 2 | **47.3** | 44.5 | 548.4 | **11.6x** |
+| front  | 1 | **35.1** | 32.7 | 267.7 | **7.6x** |
+| rand2v | 2 | **47.2** | 44.9 | 548.4 | **11.6x** |
 
 The int8 column is the opt-in `VLA_HIP_EXPERT_I8=1` (W8A16 expert GEMMs, same
 gate bar; see the gate table below); the speedup column is the BF16 default.
 The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
 on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.7x for two.
-GPU: 2026-11-05 on `5862f02`, p50 of 30 replays with no other process on
-`/dev/kfd` and the GPU idle for 15 s before each run (median of 3 runs; they
-agree within 0.6 ms): `bench/ab.sh`, all four models in one session.
+those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.8x for two.
+GPU: 2026-11-08 on `68e3208` (v0.2.2's code), p50 of 30 replays with no
+other process on `/dev/kfd` and the GPU idle for 15 s before each run (median
+of 3 runs; they agree within 0.6 ms): `bench/ab.sh`, all four models in one
+session.
 
 ### Phase breakdown
 
@@ -51,14 +52,14 @@ How each side is split:
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 8.4 (24%) | 135.6 (51%) | 16.1x | 16.9 (35%) | 342.4 (62%) | 20.3x |
-| prefix (LM over image + text + state) | 6.8 (19%) | 32.3 (12%) | 4.8x | 9.9 (21%) | 67.7 (12%) | 6.8x |
+| vision (SigLIP) | 8.3 (24%) | 135.6 (51%) | 16.3x | 16.8 (35%) | 342.4 (62%) | 20.4x |
+| prefix (LM over image + text + state) | 6.7 (19%) | 32.3 (12%) | 4.8x | 9.9 (21%) | 67.7 (12%) | 6.9x |
 | denoise (10 flow-matching steps) | 20.4 (57%) | 99.7 (37%) | 4.9x | 20.9 (44%) | 138.1 (25%) | 6.6x |
-| **sum of phases** | **35.6** | **267.6** | 7.5x | **47.7** | **548.2** | 11.5x |
-| graph launch saving | -0.5 | | | -0.4 | | |
-| **end-to-end (HIP graph)** | **35.1** | | **7.6x** | **47.3** | | **11.6x** |
+| **sum of phases** | **35.5** | **267.6** | 7.5x | **47.6** | **548.2** | 11.5x |
+| graph launch saving | -0.4 | | | -0.4 | | |
+| **end-to-end (HIP graph)** | **35.1** | | **7.6x** | **47.2** | | **11.6x** |
 
-With the int8 expert the denoise phase is 18.1 ms (1 camera) and 18.6 ms (2
+With the int8 expert the denoise phase is 18.2 ms (1 camera) and 18.7 ms (2
 cameras); vision and prefix do not change.
 
 How to read it:
@@ -231,8 +232,10 @@ build before measures 35.4 / 47.4 / 59.2 ms at 1 / 2 / 3 cameras that day
 and this one 35.2 / 47.2 / 58.9 (int8 33.1 / 44.8 / 56.5 and 32.9 / 44.8 /
 56.4); the prefix phase drops 0.12-0.20 ms. That session ran 0.2-0.7 ms
 slower than the one behind the headline figures of the time for both builds.
-The headline figures now come from the 2026-11-05 session of all four models
-on `5862f02`: 35.1 / 47.3 / 58.5 ms at 1 / 2 / 3 cameras (int8 32.8 / 44.5 /
+The headline figures now come from the session of all four models on v0.2.2's
+code (2026-11-08, `68e3208`): 35.1 / 47.2 / 59.0 ms at 1 / 2 / 3 cameras (int8
+32.7 / 44.9 / 56.1); the 2026-11-05 session on `5862f02`, behind the
+comparison with VLA-HWBench above, measured 35.1 / 47.3 / 58.5 (32.8 / 44.5 /
 56.1).
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
