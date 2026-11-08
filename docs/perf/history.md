@@ -29,12 +29,26 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 58.47 | 58.94 | 58.15 | 58.88 | 58.97 | 58.30 | -1.1% |
 | 3 cameras, prompt padded to 48, 10 steps x 50 | int8 | 56.13 | 56.53 | 56.48 | 56.59 | 56.09 | 56.19 | +0.2% |
 
-vla.cpp CPU, 16 threads:
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
-| workload | metric | value | date | vla.cpp | method |
-|----------|--------|------:|------|---------|--------|
-| 1 camera, prompt padded to 48, 10 steps x 50 | mean | 267.7 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | mean | 548.4 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 1 camera, prompt padded to 48, 10 steps x 50 | CPU | mean | 267.7 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 camera, prompt padded to 48, 10 steps x 50 | CPU | mean | 318.4 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | CPU | vision | 161.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | CPU | prefix | 43.0 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | CPU | denoise | 109.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | ROCm | mean | 250.3 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | ROCm | vision | 106.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 camera, prompt padded to 48, 10 steps x 50 | ROCm | prefix+denoise | 144.1 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | CPU | mean | 548.4 | 2026-10-28 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | CPU | mean | 511.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | CPU | vision | 323.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | CPU | prefix | 63.4 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | CPU | denoise | 124.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, VLA_TIMING_SPLIT=1, vla.cpp with tools/vla.cpp-timing-split.patch, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | ROCm | mean | 378.5 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | ROCm | vision | 211.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | ROCm | prefix+denoise | 166.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
 Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 
@@ -68,11 +82,17 @@ Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 | 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  |  | 123.09 |  | -0.3% |
 | 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  |  | 117.11 |  | -1.7% |
 
-vla.cpp CPU, 16 threads:
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
-| workload | metric | value | date | vla.cpp | method |
-|----------|--------|------:|------|---------|--------|
-| 2 image slots, 50 tokens, 10 steps x 50 | min | 1783.0 | 2026-10-21 | `8b86c0c` | vla-oracle --bench 5, 16 threads, fastest of 5 |
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 2 image slots, 50 tokens, 10 steps x 50 | CPU | min | 1783.0 | 2026-10-21 | `8b86c0c` | vla-oracle --bench 5, 16 threads, fastest of 5 |
+| 2 image slots, 50 tokens, 10 steps x 50 | CPU | mean | 1585.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 image slots, 50 tokens, 10 steps x 50 | CPU | vision | 312.3 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 image slots, 50 tokens, 10 steps x 50 | CPU | prefix+denoise | 1273.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 image slots, 50 tokens, 10 steps x 50 | ROCm | mean | 375.9 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 image slots, 50 tokens, 10 steps x 50 | ROCm | vision | 44.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 image slots, 50 tokens, 10 steps x 50 | ROCm | prefix+denoise | 331.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
 Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 
@@ -90,16 +110,28 @@ Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 | 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 60.71 | 61.95 | 60.93 | 60.69 | 61.91 | 60.74 | 61.04 | +0.5% |
 | 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 49.25 | 50.24 | 49.30 | 49.31 | 50.20 | 49.40 | 49.03 | -0.7% |
 
-vla.cpp CPU, 16 threads:
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
-| workload | metric | value | date | vla.cpp | method |
-|----------|--------|------:|------|---------|--------|
-| 2 views, 148 tokens, 4 steps x 40 | mean | 537.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 views, 148 tokens, 4 steps x 40 | vision | 221.7 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 views, 148 tokens, 4 steps x 40 | prefix+denoise | 315.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 82 tokens, 4 steps x 40 | mean | 284.2 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 82 tokens, 4 steps x 40 | vision | 87.3 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 82 tokens, 4 steps x 40 | prefix+denoise | 196.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 2 views, 148 tokens, 4 steps x 40 | CPU | mean | 537.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 148 tokens, 4 steps x 40 | CPU | vision | 221.7 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 148 tokens, 4 steps x 40 | CPU | prefix+denoise | 315.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 148 tokens, 4 steps x 40 | CPU | mean | 547.9 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 148 tokens, 4 steps x 40 | CPU | vision | 227.9 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 148 tokens, 4 steps x 40 | CPU | prefix+denoise | 319.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 148 tokens, 4 steps x 40 | ROCm | mean | 210.1 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 148 tokens, 4 steps x 40 | ROCm | vision | 55.1 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 148 tokens, 4 steps x 40 | ROCm | prefix+denoise | 154.5 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | mean | 284.2 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | vision | 87.3 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | prefix+denoise | 196.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | mean | 355.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | vision | 110.1 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | CPU | prefix+denoise | 245.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | ROCm | mean | 175.8 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | ROCm | vision | 27.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 82 tokens, 4 steps x 40 | ROCm | prefix+denoise | 147.8 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
 Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 
@@ -118,18 +150,34 @@ Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 | 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | 37.72 | 36.73 | 36.67 | -0.2% |
 | 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | 36.11 | 35.53 | 35.58 | +0.1% |
 
-vla.cpp CPU, 16 threads:
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
-| workload | metric | value | date | vla.cpp | method |
-|----------|--------|------:|------|---------|--------|
-| 2 views, 226 tokens, 4 steps x 7 | mean | 542.8 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 views, 226 tokens, 4 steps x 7 | vision | 219.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 views, 226 tokens, 4 steps x 7 | prefix | 290.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 2 views, 226 tokens, 4 steps x 7 | denoise | 32.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 160 tokens, 4 steps x 7 | mean | 343.6 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 160 tokens, 4 steps x 7 | vision | 109.6 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 160 tokens, 4 steps x 7 | prefix | 200.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
-| 1 view, 160 tokens, 4 steps x 7 | denoise | 32.8 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 2 views, 226 tokens, 4 steps x 7 | CPU | mean | 542.8 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | vision | 219.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | prefix | 290.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | denoise | 32.1 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | mean | 544.4 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | vision | 218.0 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | prefix | 293.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | CPU | denoise | 32.4 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | ROCm | mean | 164.5 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | ROCm | vision | 54.3 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | ROCm | prefix | 85.9 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 226 tokens, 4 steps x 7 | ROCm | denoise | 23.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | mean | 343.6 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | vision | 109.6 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | prefix | 200.5 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | denoise | 32.8 | 2026-11-05 | `8b86c0c` | vla-oracle --bench 5, 16 threads, mean of 5 |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | mean | 256.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | vision | 85.5 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | prefix | 141.9 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | CPU | denoise | 28.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | ROCm | mean | 126.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | ROCm | vision | 27.5 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | ROCm | prefix | 75.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+| 1 view, 160 tokens, 4 steps x 7 | ROCm | denoise | 23.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
 Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 

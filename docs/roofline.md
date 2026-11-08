@@ -181,28 +181,35 @@ iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
 tokens): 60.7 / 49.4 ms.
 
-### Against vla.cpp's CPU engine
+### Against vla.cpp's CPU engine and its ROCm backend
 
 vla-hip: `bench/ab.sh` on 2026-11-08 at `68e3208` (v0.2.2's code), all four
 models in one session (HIP graph p50, median of 3; phases eager with
-`--phase`). vla.cpp: `vla-oracle --bench 5` on 2026-11-05, mean, 16 threads;
-it runs the LM, the VL layers and the DiT as one graph, so its prefix and
-denoise come as one time. Times in ms.
+`--phase`). vla.cpp: `bench/vlacpp.sh` on 2026-11-09 at `47685d4` (CPU
+engine `vla-oracle --bench 5`, 16 threads; ROCm/HIP backend
+`vla-oracle-rocm --bench 20`; means, median of 3 runs). It runs the LM, the
+VL layers and the DiT as one graph, so its prefix and denoise come as one
+time. Times in ms.
 
-| case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
-|------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
-| front | 2 | 148 | 537.5 | **69.5** | 58.2 | **7.7x** / 9.2x |
-| oneview | 1 | 82 | 284.2 | **60.7** | 49.4 | **4.7x** / 5.8x |
+| case | views | tokens | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 DiT | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
+|------|------:|-------:|------------:|-------------:|-------------:|-----------------:|----------------------------:|---------------------:|
+| front | 2 | 148 | 547.9 | 210.1 | **69.5** | 58.2 | **7.9x** / 9.4x | **3.0x** / 3.6x |
+| oneview | 1 | 82 | 355.7 | 175.8 | **60.7** | 49.4 | **5.9x** / 7.2x | **2.9x** / 3.6x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
-| vision (24 ViT layers + 4 mergers) | 221.7 | 15.0 | 14.9 | 14.8x | 87.3 | 9.8 | 8.9x |
-| prefix + denoise (16 LM layers, 4 VL layers, 4 steps x 32 DiT layers) | 315.1 | 54.4 | 42.9 | 5.8x | 196.5 | 50.9 | 3.9x |
-| **sum of phases** | **536.8** | **69.3** | **57.8** | 7.7x | **283.8** | **60.7** | 4.7x |
+| vision (24 ViT layers + 4 mergers) | 227.9 | 15.0 | 14.9 | 15.2x | 110.1 | 9.8 | 11.3x |
+| prefix + denoise (16 LM layers, 4 VL layers, 4 steps x 32 DiT layers) | 319.2 | 54.4 | 42.9 | 5.9x | 245.6 | 50.9 | 4.8x |
+| **sum of phases** | **547.1** | **69.3** | **57.8** | 7.9x | **355.7** | **60.7** | 5.9x |
 
 vla-hip's prefix + denoise is 15.6 + 38.8 ms with 2 views (int8 DiT 15.4 +
 27.5) and 12.5 + 38.4 ms with 1. One view halves the CPU's vision, but the
-GPU's 40-action DiT stays at about 38.5 ms, so the speedup drops to 4.7x.
+GPU's 40-action DiT stays at about 38.5 ms, so the speedup drops to 5.9x.
+vla.cpp's ROCm backend takes 55.1 ms for vision and 154.5 for the rest with 2
+views (27.7 and 147.8 with 1). Scored as the gate scores vla-hip, its arm
+actions land at cos 0.9999259 / max|d| 2.3e-2 (2 views) and 0.9998534 /
+1.9e-2 (1 view) from the CPU reference, the second below the gate's 0.9999;
+vla-hip's at 0.9999989 / 1.8e-3 and 0.9999880 / 8.9e-3.
 
 ### How it runs
 
@@ -625,7 +632,8 @@ There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
 frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
 2026-10-29, the AMD routes are CDNA3 and CDNA4 only), so every FlashRT figure
 here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
-537 ms (vision 222 ms; table above).
+548 ms (vision 228 ms), and on this GPU through its ROCm backend 210 ms
+(table above).
 
 Left to the floor: the prefix (15.4 ms against 11.1) streams its weights at
 130-190 GB/s instead of ~230. Its X staging and WMMAs alone take about as
@@ -699,24 +707,26 @@ instead of embodiment slices.
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
 and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
 
-### Against vla.cpp's CPU engine
+### Against vla.cpp's CPU engine and its ROCm backend
 
 vla-hip: `bench/ab.sh` on 2026-11-08 at `68e3208` (v0.2.2's code), all four
 models in one session (HIP graph p50, median of 3; phases eager with
-`--phase`). vla.cpp: `vla-oracle --bench 5` on 2026-11-05, mean, 16 threads;
-it times the LM and the action head as separate graphs. Times in ms.
+`--phase`). vla.cpp: `bench/vlacpp.sh` on 2026-11-09 at `47685d4` (CPU
+engine `vla-oracle --bench 5`, 16 threads; ROCm/HIP backend
+`vla-oracle-rocm --bench 20`; means, median of 3 runs). It times the LM and
+the action head as separate graphs. Times in ms.
 
-| case | views | tokens | vla.cpp CPU | vla-hip BF16 | vla-hip int8 DiT | speedup, BF16 / int8 |
-|------|------:|-------:|------------:|-------------:|-----------------:|---------------------:|
-| front | 2 | 226 | 542.8 | **51.7** | 50.7 | **10.5x** / 10.7x |
-| oneview | 1 | 160 | 343.6 | **36.7** | 35.5 | **9.4x** / 9.7x |
+| case | views | tokens | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 DiT | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
+|------|------:|-------:|------------:|-------------:|-------------:|-----------------:|----------------------------:|---------------------:|
+| front | 2 | 226 | 544.4 | 164.5 | **51.7** | 50.7 | **10.5x** / 10.7x | **3.2x** / 3.2x |
+| oneview | 1 | 160 | 256.2 | 126.7 | **36.7** | 35.5 | **7.0x** / 7.2x | **3.4x** / 3.6x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
-| vision (24 ViT layers + 4 mergers) | 219.1 | 14.6 | 14.6 | 15.0x | 109.6 | 9.9 | 11.1x |
-| prefix (28 LM layers) | 290.5 | 28.9 | 29.0 | 10.0x | 200.5 | 19.7 | 10.2x |
-| denoise (4 steps x 16 DiT layers) | 32.1 | 6.6 | 5.3 | 4.9x | 32.8 | 6.6 | 5.0x |
-| **sum of phases** | **541.8** | **50.1** | **48.9** | 10.8x | **342.9** | **36.2** | 9.5x |
+| vision (24 ViT layers + 4 mergers) | 218.0 | 14.6 | 14.6 | 14.9x | 85.5 | 9.9 | 8.6x |
+| prefix (28 LM layers) | 293.2 | 28.9 | 29.0 | 10.1x | 141.9 | 19.7 | 7.2x |
+| denoise (4 steps x 16 DiT layers) | 32.4 | 6.6 | 5.3 | 4.9x | 28.7 | 6.6 | 4.4x |
+| **sum of phases** | **543.6** | **50.1** | **48.9** | 10.8x | **256.1** | **36.2** | 7.1x |
 
 - vla-hip's prefix phase also computes the DiT's cross-attention K/V
   (about 0.3 ms), which vla.cpp does in its head graph.
@@ -725,10 +735,15 @@ it times the LM and the action head as separate graphs. Times in ms.
   before the row split) the graph and eager totals agree within 0.6 ms
   (54.4 / 53.8 ms with 2 views): the GPU never idles, so the HIP graph saves
   nothing measurable here.
-- Vision grows with the views on both sides (about 110 ms a view on the CPU,
+- Vision grows with the views on both sides (about 130 ms a view on the CPU,
   5 ms on the GPU) and gains the most. Prefix grows with the tokens. Denoise
   does not depend on the views and gains the least: on the GPU it streams
   200 MiB of DiT weights per step, on the CPU it is 6% of the time.
+- vla.cpp's ROCm backend takes 54.3 / 85.9 / 23.6 ms for vision, prefix and
+  denoise with 2 views (27.5 / 75.2 / 23.6 with 1). Scored as the gate scores
+  vla-hip, its arm actions land at cos 0.9998754 / max|d| 4.0e-3 (2 views,
+  below the gate's 0.9999) and 0.9999499 / 3.3e-3 (1 view) from the CPU
+  reference; vla-hip's at 0.9999519 / 2.1e-3 and 0.9999671 / 1.9e-3.
 
 ### Ledger (front set, 2 views)
 

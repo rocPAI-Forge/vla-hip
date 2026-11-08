@@ -8,7 +8,8 @@ Model: `smolvla-libero.gguf` (vla.cpp / vrfai packaging). Hardware: Strix Halo
 
 Times are in ms, batch 1, and exclude model load. The GPU phases are eager
 runs on `68e3208` (`vla-hip --phase`, 20 iterations, median of 3 runs); the
-CPU split comes from one `bench/bench.sh` run on `39332b5`. A "view" is one camera image: `front` uses one real
+CPU split comes from `bench/vlacpp.sh` (vla.cpp `47685d4`, 2026-11-09, median
+of 3 runs). A "view" is one camera image: `front` uses one real
 front-camera frame, and `rand2v` uses two random images through the two-camera path.
 
 ### End-to-end latency
@@ -16,16 +17,21 @@ front-camera frame, and `rand2v` uses two random images through the two-camera p
 This is what a caller of `vla_hip_predict` waits for: one HIP graph replay of
 vision, prefix and denoise. It is the p50 over 30 runs after 3 warmups.
 
-| case | cameras | GPU (HIP graph) | GPU, int8 expert | CPU (vla.cpp, 16 threads) | speedup |
-|------|---------|-----------------|------------------|---------------------------|---------|
-| front  | 1 | **35.1** | 32.7 | 267.7 | **7.6x** |
-| rand2v | 2 | **47.2** | 44.9 | 548.4 | **11.6x** |
+| case | cameras | GPU (HIP graph) | GPU, int8 expert | vla.cpp CPU (16 threads) | vla.cpp ROCm | speedup vs CPU / vs ROCm |
+|------|---------|-----------------|------------------|--------------------------|--------------|--------------------------|
+| front  | 1 | **35.1** | 32.7 | 318.4 | 250.3 | **9.1x** / 7.1x |
+| rand2v | 2 | **47.2** | 44.9 | 511.2 | 378.5 | **10.8x** / 8.0x |
 
 The int8 column is the opt-in `VLA_HIP_EXPERT_I8=1` (W8A16 expert GEMMs, same
-gate bar; see the gate table below); the speedup column is the BF16 default.
-The CPU figure is the mean of 5 runs. It varies by up to ~15% between sessions
-on this machine: `front` has measured 266-316 ms and `rand2v` 499-555 ms. Over
-those ranges the speedup is 7.6-9.0x for one camera and 10.6-11.8x for two.
+gate bar; see the gate table below); the speedups are the BF16 default's.
+vla.cpp: `bench/vlacpp.sh` on 2026-11-09 at `47685d4`, means of 5 CPU and 20
+ROCm calls, median of 3 runs. vla.cpp ROCm is its own GPU backend (ggml-hip,
+ROCm 7.2.1); its actions land at cos 0.9999989 / max|d| 2.6e-3 (`front`) and
+0.9999974 / 1.3e-2 (`rand2v`) from the CPU reference. vla.cpp's CPU time moves
+between sessions and builds on this machine: `front` has measured 255-324 ms
+and `rand2v` 499-555 ms, and at `47685d4` `front` takes 318 ms where `8b86c0c`
+took 266 ms, the two alternating on 2026-11-08 with the same actions. Over
+those ranges the speedup is 7.3-9.2x for one camera and 10.6-11.8x for two.
 GPU: 2026-11-08 on `68e3208` (v0.2.2's code), p50 of 30 replays with no
 other process on `/dev/kfd` and the GPU idle for 15 s before each run (median
 of 3 runs; they agree within 0.6 ms): `bench/ab.sh`, all four models in one
@@ -40,9 +46,11 @@ How each side is split:
   boundaries. Their sum is the eager total. The graph total is lower by the
   per-kernel launch overhead that graph replay removes.
 - **CPU.** The split uses `VLA_TIMING_SPLIT=1` on a vla.cpp build with
-  `tools/vla.cpp-timing-split.patch` applied. That runs the same cached graph
+  `tools/vla.cpp-timing-split.patch` applied (`bench/vlacpp.sh`'s `split`
+  engine; the patch applies to `47685d4`). That runs the same cached graph
   as two node ranges with a timestamp between them. The actions stay bitwise
-  identical to `ref.f32`, and the total matches the unsplit run within noise.
+  identical to `ref.f32`, and the total matches the unsplit run within noise
+  (313.5 / 511.8 ms against 318.4 / 511.2).
   vla.cpp's own `TimingDetail::PHASE` is not used: it rebuilds and reallocates
   the graph on every call and drops the language padding, and it measured
   about 4x slower than the default path.
@@ -52,12 +60,12 @@ How each side is split:
 
 | phase | GPU, 1 cam | CPU, 1 cam | speedup | GPU, 2 cams | CPU, 2 cams | speedup |
 |-------|-----------:|-----------:|--------:|------------:|------------:|--------:|
-| vision (SigLIP) | 8.3 (24%) | 135.6 (51%) | 16.3x | 16.8 (35%) | 342.4 (62%) | 20.4x |
-| prefix (LM over image + text + state) | 6.7 (19%) | 32.3 (12%) | 4.8x | 9.9 (21%) | 67.7 (12%) | 6.9x |
-| denoise (10 flow-matching steps) | 20.4 (57%) | 99.7 (37%) | 4.9x | 20.9 (44%) | 138.1 (25%) | 6.6x |
-| **sum of phases** | **35.5** | **267.6** | 7.5x | **47.6** | **548.2** | 11.5x |
+| vision (SigLIP) | 8.3 (24%) | 161.2 (51%) | 19.3x | 16.8 (35%) | 323.6 (63%) | 19.3x |
+| prefix (LM over image + text + state) | 6.7 (19%) | 43.0 (14%) | 6.4x | 9.9 (21%) | 63.4 (12%) | 6.4x |
+| denoise (10 flow-matching steps) | 20.4 (57%) | 109.2 (35%) | 5.4x | 20.9 (44%) | 124.6 (24%) | 6.0x |
+| **sum of phases** | **35.5** | **313.4** | 8.8x | **47.6** | **511.6** | 10.8x |
 | graph launch saving | -0.4 | | | -0.4 | | |
-| **end-to-end (HIP graph)** | **35.1** | | **7.6x** | **47.2** | | **11.6x** |
+| **end-to-end (HIP graph)** | **35.1** | | **9.1x** | **47.2** | | **10.8x** |
 
 With the int8 expert the denoise phase is 18.2 ms (1 camera) and 18.7 ms (2
 cameras); vision and prefix do not change.
@@ -65,18 +73,18 @@ cameras); vision and prefix do not change.
 How to read it:
 
 - **Vision** is compute bound and grows with the number of cameras: about
-  8.4 ms per camera on GPU and 140-210 ms per camera on CPU. It is the
-  largest phase on CPU and gets the largest speedup, 16-20x.
+  8.4 ms per camera on GPU and about 160 ms per camera on CPU. It is the
+  largest phase on CPU and gets the largest speedup, about 19x.
 - **Prefix** grows with the token count: each camera adds 64 image tokens, so
   1 camera gives 113 tokens and 2 cameras give 177. Both sides scale the same
-  way, so the speedup stays at about 5-7x.
+  way, so the speedup stays at about 6.4x.
 - **Denoise** is the largest phase on GPU but gets the smallest speedup,
-  4.9-6.6x. It barely depends on the cameras, because they only lengthen the
+  5.4-6.0x. It barely depends on the cameras, because they only lengthen the
   KV cache it attends to. It streams about 1.87 GB of bf16 expert weights per
   forward; with a ~240 GB/s read ceiling the floor is about 8 ms. The T = 50
   GEMMs stay well short of it (cold weights; see "Where the time goes"), so
   this phase still has the most headroom.
-- Adding a camera costs the GPU about 12 ms and the CPU about 280 ms. The
+- Adding a camera costs the GPU about 12 ms and the CPU about 190 ms. The
   speedup therefore rises with the camera count.
 
 Numeric gate (`tests/run_gate.sh`, 7 real action dims, 50 x 7 chunk, vs CPU

@@ -60,12 +60,16 @@ After changing arch, always `make clean` before rebuilding.
 Every model, and every model added later, reports two comparisons in the
 same format, as rows of the README tables and in its ledger:
 
-- **Inference latency against vla.cpp's CPU engine:** vla.cpp CPU
-  (`vla-oracle --bench 5`, 16 threads, mean), vla-hip BF16 and vla-hip int8
+- **Inference latency against vla.cpp:** vla.cpp's CPU engine
+  (`vla-oracle --bench 5`, its default 16 threads, mean) and its ROCm/HIP
+  backend (`vla-oracle-rocm --bench 20`, mean), both from `bench/vlacpp.sh`
+  (median of 3 runs), then vla-hip BF16 and vla-hip int8
   (`VLA_HIP_EXPERT_I8=1`) on the same inputs, end to end (HIP graph p50 from
-  `bench/ab.sh`) with both speedups, for each camera count the ledger quotes.
-  The ledger adds the vision / prefix / denoise split on both sides where
-  vla.cpp times its phases. Measure a table's CPU column in one session.
+  `bench/ab.sh`), with the speedups over both, for each camera count the
+  ledger quotes. The ledger adds the vision / prefix / denoise split on both
+  sides where vla.cpp times its phases, and how far the ROCm backend's actions
+  land from the CPU reference, scored as the gate scores vla-hip's. Measure a
+  table's vla.cpp columns in one `bench/vlacpp.sh` session.
 - **LIBERO closed loop** (`bench/libero.sh`: vla.cpp's client and settings,
   all four suites, 200 episodes each): successes of vla-hip BF16 and int8 over
   two noise seeds, of vla.cpp's CPU engine through the same server
@@ -75,8 +79,8 @@ same format, as rows of the README tables and in its ledger:
 
 Examples: SmolVLA in `docs/smolvla.md`, GR00T N1.7 and VLA-JEPA in
 `docs/roofline.md`. A new model also gets its gate script in `make test`, its
-input sets in `tests/bitwise.sh` and `bench/ab.sh`, and a `build_<arch>()` in
-`bench/roofline/roofline.py`.
+input sets in `tests/bitwise.sh`, `bench/ab.sh` and `bench/vlacpp.sh`, and a
+`build_<arch>()` in `bench/roofline/roofline.py`.
 
 Performance history: the numbers the ledgers and reports quote come from
 sessions recorded in `docs/perf/history.csv`, one row per number.
@@ -126,6 +130,8 @@ against a build of the previous tag, and a `bench/ab.sh` session recorded in
 
 ## Reference
 
-- Local oracle tree: `/home/amd/Repo/vla.cpp`
+- Local oracle tree: `/home/amd/Repo/vla.cpp`: `build-cpu` for `vla-oracle`,
+  `build-rocm` (`-DGGML_HIP=ON -DGPU_TARGETS=gfx1151`) for `vla-oracle-rocm`
+  (`make HIP_ARCH=gfx1151 vla-oracle-rocm`)
 - Published GGUFs: https://huggingface.co/vrfai
 - HIP style reference: `/home/amd/Repo/h3-hip.c`

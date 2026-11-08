@@ -80,25 +80,32 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
 the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 
-| model | cameras | vla.cpp CPU | vla-hip BF16 | vla-hip int8 | speedup, BF16 / int8 |
-|-------|--------:|------------:|-------------:|-------------:|---------------------:|
-| SmolVLA | 1 | 267.7 ms | 35.1 ms | 32.7 ms | 7.6x / 8.2x |
-| SmolVLA | 2 | 548.4 ms | 47.2 ms | 44.9 ms | 11.6x / 12.2x |
-| pi0.5 | 2 | 1783 ms | 133.0 ms | 120.5 ms | 13.4x / 14.8x |
-| GR00T N1.7 | 2 | 537 ms | 69.5 ms | 58.2 ms | 7.7x / 9.2x |
-| VLA-JEPA | 2 | 543 ms | 51.7 ms | 50.7 ms | 10.5x / 10.7x |
+| model | cameras | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
+|-------|--------:|------------:|-------------:|-------------:|-------------:|----------------------------:|---------------------:|
+| SmolVLA | 1 | 318.4 ms | 250.3 ms | 35.1 ms | 32.7 ms | 9.1x / 9.7x | 7.1x / 7.7x |
+| SmolVLA | 2 | 511.2 ms | 378.5 ms | 47.2 ms | 44.9 ms | 10.8x / 11.4x | 8.0x / 8.4x |
+| pi0.5 | 2 | 1585.6 ms | 375.9 ms | 133.0 ms | 120.5 ms | 11.9x / 13.2x | 2.8x / 3.1x |
+| GR00T N1.7 | 2 | 547.9 ms | 210.1 ms | 69.5 ms | 58.2 ms | 7.9x / 9.4x | 3.0x / 3.6x |
+| VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 51.7 ms | 50.7 ms | 10.5x / 10.7x | 3.2x / 3.2x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
-for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. The
-ledgers add the other camera counts and, where vla.cpp times its phases, the
-split by phase.
+for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. vla.cpp
+ROCm is vla.cpp's own GPU backend (ggml-hip), the same vla.cpp commit built
+for gfx1151 with ROCm 7.2.1, on the same inputs; scored as the gate scores
+vla-hip, its actions miss cos 0.9999 against the CPU reference on GR00T N1.7
+with 1 view and VLA-JEPA with 2 views (0.99985, 0.99988), where vla-hip's
+pass. The ledgers add the other camera counts and, where vla.cpp times its
+phases, the split by phase.
 SmolVLA, GR00T N1.7 and VLA-JEPA replay a HIP graph; pi0.5 launches its
 kernels eagerly (no graph path yet). pi0.5 uses the GGUF's 10 denoise steps
 and 50-action chunk; GR00T N1.7 (`vrfai/gr00tn1d7-libero-gguf`) its 4 steps
 and 40-action chunk with the LIBERO chat-template prompt (148 tokens with 2
 views); VLA-JEPA (`vrfai/vla-jepa-libero`) its 4 steps and 7-action chunk
-with vla.cpp's client prompt (226 tokens with 2 views). CPU
-times vary by up to ~15% between sessions on this machine. GPU times are p50s
+with vla.cpp's client prompt (226 tokens with 2 views). The vla.cpp columns
+come from one `bench/vlacpp.sh` session (2026-11-09, vla.cpp `47685d4`;
+means of 5 CPU and 20 ROCm calls, median of 3 runs); vla.cpp's CPU times move
+by up to ~25% between sessions and builds on this machine, with where its 16
+threads land. vla-hip times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs, all four models in one `bench/ab.sh` session on
 v0.2.2's code (2026-11-08, `68e3208`; every recorded session:
@@ -176,7 +183,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 [VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
 
 - Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html); it and the performance reports are Cursor canvases in `docs/canvas`, rendered with `tools/canvas_export/export.sh`
-- Performance history: every recorded `bench/ab.sh` session and the vla.cpp CPU baselines, one row per number in `docs/perf/history.csv` (other platforms in `docs/perf/external.csv`): [docs/perf/history.md](docs/perf/history.md)
+- Performance history: every recorded `bench/ab.sh` session and vla.cpp's CPU and ROCm numbers (`bench/vlacpp.sh`), one row per number in `docs/perf/history.csv` (other platforms in `docs/perf/external.csv`): [docs/perf/history.md](docs/perf/history.md)
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
@@ -197,6 +204,7 @@ make HIP_ARCH=gfx1151 test     # kernel checks + gate (needs vla.cpp ref data)
 bench/ab.sh -s smolvla ./vla-hip                 # latencies as the ledgers measure them
 bench/ab.sh -s gr00t /tmp/before/vla-hip ./vla-hip  # alternating A/B of two builds
 bench/ab.sh -w 3600 -s pi05 ./vla-hip            # wait for other /dev/kfd users before each run
+make HIP_ARCH=gfx1151 vla-oracle vla-oracle-rocm && bench/vlacpp.sh  # vla.cpp's CPU engine and ROCm backend, same inputs
 tests/bitwise.sh /tmp/new /tmp/ref               # 52 gate outputs vs another build's
 bench/libero_video/run_scene.sh pi05 3 12 bf16   # one LIBERO scene, timed per request, for the videos
 ```
