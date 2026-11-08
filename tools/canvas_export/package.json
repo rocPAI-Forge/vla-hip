@@ -1,0 +1,10 @@
+{
+  "name": "vla-hip-canvas-export",
+  "private": true,
+  "description": "Cursor canvases as static HTML (export.sh: and PDF through WeasyPrint)",
+  "dependencies": {
+    "esbuild": "0.25.12",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}
