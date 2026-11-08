@@ -645,9 +645,24 @@ bound by the int8 -> bf16 conversion rather than the DRAM. Folding each
 LayerNorm into the next GEMM does not pay as it stands: every block of a DiT
 GEMM needs all 41 normalized rows, so each would redo the row statistics
 (for the 384 blocks of ff0 about 26 us of the GPU's FP32 rate) against the
-~6.7 us the kernel and its gap cost. A bitwise form that pays would have the
-GEMM's first 41 blocks normalize a row each while the others load weights
-and wait on a flag, an inter-block wait inside the kernel; not tried.
+~6.7 us the kernel and its gap cost. A bitwise form that pays would have
+the GEMM's first 41 blocks normalize a row each (`k_ln_mod_bf16`'s code) and
+publish it while the others load their weights, then wait for all 41 rows:
+about 1.0-1.4 ms over an inference's 256 LayerNorms, estimated. Left for
+later (2026-11-08), because a wait inside one kernel can deadlock: a block
+that has started keeps its CU slot until it ends, and HIP promises neither
+that all of a kernel's blocks are resident at once nor that they start in
+`blockIdx` order, so waiting blocks can fill every slot while a normalizing
+block has yet to start (likelier when other processes share the GPU);
+normalizing blocks that go on to GEMM work wait as well, and hang once fewer
+than 41 blocks fit. The form that cannot deadlock: each block takes its role
+from an atomic ticket as it starts (rocPRIM's ordered block id), the first
+41 tickets normalize and exit without waiting, and the rest wait only on
+them (polling with `s_sleep`). What can still go wrong is correctness, not
+progress: RDNA's L0 caches are not coherent across CUs, so the waiting side
+needs acquire loads; the flags and the ticket counter need a reset on every
+graph replay. Checks: `tests/bitwise.sh`, and long runs next to other GPU
+load.
 
 ## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 51.7 ms measured (50.5 with int8 DiT), 28 ms floor
 
