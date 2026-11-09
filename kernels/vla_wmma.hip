@@ -2549,6 +2549,9 @@ static void launch_packed(const WT *P, const float *wscale, const uint16_t *X, i
              * at K = 2048 and 43.3 -> 41.9 at K = 4096; slower at N = 768 / 1536 and int8 */
             if (cfg == 0 && sizeof(WT) == 2 && nt == 64) { PK(8, 4, 2); return; }
         }
+        /* T <= 48 (the DiTs' 40 / 41 rows): three row fragments, the rows past 48 are never
+         * stored; int8 o / down 20.2 -> 14.7 / 65.8 -> 48.1 us at 41 rows, bf16 1-4% */
+        if (cfg == 0 && T <= 48) { PK(8, 3, 1); return; }
         PK(8, 4, 1);
     }
 #undef PK
