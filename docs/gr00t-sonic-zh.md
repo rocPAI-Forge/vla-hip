@@ -114,7 +114,7 @@ GGUF 逐字节相同（第 5 节）；`bench/gr00t_sonic.py inputs` 写出的输
 | 主机 | AMD RYZEN AI MAX+ 395 w/ Radeon 8060S，gfx1151，40 个 CU；操作系统可见 30 GiB 内存 |
 | 软件 | Linux 7.0.0-31-generic（非 PREEMPT_RT），ROCm 7.2.1 |
 | vla-hip | `d784211`（`ececb8c` 加上 GR00T 的 `VLA_HIP_STEPS`）；只量化 FFN 的选项、闭环和 30 分钟长跑用的是 `7a744a3` 和 `ac29a20` 的代码；周期调用的复测在 `8a45878` 上 |
-| vla.cpp | `8b86c0c`（2026-10-19）：转换脚本和 `./vla-oracle` 的 CPU 引擎 |
+| vla.cpp | `8b86c0c`（2026-10-19）：转换脚本和 `./vla-oracle` 的 CPU 引擎；用 `47685d4`（2026-11-09）生成门控的 8 份参考输出，逐字节相同 |
 | Isaac-GR00T | `3df8b3825d67`（2026-05-07，"Add SONIC embodiment"），只用来阅读它的预处理 |
 | Python | 测试脚本：Python 3.10.20，numpy 1.26.4、opencv 4.10.0、pyarrow 12.0.1、av 15.1.0、safetensors 0.8.0、torch 2.9.1+cpu、tokenizers 0.23.3；闭环：上面列出的版本 |
 

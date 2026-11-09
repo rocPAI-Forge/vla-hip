@@ -121,7 +121,7 @@ in vla.cpp's build tree (section 5).
 | host | AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, gfx1151, 40 CUs; the OS sees 30 GiB |
 | software | Linux 7.0.0-31-generic (not PREEMPT_RT), ROCm 7.2.1 |
 | vla-hip | `d784211` (`ececb8c` plus `VLA_HIP_STEPS` for GR00T); the int8 FFN-only option, the closed loop and the 30-minute runs with the code of `7a744a3` and `ac29a20`; the paced-call reruns on `8a45878` |
-| vla.cpp | `8b86c0c` (2026-10-19): the converter and `./vla-oracle`'s CPU engine |
+| vla.cpp | `8b86c0c` (2026-10-19): the converter and `./vla-oracle`'s CPU engine; `47685d4` (2026-11-09) gives the gate's eight references byte for byte |
 | Isaac-GR00T | `3df8b3825d67` (2026-05-07, "Add SONIC embodiment"), read for its preprocessing only |
 | Python | for the scripts, Python 3.10.20 with numpy 1.26.4, opencv 4.10.0, pyarrow 12.0.1, av 15.1.0, safetensors 0.8.0, torch 2.9.1+cpu, tokenizers 0.23.3; for the closed loop, the versions above |
 

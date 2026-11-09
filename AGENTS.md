@@ -110,8 +110,9 @@ against a build of the previous tag, and a `bench/ab.sh` session recorded in
 | `src/` | host load / predict / CLI |
 | `tests/` | numeric gates vs vla.cpp CPU, bitwise check against another build |
 | `python/` | ctypes binding over `libvla_hip.so`, pi0.5 tokenizer, FlashRT runtime adapter, vla.cpp `vla-server` protocol server |
-| `docs/` | performance ledgers and design notes |
-| `bench/` | reproduce scripts (latency A/B, roofline, LIBERO closed loop, noise floor on recorded requests) |
+| `docs/` | performance ledgers and design notes; `docs/perf` the performance history and the dated reports, `docs/canvas` the canvases they and `docs/architecture` are rendered from |
+| `bench/` | reproduce scripts (latency A/B, vla.cpp's CPU engine and ROCm backend on the same inputs, performance history, roofline, LIBERO closed loop, noise floor on recorded requests) |
+| `tools/` | the oracle CLI over vla.cpp's C API (`oracle.c`), vla.cpp's timing-split patch, `canvas_export` (canvas to HTML and PDF) |
 
 ## Key constraints
 
