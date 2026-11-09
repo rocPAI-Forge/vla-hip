@@ -9,7 +9,12 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.2.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.4)**
+**Latest release: [v0.2.5](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.5)**
+(2026-11-09): pi0.5 132.5 -> 130.0 ms (int8 expert 121.3 -> 117.3) against
+v0.2.4 in one session, from its expert's GeGLU and RoPE folded into the
+GEMM epilogues and two smaller kernel changes, with v0.2.4's outputs bit for
+bit (all 52); the first step of the [v0.2.x speed-up plan](docs/perf/targets-v0.2.x.md).
+[v0.2.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.4)
 (2026-11-09): VLA-JEPA 51.8 -> 51.4 ms with 2 views (int8 DiT 50.7 -> 49.9)
 against v0.2.3 in one session, from its LM's qkv GEMM in two calls, with
 v0.2.3's outputs bit for bit; vla.cpp synced to `47685d4` and its ROCm
@@ -66,7 +71,7 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ## Scope
 
-| Item | v0.2.4 |
+| Item | v0.2.5 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
@@ -89,7 +94,7 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 |-------|--------:|------------:|-------------:|-------------:|-------------:|----------------------------:|---------------------:|
 | SmolVLA | 1 | 318.4 ms | 250.3 ms | 34.9 ms | 32.7 ms | 9.1x / 9.7x | 7.2x / 7.7x |
 | SmolVLA | 2 | 511.2 ms | 378.5 ms | 46.8 ms | 44.4 ms | 10.9x / 11.5x | 8.1x / 8.5x |
-| pi0.5 | 2 | 1585.6 ms | 375.9 ms | 132.8 ms | 121.5 ms | 11.9x / 13.1x | 2.8x / 3.1x |
+| pi0.5 | 2 | 1585.6 ms | 375.9 ms | 130.0 ms | 117.3 ms | 12.2x / 13.5x | 2.9x / 3.2x |
 | GR00T N1.7 | 2 | 547.9 ms | 210.1 ms | 69.6 ms | 58.5 ms | 7.9x / 9.4x | 3.0x / 3.6x |
 | VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 51.4 ms | 49.9 ms | 10.6x / 10.9x | 3.2x / 3.3x |
 
@@ -113,8 +118,10 @@ by up to ~25% between sessions and builds on this machine, with where its 16
 threads land. vla-hip times are p50s
 with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs, all four models in one `bench/ab.sh` session on
-v0.2.4's code (2026-11-09, `3695357`, against v0.2.3; every recorded
-session: [docs/perf/history.md](docs/perf/history.md)). The comparisons to
+v0.2.4's code (2026-11-09, `3695357`, against v0.2.3), but for pi0.5, from
+the session on v0.2.5's code (2026-11-09, `8a1c128`, against v0.2.4, where
+the other three models stayed within run to run of those rows; every
+recorded session: [docs/perf/history.md](docs/perf/history.md)). The comparisons to
 FlashRT, NVIDIA and VLA-HWBench below take SmolVLA and GR00T N1.7 from it,
 and pi0.5 from 2026-11-08 on v0.2.2's code (the same pi0.5 outputs), when its
 other prompt lengths were measured. The report of 2026-11-08 puts that day's

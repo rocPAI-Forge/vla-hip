@@ -55,7 +55,7 @@ the ridge drops to ~46 FLOP/byte.
 Reported `multiProcessorCount` is 20: in WGP mode HIP reports WGPs (2 CUs
 each). There is no FP8 WMMA on gfx1151.
 
-## pi05 (2 views, 50 tokens, 10 steps): 132.8 ms measured (121.5 with int8 expert), 87 ms floor
+## pi05 (2 views, 50 tokens, 10 steps): 130.0 ms measured (117.3 with int8 expert), 87 ms floor
 
 ![pi05 roofline](img/pi05_roofline.svg)
 
@@ -68,15 +68,15 @@ GEMM columns from `--bench-shape` / `--bench-packed` with random operands
 | prefix (Gemma-2B 18L, T=562) | 46.6 | 74.1 | compute / power | 28–35 TFLOP/s (57–71%) |
 | denoise (expert 18L × 10, T=50) | 30.6 (int8: ~17) | 31.8 (int8: 19.4) | DRAM | 75–90% of 235 GB/s; int8 also compute-limited at T=50 (see [pi05.md](pi05.md#int8-expert-weights-opt-in-vla_hip_expert_i81)) |
 | attention (all phases) | 3.3 | ~12 (profile) | mixed | latency-bound |
-| launch (~2,280 kernels) | 4.0 | | | |
+| launch (~1,890 kernels) | 3.3 | | | |
 
 `--measure` times plain f32-output GEMMs at the GGUF shapes, so it overstates
 two prefix / vision ops relative to the model: gate\|up runs with the fused
 GeGLU epilogue and 96×256 tiles (41.9 ms in the profile), and fc2 runs
 K-padded to 4352 on the tiled path (~5 ms).
 
-End to end (132.8 ms, idle runs; see [pi05.md](pi05.md)) is at 65% of the
-floor (87 ms), 68% with the launch floor added. Before the roofline pass it
+End to end (130.0 ms, idle runs; see [pi05.md](pi05.md)) is at 67% of the
+floor (87 ms), 69% with the launch floor added. Before the roofline pass it
 was 219 ms; the fixes it led to are in the pi05 ledger. Where the remaining
 gap is:
 
@@ -93,9 +93,10 @@ gap is:
    WMMA bound (16-key tiles, two barriers each).
 3. **Denoise GEMMs, ~4 ms over floor.** Already near DRAM bandwidth; only
    fewer bytes (INT8 weights, out of scope for v0) would move it.
-4. **Elementwise and launch, ~8 ms.** ~2,280 kernels per inference × 1.75 µs
-   ≈ 4 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
-   only fusion removes it.
+4. **Elementwise and launch, ~7 ms.** ~1,890 kernels per inference × 1.75 µs
+   ≈ 3.3 ms is pure launch floor (`bench/prof.sh` prints `kernel launches/run`);
+   only fusion removes it. v0.2.5 folded the expert's GeGLU and RoPE into its
+   GEMMs, 360 kernels fewer.
 
 ### Power: the dense prefix is power-capped
 

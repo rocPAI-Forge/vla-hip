@@ -774,6 +774,93 @@ static void test_rope_fused(int T, int nq, int nkv, int K, int i8) {
     if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
 }
 
+/* vk_gemm_packed_geglu == packed GEMM on [gate; up] + vk_geglu_cat_bf16, bitwise. */
+static void test_geglu(int T, int inter, int K, int i8) {
+    std::vector<uint16_t> cat((size_t)2 * inter * K), il(cat.size()), xb((size_t)T * K);
+    for (auto &v : cat) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    for (int t = 0; t < inter / 8; ++t)
+        for (int j = 0; j < 16; ++j) {
+            const int src = j < 8 ? 8 * t + j : inter + 8 * t + j - 8;
+            memcpy(&il[(size_t)(16 * t + j) * K], &cat[(size_t)src * K], (size_t)K * 2);
+        }
+    float *s1, *s2;
+    void *p1 = pack_dev(cat, 2 * inter, K, i8, &s1), *p2 = pack_dev(il, 2 * inter, K, i8, &s2);
+    std::vector<float> y((size_t)T * 2 * inter);
+    std::vector<uint16_t> o((size_t)T * inter);
+    uint16_t *dx = dev(xb), *o1 = dev(o), *o2 = dev(o);
+    float *dy = dev(y);
+    int rc = gemm_pk_dev(p1, s1, dx, K, dy, 2 * inter, K, T);
+    vk_geglu_cat_bf16(dy, o1, inter, T, inter, 0);
+    rc |= vk_gemm_packed_geglu(p2, s2, dx, K, o2, inter, 2 * inter, K, T, 0);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "geglu_%s T=%d inter=%d K=%d", i8 ? "i8" : "bf16", T, inter, K);
+    report_bitwise(what, ndiff_dev(o1, o2, o.size()), rc);
+    CK(hipFree(p1)); CK(hipFree(p2)); CK(hipFree(dx)); CK(hipFree(o1)); CK(hipFree(o2));
+    CK(hipFree(dy));
+    if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
+}
+
+/*
+ * vk_gemm_packed_rope_tab == packed GEMM + vk_qkv_rope_tab, bitwise on q, k,
+ * v and the fp16 q / k / V^T copies.
+ */
+static void test_rope_tab(int T, int nq, int nkv, int hd, int K, int i8) {
+    const int N = (nq + 2 * nkv) * hd, kv = nkv * hd, qf = nq * hd, nr = (nq + nkv) * hd;
+    const int vt_ld = (T + 63) / 64 * 64;
+    std::vector<uint16_t> w((size_t)N * K), wr(w.size()), xb((size_t)T * K);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    for (int r = 0; r < N; ++r)
+        memcpy(&wr[(size_t)r * K], &w[(size_t)(r < nr ? vk_rope_rows_hd(r, hd) : r) * K],
+               (size_t)K * 2);
+    std::vector<int32_t> pos(T);
+    for (int t = 0; t < T; ++t) pos[t] = (t * 37 + 11) % 600;
+    float *s1, *s2;
+    void *p1 = pack_dev(w, N, K, i8, &s1), *p2 = pack_dev(wr, N, K, i8, &s2);
+    std::vector<float> y((size_t)T * N), qv((size_t)T * qf), kvf((size_t)T * kv),
+        cs((size_t)T * hd);
+    std::vector<uint16_t> qh(qv.size()), kh(kvf.size()), vth((size_t)kv * vt_ld);
+    uint16_t *dx = dev(xb);
+    int32_t *dpos = dev(pos);
+    float *dy = dev(y), *dcs = dev(cs), *q1 = dev(qv), *q2 = dev(qv), *k1 = dev(kvf),
+          *k2 = dev(kvf), *v1 = dev(kvf), *v2 = dev(kvf);
+    uint16_t *q161 = dev(qh), *q162 = dev(qh), *k161 = dev(kh), *k162 = dev(kh),
+             *vt1 = dev(vth), *vt2 = dev(vth);
+    vk_rope_table(dpos, T, hd, 10000.f, dcs, 0);
+    int rc = gemm_pk_dev(p1, s1, dx, K, dy, N, K, T);
+    vk_qkv_rope_tab(dy, N, dcs, T, nq, nkv, hd, q1, qf, k1, v1, kv, q161, k161, vt1, vt_ld, 0);
+    vk_rope_out o = {};
+    o.nq = nq;
+    o.nkv = nkv;
+    o.q = q2;
+    o.q_ld = qf;
+    o.k = k2;
+    o.v = v2;
+    o.kv_ld = kv;
+    o.k16 = k162;
+    o.cs = dcs;
+    o.hd = hd;
+    o.q16 = q162;
+    o.vt16 = vt2;
+    o.vt_ld = vt_ld;
+    rc |= vk_gemm_packed_rope_tab(p2, s2, dx, K, K, T, &o, 0);
+    CK(hipDeviceSynchronize());
+    const size_t nd = ndiff_dev(q1, q2, qv.size()) + ndiff_dev(k1, k2, kvf.size()) +
+                      ndiff_dev(v1, v2, kvf.size()) + ndiff_dev(q161, q162, qh.size()) +
+                      ndiff_dev(k161, k162, kh.size()) + ndiff_dev(vt1, vt2, vth.size());
+    char what[96];
+    snprintf(what, sizeof what, "rope_tab_%s T=%d nq=%d nkv=%d hd=%d K=%d", i8 ? "i8" : "bf16", T,
+             nq, nkv, hd, K);
+    report_bitwise(what, nd, rc);
+    for (void *p : { p1, p2, (void *)dx, (void *)dpos, (void *)dy, (void *)dcs, (void *)q1,
+                     (void *)q2, (void *)k1, (void *)k2, (void *)v1, (void *)v2, (void *)q161,
+                     (void *)q162, (void *)k161, (void *)k162, (void *)vt1, (void *)vt2 })
+        CK(hipFree(p));
+    if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
+}
+
 /* Effective weight bandwidth of the T <= 64 GEMM at the denoise shapes. */
 static int g_packed = 1;
 static void gemm_any(const uint16_t *w, const uint16_t *x, int ldx, float *y, int N, int K, int T) {
@@ -1405,6 +1492,10 @@ int main(int argc, char **argv) {
         test_rope_fused(50, 15, 5, 480, i8); /* self-attention qkv */
         test_rope_fused(50, 15, 0, 480, i8); /* cross-attention q */
         test_rope_fused(9, 3, 1, 64, i8);
+        test_geglu(50, 4096, 1024, i8);         /* pi0.5 expert gate / up */
+        test_geglu(9, 64, 64, i8);
+        test_rope_tab(50, 8, 1, 256, 1024, i8); /* pi0.5 expert qkv */
+        test_rope_tab(9, 2, 2, 64, 64, i8);
         test_packed_ex(41, 1536, 1536, i8); /* GR00T DiT o / ff0 */
         test_packed_ex(128, 3072, 2048, i8); /* cross K / V over the image rows */
         test_packed_ex(148, 2048, 2048, i8); /* LM / VL self-attention at 148 tokens */
