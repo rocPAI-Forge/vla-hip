@@ -1535,28 +1535,62 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
         row_sum[i] = 0.0f;
     }
 
+    /*
+     * lanes walk keys fastest: the transposed V stores of 16 lanes are then
+     * 32 contiguous bytes and the K stores hit distinct banks (d-fastest was
+     * an 8-way conflict on svt). With few chunks per thread (PF) the next
+     * tile is loaded into registers during this tile's MMAs.
+     */
+    static_assert(BK % 16 == 0, "k/v staging");
+    constexpr int NT = WAVES * 32, KVC = BK * D / 4 / NT;
+    constexpr bool PF = (BK * D / 4) % NT == 0 && KVC <= 6;
+    float4 pk[PF ? KVC : 1], pv[PF ? KVC : 1];
+    auto kv_load = [&](int kb, int idx, float4 &kk, float4 &vv) {
+        const int r = idx % BK, d = idx / BK * 4, g = kb + r;
+        kk = make_float4(0.f, 0.f, 0.f, 0.f);
+        vv = kk;
+        if (g < s_end && d < DR) {
+            kk = *reinterpret_cast<const float4 *>(k + (size_t)g * k_ld + d);
+            vv = *reinterpret_cast<const float4 *>(v + (size_t)g * v_ld + d);
+        }
+    };
+    auto kv_store = [&](int idx, float4 kk, float4 vv) {
+        const int r = idx % BK, d = idx / BK * 4;
+        *reinterpret_cast<uint2 *>(sk + r * LD + d) = f4_to_h4(kk);
+        svt[(d + 0) * LDV + r] = (wf16)vv.x;
+        svt[(d + 1) * LDV + r] = (wf16)vv.y;
+        svt[(d + 2) * LDV + r] = (wf16)vv.z;
+        svt[(d + 3) * LDV + r] = (wf16)vv.w;
+    };
+    if constexpr (PF) {
+        if (s_beg < s_end) {
+#pragma unroll
+            for (int c = 0; c < KVC; ++c)
+                kv_load(s_beg, tid + c * NT, pk[c], pv[c]);
+        }
+    }
+
     for (int k0 = s_beg; k0 < s_end; k0 += BK) {
         __syncthreads();
-        /*
-         * lanes walk keys fastest: the transposed V stores of 16 lanes are then
-         * 32 contiguous bytes and the K stores hit distinct banks (d-fastest
-         * was an 8-way conflict on svt)
-         */
-        static_assert(BK % 16 == 0, "k/v staging");
-        for (int idx = tid; idx < BK * D / 4; idx += WAVES * 32) {
-            const int r = idx % BK, d = idx / BK * 4, g = k0 + r;
-            float4 kk = make_float4(0.f, 0.f, 0.f, 0.f), vv = kk;
-            if (g < s_end && d < DR) {
-                kk = *reinterpret_cast<const float4 *>(k + (size_t)g * k_ld + d);
-                vv = *reinterpret_cast<const float4 *>(v + (size_t)g * v_ld + d);
+        if constexpr (PF) {
+#pragma unroll
+            for (int c = 0; c < KVC; ++c)
+                kv_store(tid + c * NT, pk[c], pv[c]);
+        } else {
+            for (int idx = tid; idx < BK * D / 4; idx += NT) {
+                float4 kk, vv;
+                kv_load(k0, idx, kk, vv);
+                kv_store(idx, kk, vv);
             }
-            *reinterpret_cast<uint2 *>(sk + r * LD + d) = f4_to_h4(kk);
-            svt[(d + 0) * LDV + r] = (wf16)vv.x;
-            svt[(d + 1) * LDV + r] = (wf16)vv.y;
-            svt[(d + 2) * LDV + r] = (wf16)vv.z;
-            svt[(d + 3) * LDV + r] = (wf16)vv.w;
         }
         __syncthreads();
+        if constexpr (PF) {
+            if (k0 + BK < s_end) {
+#pragma unroll
+                for (int c = 0; c < KVC; ++c)
+                    kv_load(k0 + BK, tid + c * NT, pk[c], pv[c]);
+            }
+        }
 
         v8f fs[BK / 16];
 #pragma unroll
@@ -2511,6 +2545,9 @@ static void launch_packed(const WT *P, const float *wscale, const uint16_t *X, i
             if (cfg == 1 && nt % 2 == 0) { PK(8, 4, 2); return; }
             if (cfg == 2 && nt % 2 == 0) { PK(4, 4, 2); return; }
             if (cfg == 3) { PK(4, 4, 1); return; }
+            /* bf16, N = 1024 (pi0.5's o / down): two column tiles per block, 23.5 -> 23.0 us
+             * at K = 2048 and 43.3 -> 41.9 at K = 4096; slower at N = 768 / 1536 and int8 */
+            if (cfg == 0 && sizeof(WT) == 2 && nt == 64) { PK(8, 4, 2); return; }
         }
         PK(8, 4, 1);
     }
