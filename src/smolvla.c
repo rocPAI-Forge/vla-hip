@@ -867,7 +867,8 @@ static void run_denoise(smol_model *m, int n_views) {
                 uint16_t *kn16 = m->d_k16[l] + (size_t)np * kv, *vn16 = m->d_v16[l] + (size_t)np * kv;
                 if (m->fused) {
                     const vk_rope_out o = { m->d_pos_full, m->rope_base, m->n_q, m->n_kv,
-                                            m->d_ex_q, D, kn, vn, kv, kn16, vn16 };
+                                            m->d_ex_q, D, kn, vn, kv, kn16, vn16,
+                                            NULL, 0, NULL, NULL, 0 };
                     qkv_rope(m, L, &o);
                 } else {
                     gemm_pk(m, L->wqkv, L->sqkv, m->d_exb, E, m->d_ex_qkv, qkv_w, qkv_w, E, ch, 0.f);
@@ -879,7 +880,8 @@ static void run_denoise(smol_model *m, int n_views) {
             } else {
                 if (m->fused) {
                     const vk_rope_out o = { m->d_pos_reb, m->rope_base, m->n_q, 0,
-                                            m->d_ex_q, D, NULL, NULL, 0, NULL, NULL };
+                                            m->d_ex_q, D, NULL, NULL, 0, NULL, NULL,
+                                            NULL, 0, NULL, NULL, 0 };
                     qkv_rope(m, L, &o);
                 } else {
                     gemm_pk(m, L->wqkv, L->sqkv, m->d_exb, E, m->d_ex_qkv, D, D, E, ch, 0.f);

@@ -622,15 +622,17 @@ template <> struct wfrag<uint8_t> {
  *
  * Fused epilogues (beta must be 0), from the same sums the f32 store would
  * write: PK_SWIGLU takes W rows gate / up interleaved by 8 and writes bf16
- * silu(gate) * up to Y [T][N / 2] (k_silu_mul_bf16). PK_ROPE takes q and k
+ * silu(gate) * up to Y [T][N / 2] (k_silu_mul_bf16); PK_GEGLU the same with
+ * gelu_tanh(gate) * up (k_geglu_cat_bf16). PK_ROPE takes q and k
  * rows of each 64-dim head reordered so tile g of the head holds dims
  * 8g..8g+7 and 32+8g..32+8g+7 (v rows as they are) and applies
- * k_qkv_store_d's RoPE / copies through pk_rope instead of writing Y.
+ * k_qkv_store_d's RoPE / copies through pk_rope instead of writing Y;
+ * PK_ROPE_TAB does k_qkv_rope_tab's for rp.hd-dim heads (vk_rope_rows_hd).
  * PK_F32 and PK_GELU(_LUT) add bias[n] (when non-NULL) to the sum first;
  * PK_GELU writes bf16 gelu_tanh(sum + bias) (k_bias_gelu_bf16).
  */
 enum { PK_F32 = 0, PK_SWIGLU = 1, PK_ROPE = 2, PK_GELU = 3, PK_GELU_LUT = 4, PK_F16 = 5,
-       PK_ROPE2D = 6 };
+       PK_ROPE2D = 6, PK_GEGLU = 7, PK_ROPE_TAB = 8 };
 
 __device__ __forceinline__ uint16_t f2h_w(float x) {
     const __half h = __float2half_rn(x);
@@ -744,7 +746,9 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
         }
     }
     /* PH waves at a time through LDS; the sum stays red[0] + red[1] + ... in wave order */
-    const bool pairs = EPI == PK_SWIGLU || (EPI == PK_ROPE && nt0 < (rp.nq + rp.nkv) * 4);
+    const bool pairs = EPI == PK_SWIGLU || EPI == PK_GEGLU ||
+                       (EPI == PK_ROPE && nt0 < (rp.nq + rp.nkv) * 4) ||
+                       (EPI == PK_ROPE_TAB && nt0 < (rp.nq + rp.nkv) * (rp.hd / 16));
     if (EPI != PK_F32 && pairs) {
         constexpr int NJ = (RF * 128 + KS * 32 - 1) / (KS * 32);
 #pragma unroll
@@ -789,6 +793,32 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
                     if constexpr (EPI == PK_SWIGLU) {
                         static_cast<uint16_t *>(Yv)[(size_t)r * ldy + (nt0 + j) * 8 + cc] =
                             f2bf_w(silu_w(gv) * uv);
+                    } else if constexpr (EPI == PK_GEGLU) {
+                        static_cast<uint16_t *>(Yv)[(size_t)r * ldy + (nt0 + j) * 8 + cc] =
+                            f2bf_w(gelu_w(gv, 0) * uv);
+                    } else if constexpr (EPI == PK_ROPE_TAB) {
+                        const int tph = rp.hd / 16, hh = rp.hd / 2;
+                        const int head = (nt0 + j) / tph, ic = (nt0 + j) % tph * 8 + cc;
+                        const float *csr = rp.cs + ((size_t)r * hh + ic) * 2;
+                        const float c = csr[0], sn = csr[1];
+                        const float y0 = gv * c - uv * sn, y1 = gv * sn + uv * c;
+                        float *xd;
+                        uint16_t *xh;
+                        if (head < rp.nq) {
+                            const size_t o = (size_t)r * rp.q_ld + head * rp.hd + ic;
+                            xd = rp.q + o;
+                            xh = rp.q16 ? rp.q16 + o : NULL;
+                        } else {
+                            const size_t o = (size_t)r * rp.kv_ld + (head - rp.nq) * rp.hd + ic;
+                            xd = rp.k + o;
+                            xh = rp.k16 ? rp.k16 + o : NULL;
+                        }
+                        xd[0] = y0;
+                        xd[hh] = y1;
+                        if (xh) {
+                            xh[0] = f2h_w(y0);
+                            xh[hh] = f2h_w(y1);
+                        }
                     } else {
                         const int head = (nt0 + j) / 4, ic = (nt0 + j) % 4 * 8 + cc;
                         const float theta_scale = rp.base; /* vk_gemm_packed_rope stores it there */
@@ -859,6 +889,11 @@ k_gemm_bf16_packed(const WT *__restrict__ P, const float *__restrict__ wscale,
                     rp.v[o] = v;
                     if (rp.v16)
                         rp.v16[o] = f2h_w(v);
+                } else if constexpr (EPI == PK_ROPE_TAB) {
+                    const int vc = (nt0 + j - (rp.nq + rp.nkv) * (rp.hd / 16)) * 16 + cc;
+                    rp.v[(size_t)r * rp.kv_ld + vc] = v;
+                    if (rp.vt16)
+                        rp.vt16[(size_t)vc * rp.vt_ld + r] = f2h_w(v);
                 } else {
                     const int col = (nt0 + j) * 16 + cc;
                     if (bias)
@@ -2835,24 +2870,65 @@ extern "C" int vk_gemm_i8_packed(const uint8_t *P, const float *scale, const uin
 #endif
 }
 
-extern "C" int vk_gemm_packed_swiglu(const void *P, const float *scale, const uint16_t *X, int ldx,
-                                     uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s) {
 #if VLA_HAVE_WMMA
+template <int EPI>
+static int gemm_packed_glu(const void *P, const float *scale, const uint16_t *X, int ldx,
+                           uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s) {
     if (N % 16 || K % (scale ? 32 : 16) || T <= 0 || T > 64 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     const unsigned blocks = (unsigned)(N / 16);
     if (scale)
-        k_gemm_bf16_packed<8, 4, 1, uint8_t, PK_SWIGLU><<<blocks, 256, 0, s>>>(
+        k_gemm_bf16_packed<8, 4, 1, uint8_t, EPI><<<blocks, 256, 0, s>>>(
             static_cast<const uint8_t *>(P), scale, X, ldx, Y, ldy, N, K, T, 0.0f, NULL,
             vk_rope_out{});
     else
-        k_gemm_bf16_packed<8, 4, 1, uint16_t, PK_SWIGLU><<<blocks, 256, 0, s>>>(
+        k_gemm_bf16_packed<8, 4, 1, uint16_t, EPI><<<blocks, 256, 0, s>>>(
             static_cast<const uint16_t *>(P), (const float *)NULL, X, ldx, Y, ldy, N, K, T, 0.0f,
             NULL, vk_rope_out{});
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+#endif
+
+extern "C" int vk_gemm_packed_swiglu(const void *P, const float *scale, const uint16_t *X, int ldx,
+                                     uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_packed_glu<PK_SWIGLU>(P, scale, X, ldx, Y, ldy, N, K, T, s);
 #else
     (void)P; (void)scale; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T;
     (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_packed_geglu(const void *P, const float *scale, const uint16_t *X, int ldx,
+                                    uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    return gemm_packed_glu<PK_GEGLU>(P, scale, X, ldx, Y, ldy, N, K, T, s);
+#else
+    (void)P; (void)scale; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T;
+    (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_packed_rope_tab(const void *P, const float *scale, const uint16_t *X,
+                                       int ldx, int K, int T, const vk_rope_out *o, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    const int N = (o->nq + 2 * o->nkv) * o->hd;
+    if (o->hd % 16 || !o->cs || K % (scale ? 32 : 16) || T <= 0 || T > 64 || ldx % 8 ||
+        ((uintptr_t)X & 15))
+        return -1;
+    const unsigned blocks = (unsigned)(N / 16);
+    if (scale)
+        k_gemm_bf16_packed<8, 4, 1, uint8_t, PK_ROPE_TAB><<<blocks, 256, 0, s>>>(
+            static_cast<const uint8_t *>(P), scale, X, ldx, NULL, 0, N, K, T, 0.0f, NULL, *o);
+    else
+        k_gemm_bf16_packed<8, 4, 1, uint16_t, PK_ROPE_TAB><<<blocks, 256, 0, s>>>(
+            static_cast<const uint16_t *>(P), (const float *)NULL, X, ldx, NULL, 0, N, K, T, 0.0f,
+            NULL, *o);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)P; (void)scale; (void)X; (void)ldx; (void)K; (void)T; (void)o; (void)s;
     return -1;
 #endif
 }

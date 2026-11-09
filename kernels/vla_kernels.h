@@ -361,6 +361,14 @@ int vk_gemm_packed_swiglu(const void *P, const float *scale, const uint16_t *X, 
                           uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s);
 
 /*
+ * The same with gelu_tanh: Y[T][N / 2] = bf16(gelu_tanh(gate) * up), bitwise
+ * equal to the packed GEMM on the [gate; up] weight followed by
+ * vk_geglu_cat_bf16. Y must not overlap X.
+ */
+int vk_gemm_packed_geglu(const void *P, const float *scale, const uint16_t *X, int ldx,
+                         uint16_t *Y, int ldy, int N, int K, int T, hipStream_t s);
+
+/*
  * q / k / v projection with vk_qkv_store_d's RoPE and stores in the epilogue,
  * T <= 64, bitwise equal to the packed GEMM followed by vk_qkv_store_d (or by
  * vk_rope_neox_d when nkv = 0). P packs [nq + 2 nkv heads][K] (64-dim heads)
@@ -376,9 +384,29 @@ typedef struct {
     float *k, *v;
     int kv_ld;
     uint16_t *k16, *v16;
+    /* vk_gemm_packed_rope_tab only */
+    const float *cs;
+    int hd;
+    uint16_t *q16, *vt16;
+    int vt_ld;
 } vk_rope_out;
 int vk_gemm_packed_rope(const void *P, const float *scale, const uint16_t *X, int ldx, int K, int T,
                         const vk_rope_out *o, hipStream_t s);
+
+/*
+ * The same for vk_qkv_rope_tab, bitwise equal to the packed GEMM followed by
+ * it: heads of hd dims (hd % 16 == 0), (cos, sin) from vk_rope_table's cs, q /
+ * k rows reordered per head by vk_rope_rows_hd, fp16 copies q16 / k16 and the
+ * transposed vt16 [nkv * hd][vt_ld] when non-NULL; pos and base unused.
+ */
+int vk_gemm_packed_rope_tab(const void *P, const float *scale, const uint16_t *X, int ldx, int K,
+                            int T, const vk_rope_out *o, hipStream_t s);
+
+/* Row order vk_gemm_packed_rope_tab expects: tile g of a head holds dims 8g.., hd/2+8g.. */
+static inline int vk_rope_rows_hd(int r, int hd) {
+    const int h = r / hd, j = r % 16, g = r % hd / 16;
+    return h * hd + (j < 8 ? g * 8 + j : hd / 2 + g * 8 + j - 8);
+}
 
 /* Row order vk_gemm_packed_rope expects for row r of a q / k projection (64-dim heads). */
 static inline int vk_rope_rows(int r) {

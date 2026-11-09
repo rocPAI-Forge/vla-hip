@@ -65,6 +65,12 @@ struct pi05_model {
     int expert_i8; /* VLA_HIP_EXPERT_I8=1: expert weights int8 per-row (vk_quant_pack_i8) */
     int attn_f32; /* VLA_HIP_ATTN_F32=1: f32 SGEMM attention instead of fp16 flash */
     int kvt;      /* LM / expert attention on fp16 K and V^T copies (VLA_HIP_ATTN_KVT=0: off) */
+    /*
+     * Expert GEMM epilogues (packed, chunk <= 64): gate / up interleaved by 8
+     * with the GeGLU in the GEMM (vk_gemm_packed_geglu), q / k rows in
+     * vk_gemm_packed_rope_tab's order with RoPE and the K / V stores in it.
+     */
+    int ex_fused;
 
     int hidden, inter, n_q, n_kv, head_dim, n_layers, vocab;
     int ldh, ldi; /* padded prefix row strides for K = hidden and K = inter */
@@ -112,6 +118,7 @@ struct pi05_model {
     float *d_x, *d_h, *d_hn, *d_vt, *d_mlp; /* d_mlp: [rows][gate|up] or [rows][qkv] */
     float *d_rope_pre, *d_rope_suf;           /* [rows][head_dim/2] (cos, sin) */
     uint16_t *d_exb;
+    uint16_t *d_exg; /* ex_fused: the fused GeGLU's output [chunk][ex_inter] */
 };
 
 static void *dmalloc(size_t n) {
@@ -169,11 +176,14 @@ static float *up_gemma_norm(pi05_model *m, const char *name, int64_t n) {
  * GGUF stores Gemma GEMM weights as F32; vla.cpp converts to BF16 at load.
  * The n tensors (same input width K) are stacked as rows of one [sum N][K]
  * matrix whose rows are K + pad elements apart (pad elements are zero).
- * il16 (two tensors of equal rows) interleaves them in 16-row groups instead:
- * [a0..a15, b0..b15, a16..a31, b16..b31, ...] for VK_EPI_GEGLU_IL16.
+ * il > 0 (two tensors of equal rows) interleaves them in il-row groups instead:
+ * il = 16 gives [a0..a15, b0..b15, a16..a31, ...] for VK_EPI_GEGLU_IL16, il = 8
+ * the order of vk_gemm_packed_geglu. The first rope_rows rows (q and k heads)
+ * go to vk_gemm_packed_rope_tab's order, vk_rope_rows_hd's inverse.
  */
 static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n_t, int pad,
-                                  int il16) {
+                                  int il, int64_t rope_rows) {
+    const int64_t hd = m->head_dim, hh = hd / 2;
     const int64_t K = need_t(m, names[0])->ne[0], ld = K + pad;
     int64_t rows = 0;
     for (int i = 0; i < n_t; ++i) {
@@ -194,7 +204,11 @@ static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n
             exit(2);
         for (int64_t r = 0; r < ni / K; ++r) {
             const float *src = h + r * K;
-            const int64_t dr = il16 ? (r / 16) * 32 + i * 16 + r % 16 : r0 + r;
+            int64_t dr = il ? (r / il) * 2 * il + i * il + r % il : r0 + r;
+            if (dr < rope_rows) {
+                const int64_t x = dr % hd, y = x % hh;
+                dr = dr / hd * hd + y / 8 * 16 + y % 8 + (x >= hh ? 8 : 0);
+            }
             uint16_t *dst = hb + dr * ld;
             for (int64_t c = 0; c < K; ++c) {
                 uint32_t u;
@@ -212,7 +226,7 @@ static uint16_t *up_gemm_bf16_cat(pi05_model *m, const char *const *names, int n
 }
 
 static uint16_t *up_gemm_bf16(pi05_model *m, const char *name, int pad) {
-    return up_gemm_bf16_cat(m, &name, 1, pad, 0);
+    return up_gemm_bf16_cat(m, &name, 1, pad, 0, 0);
 }
 
 /* Replaces a device array of rows * row_bytes with a zero-padded one of to rows. */
@@ -595,13 +609,14 @@ static void load_weights(pi05_model *m) {
             snprintf(n0, sizeof n0, "%s.blk.%d.attn_q.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.attn_k.weight", pfx, i);
             snprintf(n2, sizeof n2, "%s.blk.%d.attn_v.weight", pfx, i);
-            L->wqkv = up_gemm_bf16_cat(m, cat, 3, pad, 0);
+            L->wqkv = up_gemm_bf16_cat(m, cat, 3, pad, 0,
+                                       e && m->ex_fused ? qf_dim(m) + kv_dim(m) : 0);
             snprintf(a, sizeof a, "%s.blk.%d.attn_o.weight", pfx, i);
             L->wo = up_gemm_bf16(m, a, pad);
             snprintf(n0, sizeof n0, "%s.blk.%d.ffn_gate.weight", pfx, i);
             snprintf(n1, sizeof n1, "%s.blk.%d.ffn_up.weight", pfx, i);
-            /* prefix: gate / up interleaved for the fused GeGLU epilogue */
-            L->wgu = up_gemm_bf16_cat(m, cat, 2, pad, !e);
+            /* gate / up interleaved for the fused GeGLU epilogues */
+            L->wgu = up_gemm_bf16_cat(m, cat, 2, pad, e ? (m->ex_fused ? 8 : 0) : 16, 0);
             snprintf(a, sizeof a, "%s.blk.%d.ffn_down.weight", pfx, i);
             L->wdown = up_gemm_bf16(m, a, pad);
         }
@@ -714,6 +729,8 @@ static void alloc_activations(pi05_model *m) {
     m->d_vt       = dmalloc((size_t)m->chunk * m->max_action * 4);
     m->d_mlp      = dmalloc((size_t)mlp_r * 2 * mlp_w * 4);
     m->d_exb      = dmalloc((size_t)mlp_r * mlp_w * 2);
+    if (m->ex_fused)
+        m->d_exg = dmalloc((size_t)m->chunk * m->ex_inter * 2);
 }
 
 pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts *opts) {
@@ -759,6 +776,7 @@ pi05_model *pi05_model_load(const char *path, int max_views, const vla_hip_opts 
         }
         m->steps = s;
     }
+    m->ex_fused = m->packed && m->chunk <= 64 && m->ex_inter % 8 == 0 && m->head_dim % 16 == 0;
     load_weights(m);
     alloc_activations(m);
     CHECK_HIP(hipDeviceSynchronize());
@@ -791,6 +809,16 @@ static void pl_mlp(pi05_model *m, gemma_layer *L, int rows) {
 static void ex_mlp(pi05_model *m, gemma_layer *L, int rows) {
     hipStream_t s = m->stream;
     const int gu = 2 * m->ex_inter;
+    if (m->ex_fused) {
+        if (vk_gemm_packed_geglu(L->wgu, L->sgu, m->d_exb, m->ex_h, m->d_exg, m->ex_inter, gu,
+                                 m->ex_h, rows, s)) {
+            fprintf(stderr, "vla-hip(pi05): GeGLU GEMM (T=%d) unsupported\n", rows);
+            exit(3);
+        }
+        gemm_pk(m, L->wdown, L->sdown, m->d_exg, m->ex_inter, m->d_hn, m->ex_h, m->ex_h,
+                m->ex_inter, rows, 0.f);
+        return;
+    }
     gemm_pk(m, L->wgu, L->sgu, m->d_exb, m->ex_h, m->d_mlp, gu, gu, m->ex_h, rows, 0.f);
     vk_geglu_cat_bf16(m->d_mlp, m->d_exb, m->ex_inter, rows, m->ex_inter, s);
     gemm_pk(m, L->wdown, L->sdown, m->d_exb, m->ex_inter, m->d_hn, m->ex_h, m->ex_h, m->ex_inter, rows,
@@ -917,12 +945,36 @@ static void run_denoise(pi05_model *m, int n_views, int n_lang) {
             const float *mod_f = m->d_ada_mod + ((size_t)step * nj + 2 * l + 1) * E3;
             vk_add_adarms(m->d_h, gate ? m->d_hn : NULL, gate, mod_a, NULL, m->d_exb, m->chunk,
                           m->ex_h, m->rms_eps, s);
-            gemm_pk(m, E->wqkv, E->sqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h, m->chunk, 0.f);
-            vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_suf, m->chunk, m->n_q, m->n_kv,
-                            m->head_dim, m->d_q, qf, m->d_pk[l] + (size_t)np * kv,
-                            m->d_pv[l] + (size_t)np * kv, kv, m->d_q16,
-                            m->kvt ? m->d_k16[l] + (size_t)np * kv : NULL,
-                            m->kvt ? m->d_vt16[l] + np : NULL, m->vt_ld, s);
+            uint16_t *k16 = m->kvt ? m->d_k16[l] + (size_t)np * kv : NULL;
+            uint16_t *vt16 = m->kvt ? m->d_vt16[l] + np : NULL;
+            if (m->ex_fused) {
+                vk_rope_out o = { 0 };
+                o.nq = m->n_q;
+                o.nkv = m->n_kv;
+                o.q = m->d_q;
+                o.q_ld = qf;
+                o.k = m->d_pk[l] + (size_t)np * kv;
+                o.v = m->d_pv[l] + (size_t)np * kv;
+                o.kv_ld = kv;
+                o.k16 = k16;
+                o.cs = m->d_rope_suf;
+                o.hd = m->head_dim;
+                o.q16 = m->d_q16;
+                o.vt16 = vt16;
+                o.vt_ld = m->vt_ld;
+                if (vk_gemm_packed_rope_tab(E->wqkv, E->sqkv, m->d_exb, m->ex_h, m->ex_h,
+                                            m->chunk, &o, s)) {
+                    fprintf(stderr, "vla-hip(pi05): RoPE GEMM (T=%d) unsupported\n", m->chunk);
+                    exit(3);
+                }
+            } else {
+                gemm_pk(m, E->wqkv, E->sqkv, m->d_exb, m->ex_h, m->d_mlp, qkv_w, qkv_w, m->ex_h,
+                        m->chunk, 0.f);
+                vk_qkv_rope_tab(m->d_mlp, qkv_w, m->d_rope_suf, m->chunk, m->n_q, m->n_kv,
+                                m->head_dim, m->d_q, qf, m->d_pk[l] + (size_t)np * kv,
+                                m->d_pv[l] + (size_t)np * kv, kv, m->d_q16, k16, vt16, m->vt_ld,
+                                s);
+            }
             attn_lm(m, l, m->d_q, m->chunk, m->d_pk[l], m->d_pv[l], nf, m->d_exb, qf);
             gemm_pk(m, E->wo, E->so, m->d_exb, qf, m->d_hn, m->ex_h, m->ex_h, qf, m->chunk, 0.f);
             vk_add_adarms(m->d_h, m->d_hn, mod_a + 2 * m->ex_h, mod_f, NULL, m->d_exb, m->chunk,
