@@ -861,6 +861,30 @@ static void test_rope_tab(int T, int nq, int nkv, int hd, int K, int i8) {
     if (s1) { CK(hipFree(s1)); CK(hipFree(s2)); }
 }
 
+/*
+ * The T <= 64 packed GEMM's rows do not depend on T: T rows (three row
+ * fragments up to 48) equal the first T of 64 rows (four), bitwise.
+ */
+static void test_packed_rows(int T, int N, int K, int i8) {
+    std::vector<uint16_t> wb((size_t)N * K), xb((size_t)64 * K);
+    for (auto &v : wb) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    float *sc;
+    void *p = pack_dev(wb, N, K, i8, &sc);
+    std::vector<float> y((size_t)64 * N);
+    uint16_t *dx = dev(xb);
+    float *y1 = dev(y), *y2 = dev(y);
+    int rc = gemm_pk_dev(p, sc, dx, K, y1, N, K, T);
+    rc |= gemm_pk_dev(p, sc, dx, K, y2, N, K, 64);
+    CK(hipDeviceSynchronize());
+    char what[96];
+    snprintf(what, sizeof what, "packed_rows_%s T=%d of 64 N=%d K=%d", i8 ? "i8" : "bf16", T, N,
+             K);
+    report_bitwise(what, ndiff_dev(y1, y2, (size_t)T * N), rc);
+    CK(hipFree(p)); CK(hipFree(dx)); CK(hipFree(y1)); CK(hipFree(y2));
+    if (sc) CK(hipFree(sc));
+}
+
 /* Effective weight bandwidth of the T <= 64 GEMM at the denoise shapes. */
 static int g_packed = 1;
 static void gemm_any(const uint16_t *w, const uint16_t *x, int ldx, float *y, int N, int K, int T) {
@@ -1496,6 +1520,9 @@ int main(int argc, char **argv) {
         test_geglu(9, 64, 64, i8);
         test_rope_tab(50, 8, 1, 256, 1024, i8); /* pi0.5 expert qkv */
         test_rope_tab(9, 2, 2, 64, 64, i8);
+        test_packed_rows(41, 1536, 6144, i8); /* GR00T N1.7 DiT down */
+        test_packed_rows(40, 768, 3072, i8);  /* VLA-JEPA DiT down */
+        test_packed_rows(48, 2560, 1024, i8);
         test_packed_ex(41, 1536, 1536, i8); /* GR00T DiT o / ff0 */
         test_packed_ex(128, 3072, 2048, i8); /* cross K / V over the image rows */
         test_packed_ex(148, 2048, 2048, i8); /* LM / VL self-attention at 148 tokens */
