@@ -1265,6 +1265,39 @@ static void bench_big(int T, int N, int K) {
 
 /* vk_flash_attn_kvt must ignore V^T columns >= S: pi05 leaves the previous call's suffix
  * values there, which used to move a few outputs by one fp16 step (S = 555: 3 of 1.1M). */
+/*
+ * vk_flash_attn_wide at head dim 64 (fp16 q / k / v staging, f32 softmax) vs
+ * vk_attn_f32 on the same f32 inputs: GR00T N1.7's ViT shape, heads x batch.
+ */
+static void test_attn_wide64(int T, int H, int batch) {
+    const int D = 64, ld = 3 * H * D;
+    std::vector<float> qkv((size_t)batch * T * ld);
+    for (auto &a : qkv) a = frand();
+    float *dx = dev(qkv);
+    std::vector<uint16_t> o((size_t)batch * T * H * D);
+    uint16_t *o0 = dev(o), *o1 = dev(o);
+    const int64_t zq = (int64_t)T * ld, zo = (int64_t)T * H * D;
+    const float sc = 0.125f;
+    int rc = vk_attn_f32(dx, ld, dx + H * D, ld, dx + 2 * H * D, ld, o0, H * D, T, T, H, H, D, sc,
+                         0, batch, zq, zq, zo, 0);
+    rc |= vk_flash_attn_wide(dx, ld, dx + H * D, ld, dx + 2 * H * D, ld, o1, H * D, T, T, H, H, D,
+                             sc, batch, zq, zq, zo, 1, NULL, 0, 0);
+    CK(hipDeviceSynchronize());
+    std::vector<uint16_t> h0(o.size()), h1(o.size());
+    CK(hipMemcpy(h0.data(), o0, o.size() * 2, hipMemcpyDeviceToHost));
+    CK(hipMemcpy(h1.data(), o1, o.size() * 2, hipMemcpyDeviceToHost));
+    double md = 0, mx = 0;
+    for (size_t i = 0; i < o.size(); ++i) {
+        md = std::max(md, (double)fabsf(from_bf16(h0[i]) - from_bf16(h1[i])));
+        mx = std::max(mx, (double)fabsf(from_bf16(h0[i])));
+    }
+    char what[64];
+    snprintf(what, sizeof what, "attn_wide D=64 T=%d H=%d x%d vs f32%s", T, H, batch,
+             rc ? " (unsupported)" : "");
+    report(what, rc ? 1.0 : md / mx, 2e-2);
+    CK(hipFree(dx)); CK(hipFree(o0)); CK(hipFree(o1));
+}
+
 static void test_attn_kvt_tail(int R, int S, int og) {
     const int D = 256, vt_ld = (S + 63) / 64 * 64 + 64;
     std::vector<uint16_t> q16((size_t)R * D), k16((size_t)S * D), vt((size_t)D * vt_ld, 0);
@@ -1615,6 +1648,7 @@ int main(int argc, char **argv) {
     test_attn_kvt(400, 612, 8, 0);
     test_attn_kvt(37, 70, 1, 0);
     test_attn_kvt(4496, 562, 8, 0); /* pi05 prefix: the one-wave-per-16-rows kernel */
+    test_attn_wide64(256, 16, 2);   /* VLA-JEPA's ViT, 2 views */
     test_attn_kvt_tail(4440, 555, 8); /* pi05 prefix, 43 prompt tokens */
     test_attn_kvt_tail(400, 605, 8);  /* pi05 denoise over that prefix (split S) */
     test_px_to_chw(224);

@@ -3054,6 +3054,13 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
         k_flash_attn_d<256, 256, 16, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out,
                                                             out_ld, T, S, hdiv, scale, zq, zk, zo,
                                                             ns, ws, og);
+    } else if (head_dim == 64) {
+        const int blocks = (T + 63) / 64;
+        ns = pick_split(blocks, 32);
+        dim3 grid(blocks * ns, Hq, batch);
+        k_flash_attn_d<64, 64, 32, 4><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out, out_ld,
+                                                           T, S, hdiv, scale, zq, zk, zo, ns, ws,
+                                                           og);
     } else if (head_dim == 72) {
         const int blocks = (T + 63) / 64;
         ns = pick_split(blocks, 32);

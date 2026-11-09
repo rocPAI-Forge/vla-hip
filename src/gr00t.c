@@ -113,6 +113,13 @@ struct gr00t_model {
     int i8_ffn;    /* VLA_HIP_GR00T_I8_FFN=1 with it: the FFN weights only */
     float ln_eps, out_eps;
     int jepa;            /* vla_jepa GGUF */
+    /*
+     * ViT attention on fp16 WMMA (vk_flash_attn_wide, f32 softmax) instead of
+     * the exact f32 kernel: VLA-JEPA by default, VLA_HIP_VIT_FLASH=0 / 1 forces
+     * it. On GR00T N1.7's recorded LIBERO requests it moved the actions further
+     * from vla.cpp's (1 - cos 8.0e-5 -> 1.3e-4 on libero_spatial), so it is off there.
+     */
+    int vit_flash;
     int nf, emb_token;   /* VLA-JEPA: future tokens, <|embodied_action|> id */
     const char *dit_blk; /* tensor prefix of the DiT blocks */
     const char *dit_out; /* of time_emb and proj_out */
@@ -468,6 +475,10 @@ static void attn(gr00t_model *m, const float *q, int q_ld, const float *k, int k
                  int causal, int batch, int64_t zq, int64_t zk) {
     const int ow = Hq * hd;
     const float scale = 1.0f / sqrtf((float)hd);
+    if (m->vit_flash && !causal && hd == 64 && T >= 128 &&
+        !vk_flash_attn_wide(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, batch, zq,
+                            zk, (int64_t)T * ow, 1, NULL, 0, m->stream))
+        return;
     if (!vk_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, causal, batch,
                      zq, zk, (int64_t)T * ow, m->stream))
         return;
@@ -656,6 +667,8 @@ static void load_config(gr00t_model *m) {
         m->max_seq = cap;
     const char *q8 = getenv("VLA_HIP_EXPERT_I8");
     m->expert_i8 = q8 && *q8 && *q8 != '0';
+    const char *vf = getenv("VLA_HIP_VIT_FLASH");
+    m->vit_flash = vf && *vf ? *vf != '0' : m->jepa;
     const char *qf = getenv("VLA_HIP_GR00T_I8_FFN");
     m->i8_ffn = m->expert_i8 && qf && *qf && *qf != '0';
     /* Bench-only override, vla.cpp's runtime.num_steps (GGUF default: 4). */
