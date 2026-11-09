@@ -902,12 +902,15 @@ __device__ __forceinline__ v16s lds_v16n(const uint16_t *p) {
  * from L2 (qkv and gate|up 10% and 4% slower at 226 rows), nor when another
  * call reads the same weights right after (SmolVLA's first 128 rows, then the
  * rest: +1.1 ms with 2 views).
+ * grp0: the index of the call's first column group in the whole GEMM, when its
+ * columns are split over several calls (P, Y and bias moved to that group), so
+ * every group keeps its place in the K rotation and its sums.
  */
 template <int RF, int NTB, int KS, int J, int PF, int EPI, int G = 1, int RH = 1, bool NTW = false>
 __global__ void __launch_bounds__(NTB * KS * 32)
 k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                 void *__restrict__ Yv, int ldy, int K, int T, float beta,
-                const float *__restrict__ bias, int rot) {
+                const float *__restrict__ bias, int rot, int grp0) {
     /* J k16 tiles per chunk and wave, PF weight tiles in flight per wave */
     constexpr int NT = NTB * KS * 32, BK = 16 * KS * J, LDK = BK + 8, BM = RF * 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per X row, rows per pass */
@@ -943,7 +946,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
      * rot: blocks start their k loop at different chunks, so concurrent blocks
      * do not read the same offset of column tiles a power of two apart
      */
-    const int k0 = rot ? (int)(((unsigned)grp * 7u) % (unsigned)nch) : 0;
+    const int k0 = rot ? (int)(((unsigned)(grp0 + grp) * 7u) % (unsigned)nch) : 0;
     auto chunk = [&](int r) { return k0 + r < nch ? k0 + r : k0 + r - nch; };
     /* weight tile of the wave's position q (clamped at the end), relative to pb */
     auto wtile = [&](int q) {
@@ -2537,7 +2540,7 @@ extern "C" int vk_gemm_packed_ex_grp(const uint16_t *P, const uint16_t *X, int l
 template <int RF, int EPI, int G = 1, int RH = 1>
 static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                        int K, int T, float beta, const float *bias, int cfg, int stream,
-                       hipStream_t s) {
+                       int grp0, hipStream_t s) {
     const int nt = N / 16;
     static int krot = -2;
     if (krot == -2) {
@@ -2549,7 +2552,7 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
 #define MID(NTB, KS, J, PF, NTW) \
     k_gemm_bf16_mid<RF, NTB, KS, J, PF, EPI, G, RH, NTW> \
         <<<(unsigned)(nt / NTB * RH), NTB * KS * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T, beta, \
-                                                              bias, rot)
+                                                              bias, rot, grp0)
     if constexpr (RH == 1 && G == VK_PACK_GROUP)
         if (stream) {
             if (cfg == 2)
@@ -2570,11 +2573,11 @@ static void launch_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, i
 template <int RF, int G = 1, int RH = 1>
 static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                            int K, int T, float beta, const float *bias, int epi, int cfg,
-                           int stream, hipStream_t s) {
+                           int stream, int grp0, hipStream_t s) {
     if (epi == VK_EPI_GELU_BF16)
-        launch_mid<RF, PK_GELU, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, s);
+        launch_mid<RF, PK_GELU, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, grp0, s);
     else
-        launch_mid<RF, PK_F32, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, s);
+        launch_mid<RF, PK_F32, G, RH>(P, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, stream, grp0, s);
 }
 
 template <int G>
@@ -2598,20 +2601,29 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
      */
     const int cfg = env == 1 || env == 2 ? env : N >= 12288 || K >= 8192 ? 2 : 1;
     if (T <= 128)
-        launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
+        launch_mid_epi<8, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, 0, s);
     else if (T <= 160)
-        launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
+        launch_mid_epi<10, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, 0, s);
     else if (T <= 192)
-        launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, s);
-    else
+        launch_mid_epi<12, G>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, cfg, stream, 0, s);
+    else {
         /*
          * two 128-row blocks per column group in one grid (VLA-JEPA's 226
          * rows: 848 vs 886 us an LM layer for one 256-row block, whose
          * registers leave 3 blocks per WGP), 32-k chunks: 64-k ones took
          * gate|up 415 vs 388 us. Below 192 rows the second block's few rows
-         * would stream the weights for little work (GR00T's 148: qkv 153 vs 95)
+         * would stream the weights for little work (GR00T's 148: qkv 153 vs 95).
+         * 4096 columns (VLA-JEPA's qkv) go in two calls of 2560 and 1536: 155 us
+         * in one grid of 128 blocks, 82 + 56 in two (cold weights, K = 2048)
          */
-        launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, s);
+        const int n1 = N == 4096 ? 2560 : N;
+        launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, n1, K, T, beta, bias, epi, 1, 0, 0, s);
+        if (n1 < N)
+            launch_mid_epi<8, G, 2>(P + (size_t)n1 / 16 * (K / 16) * 256, X, ldx,
+                                    static_cast<char *>(Y) + (size_t)n1 * (epi == VK_EPI_F32 ? 4 : 2),
+                                    ldy, N - n1, K, T, beta, bias ? bias + n1 : NULL, epi, 1, 0,
+                                    n1 / 64, s);
+    }
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 #endif
@@ -2645,7 +2657,7 @@ template <int RF, int NTB, int PF>
 static void launch_packed_mid(const uint16_t *P, const uint16_t *X, int ldx, float *Y, int ldy,
                               int N, int K, int T, float beta, hipStream_t s) {
     k_gemm_bf16_mid<RF, NTB, 4, 1, PF, PK_F32><<<(unsigned)(N / 16 / NTB), NTB * 4 * 32, 0, s>>>(
-        P, X, ldx, Y, ldy, K, T, beta, NULL, 0);
+        P, X, ldx, Y, ldy, K, T, beta, NULL, 0, 0);
 }
 
 template <int RF>

@@ -444,6 +444,43 @@ static void test_mid_rows(int T, int N, int K) {
     CK(hipFree(p)); CK(hipFree(dx)); CK(hipFree(y1)); CK(hipFree(y2));
 }
 
+/*
+ * vk_gemm_packed_mid_grp on 4096 columns at T > 192 rows (two calls, 2560 and
+ * 1536 columns) == the first 4096 columns of the same GEMM on 4224 columns (one
+ * call), bitwise: every column group keeps its place in the K rotation. Grouped
+ * packing as GR00T N1.7's and VLA-JEPA's weights, accumulate with bias and the
+ * GELU epilogue.
+ */
+static void test_mid_cols(int T, int K) {
+    const int N = 4096, NW = 4224;
+    std::vector<uint16_t> w((size_t)NW * K), xb((size_t)T * K), g((size_t)T * NW);
+    for (auto &v : w) v = to_bf16(frand() * 0.05f);
+    for (auto &v : xb) v = to_bf16(frand());
+    std::vector<float> y0((size_t)T * NW), b(NW);
+    for (auto &v : y0) v = frand();
+    for (auto &v : b) v = frand() * 0.5f;
+    uint16_t *dw = dev(w), *dx = dev(xb), *pw, *pn, *gw = dev(g), *gn = dev(g);
+    CK(hipMalloc(&pw, w.size() * 2));
+    CK(hipMalloc(&pn, (size_t)N * K * 2));
+    int rc = vk_pack_bf16_grp(dw, pw, NW, K, 0);
+    rc |= vk_pack_bf16_grp(dw, pn, N, K, 0); /* W's first 4096 rows */
+    float *db = dev(b), *yw = dev(y0), *yn = dev(y0);
+    rc |= vk_gemm_packed_mid_grp(pw, dx, K, yw, NW, NW, K, T, 1.f, db, VK_EPI_F32, 1, 0);
+    rc |= vk_gemm_packed_mid_grp(pn, dx, K, yn, NW, N, K, T, 1.f, db, VK_EPI_F32, 1, 0);
+    rc |= vk_gemm_packed_mid_grp(pw, dx, K, gw, NW, NW, K, T, 0.f, db, VK_EPI_GELU_BF16, 1, 0);
+    rc |= vk_gemm_packed_mid_grp(pn, dx, K, gn, NW, N, K, T, 0.f, db, VK_EPI_GELU_BF16, 1, 0);
+    CK(hipDeviceSynchronize());
+    size_t d = 0;
+    for (int r = 0; r < T; ++r)
+        d += ndiff_dev(yw + (size_t)r * NW, yn + (size_t)r * NW, N) +
+             ndiff_dev(gw + (size_t)r * NW, gn + (size_t)r * NW, N);
+    char what[96];
+    snprintf(what, sizeof what, "mid_cols T=%d N=%d K=%d", T, N, K);
+    report_bitwise(what, d, rc);
+    CK(hipFree(dw)); CK(hipFree(dx)); CK(hipFree(pw)); CK(hipFree(pn)); CK(hipFree(gw));
+    CK(hipFree(gn)); CK(hipFree(db)); CK(hipFree(yw)); CK(hipFree(yn));
+}
+
 /* vk_gemm_bf16_packed_mid == vk_gemm_bf16_packed, bitwise: the same summation order. */
 static void test_packed_mid_eq(int T, int N, int K, float beta) {
     std::vector<uint16_t> w((size_t)N * K), xb((size_t)T * K);
@@ -1379,6 +1416,8 @@ int main(int argc, char **argv) {
     test_mid_ex(226, 2048, 2048); /* two row blocks */
     test_mid_rows(226, 4096, 2048); /* VLA-JEPA LM qkv */
     test_mid_rows(240, 2048, 6144); /* down */
+    test_mid_cols(226, 2048);       /* VLA-JEPA LM qkv in two calls */
+    test_mid_cols(256, 1536);       /* no K rotation (K not a power of two), last row block full */
     test_grp(148, 4096, 2048, 0);  /* GR00T LM qkv, K rotation */
     test_grp(148, 2048, 2048, 0);  /* o */
     test_grp(148, 12288, 2048, 0); /* gate|up, 64-column chunks */
