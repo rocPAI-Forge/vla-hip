@@ -17,6 +17,8 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-08 | `v0.2.1` | 7.2.1 | 3 | `outputs/ab/v0.2.2-20261108.log` |
 | 2026-11-08 | `v0.2.1-12-g68e3208` | 7.2.1 | 3 | `outputs/ab/v0.2.2-20261108-pi05-shapes.log`, `outputs/ab/v0.2.2-20261108-smol-i8-phase.log`, `outputs/ab/v0.2.2-20261108.log` |
 | 2026-11-08 | `v0.2.2-3-gdffe41c` | 7.2.1 | 3 | `outputs/ab/v0.2.3-20261108.log` |
+| 2026-11-09 | `v0.2.2-3-gdffe41c` | 7.2.1 | 3 | `outputs/ab/2026-11-09-qkv-split.log` |
+| 2026-11-09 | `v0.2.3-3-gf8ef77b` | 7.2.1 | 3 | `outputs/ab/2026-11-09-qkv-split.log` |
 
 ## SmolVLA
 
@@ -143,12 +145,12 @@ Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
 
 ## VLA-JEPA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | change |
-|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 51.72 | 52.98 | 52.68 | 52.03 | 52.80 | 51.68 | 51.82 | +0.3% |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 50.54 | 51.85 | 51.46 | 50.87 | 51.56 | 50.69 | 50.68 | -0.0% |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | 37.72 | 36.73 | 36.67 | -0.2% |
-| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | 36.11 | 35.53 | 35.58 | +0.1% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-3-gf8ef77b | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 51.72 | 52.98 | 52.68 | 52.03 | 52.80 | 51.68 | 51.82 | 51.72 | 50.94 | -1.5% |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 50.54 | 51.85 | 51.46 | 50.87 | 51.56 | 50.69 | 50.68 | 50.42 | 49.74 | -1.3% |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | 37.72 | 36.73 | 36.67 | 36.67 | 36.75 | +0.2% |
+| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | 36.11 | 35.53 | 35.58 | 35.44 | 35.62 | +0.5% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -179,10 +181,10 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 1 view, 160 tokens, 4 steps x 7 | ROCm | prefix | 75.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 1 view, 160 tokens, 4 steps x 7 | ROCm | denoise | 23.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-11-08 v0.2.2-3-gdffe41c (eager, events at the phase boundaries):
+Phases, 2026-11-09 v0.2.3-3-gf8ef77b (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 14.65 | 29.10 | 6.55 |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 14.71 | 29.20 | 5.33 |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 9.82 | 19.70 | 6.55 |
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 14.63 | 28.63 | 6.58 |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 14.65 | 28.29 | 5.31 |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 9.78 | 19.54 | 6.53 |
