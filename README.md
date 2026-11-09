@@ -191,6 +191,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 
 - Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html); it and the performance reports are Cursor canvases in `docs/canvas`, rendered with `tools/canvas_export/export.sh`
 - Performance history: every recorded `bench/ab.sh` session and vla.cpp's CPU and ROCm numbers (`bench/vlacpp.sh`), one row per number in `docs/perf/history.csv` (other platforms in `docs/perf/external.csv`): [docs/perf/history.md](docs/perf/history.md)
+- v0.2.x speed-up plan, one model per patch release, with estimated targets and progress (in Chinese): [docs/perf/targets-v0.2.x.md](docs/perf/targets-v0.2.x.md)
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
