@@ -416,6 +416,21 @@ which is also why the int8 expert gains only ~2.3 ms here.
   halves' load addresses (no LDS broadcast) was no faster than `lds_v16x` on
   qkv and 1.7x slower on the 1024-wide GEMMs.
 
+- The flash kernels' softmax `expf` as the bare `v_exp_f32` on
+  `x * log2(e)` (2026-11-10): 47.5 -> 46.5-46.8 ms with 2 cameras (vision
+  16.7 -> 16.0-16.3 ms), but on the recorded LIBERO requests (40 per suite,
+  3 noise seeds) libero_10 moved further from vla.cpp (1 - cos 6.9e-5 ->
+  1.1e-4, worst max|d| 5.9e-2 -> 1.1e-1) and further from the old build
+  than the old build is from vla.cpp (1.6e-4), and libero_spatial had a
+  second gripper flip.
+- A persistent kernel for the expert's T = 50 GEMMs (`proto/megakernel`
+  branch, bitwise): 160 layers of qkv / o / gate|up / down (width 480) in
+  6.93 ms as separate launches, 6.30 ms in one launch of 40 resident
+  blocks, about 1 us a stage less. The expert's ~2,400 kernels would gain
+  2-3 ms if every one of them, norms and attention included, became a stage
+  of such a kernel. At N = 480 a call is latency-bound: 5.8 us at K = 480,
+  13.4 us for four times the columns.
+
 ## Next candidates
 
 - Vision GEMMs (32-36 TFLOP/s on `vk_gemm_packed_wide`): with the weights

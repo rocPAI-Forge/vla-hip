@@ -459,6 +459,14 @@ Measured and not adopted:
   and the GEMM took 330 us against 282 + 18 for the GEMM and
   `k_silu_mul_bf16`. With the rows interleaved by 8 instead (one range, the
   sum order of some columns changes) it measured 69.3 -> 69.5 ms.
+- The DiT's LayerNorm in the launch of the GEMM after it (2026-11-10,
+  `perf/gr00t-ln-fold` branch), in the form above that cannot deadlock:
+  blocks take tickets as they start, the first 41 normalize a row each with
+  `k_ln_mod_bf16`'s code and never wait, the GEMM blocks request their first
+  weight tile and then wait for the rows. Bitwise, but slower: 69.4 -> 69.6-69.8
+  ms, int8 DiT 53.6-54.0 -> 55.0-55.3. The fused ff0 takes 93.3 us against
+  4.4 + 87.3 us and the 2.4 us gap between them: the rows' ~4 us stay on the
+  critical path, and one weight tile per wave covers little of it.
 - Two column tiles per mid-T block for N <= 2048 (o, down; 32 blocks of 4
   tiles at 148 rows), with the K start still taken per 64 columns, so the
   sums are bitwise: prefix 15.4 -> 16.4 ms. Each block stages all the rows of
