@@ -9,7 +9,14 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.2.6](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.6)**
+**Latest release: [v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)**
+(2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2)
+against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an
+f32 softmax. A numeric change on VLA-JEPA's default path: its gate passes (12
+of 16 sets closer to vla.cpp) and on the recorded LIBERO requests its actions
+sit as far from vla.cpp as before; the other three models give v0.2.6's
+outputs bit for bit.
+[v0.2.6](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.6)
 (2026-11-09): GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16
 69.4 -> 69.0) and VLA-JEPA 51.0 -> 50.8 ms against v0.2.5 in one session, from
 their DiTs' 40-41-row GEMMs on three row fragments instead of four, with
@@ -76,7 +83,7 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ## Scope
 
-| Item | v0.2.6 |
+| Item | v0.3.0 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
@@ -101,7 +108,7 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | SmolVLA | 2 | 511.2 ms | 378.5 ms | 46.8 ms | 44.4 ms | 10.9x / 11.5x | 8.1x / 8.5x |
 | pi0.5 | 2 | 1585.6 ms | 375.9 ms | 130.0 ms | 117.3 ms | 12.2x / 13.5x | 2.9x / 3.2x |
 | GR00T N1.7 | 2 | 547.9 ms | 210.1 ms | 69.0 ms | 53.5 ms | 7.9x / 10.2x | 3.0x / 3.9x |
-| VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 50.8 ms | 49.4 ms | 10.7x / 11.0x | 3.2x / 3.3x |
+| VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 48.7 ms | 47.2 ms | 11.2x / 11.5x | 3.4x / 3.5x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
 for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. vla.cpp
@@ -125,8 +132,8 @@ with no other process on `/dev/kfd` and the GPU idle for 15 s before each
 run, median of 3 runs. Each model's row comes from the last release whose
 code changed it, each session with all four models: SmolVLA from v0.2.4's
 (2026-11-09, `3695357`, against v0.2.3), pi0.5 from v0.2.5's (`8a1c128`,
-against v0.2.4), GR00T N1.7 and VLA-JEPA from v0.2.6's (`fafd229`, against
-v0.2.5); in the later sessions the models whose code had not changed stayed
+against v0.2.4), GR00T N1.7 from v0.2.6's (`fafd229`, against v0.2.5), VLA-JEPA
+from v0.3.0's (2026-11-10, `994d210`, against v0.2.6); in the later sessions the models whose code had not changed stayed
 within run to run of their rows (every recorded session:
 [docs/perf/history.md](docs/perf/history.md)). The comparisons to
 FlashRT, NVIDIA and VLA-HWBench below take SmolVLA and GR00T N1.7 from these,
@@ -213,7 +220,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - Python binding (`python/vla_hip.py`, `libvla_hip.so`) and FlashRT's asynchronous runners driving vla-hip: [docs/python.md](docs/python.md)
 - CPU use while predicting, two cores by default and one with `VLA_HIP_BLOCKING_SYNC=1` (same outputs, p50 within 1% on an idle CPU; HIP graphs do not change it; the other core is a polling thread of the ROCm runtime): [docs/pi05-comparison.md](docs/pi05-comparison.md#graph-capture)
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
-- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-508-ms-measured-494-with-int8-dit-28-ms-floor)
+- VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-487-ms-measured-472-with-int8-dit-28-ms-floor)
 - GR00T N1.7's GEAR-SONIC checkpoint (Unitree G1), on its own: download, conversion, gate, the Isaac-GR00T policy server and the tests aligned with the PyTorch ROCm baseline: [docs/gr00t-sonic.md](docs/gr00t-sonic.md) (Chinese: [docs/gr00t-sonic-zh.md](docs/gr00t-sonic-zh.md))
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)

@@ -444,6 +444,25 @@ stays busy through the ~1400 launches.
 
 Measured and not adopted:
 
+- The ViT attention on fp16 WMMA (`vk_flash_attn_wide` at head dim 64, as
+  VLA-JEPA runs it from v0.3.0): vision 14.8 -> 12.8 ms, 69.3 -> 67.1 ms end
+  to end, and the gate passes, but on the recorded LIBERO requests (40 per
+  suite, 3 noise draws) the arm actions moved further from vla.cpp's: mean
+  max|delta| 2.61e-2 -> 3.17e-2 and 1 - cos 8.0e-5 -> 1.3e-4 on
+  libero_spatial, 4.03e-3 -> 4.73e-3 and 9.2e-6 -> 1.3e-5 on libero_10
+  (libero_goal 4.80e-3 -> 4.57e-3, 7.8e-6 -> 9.1e-6). Off by default;
+  `VLA_HIP_VIT_FLASH=1` turns it on.
+- The LM's SwiGLU in the gate|up GEMM's epilogue (2026-11-09). Bitwise only
+  if a block computes the gate tiles and their up tiles with one K start,
+  which holds here (the up columns sit 96 groups after the gate ones, 96 x 7
+  = 0 mod 32 chunks): the block then streams two ranges 12288 columns apart,
+  and the GEMM took 330 us against 282 + 18 for the GEMM and
+  `k_silu_mul_bf16`. With the rows interleaved by 8 instead (one range, the
+  sum order of some columns changes) it measured 69.3 -> 69.5 ms.
+- Two column tiles per mid-T block for N <= 2048 (o, down; 32 blocks of 4
+  tiles at 148 rows), with the K start still taken per 64 columns, so the
+  sums are bitwise: prefix 15.4 -> 16.4 ms. Each block stages all the rows of
+  X through LDS, so twice the blocks stage X twice as often.
 - fc2 (K = 4096, N = 1024) on 64x128 BK 64 tiles summed in k order: 143 vs
   197 us a call on warm weights in `--bench-shape`, but 279 vs ~240 us in the
   engine, where its weights come cold from DRAM and the power-of-two row
@@ -687,7 +706,7 @@ needs acquire loads; the flags and the ticket counter need a reset on every
 graph replay. Checks: `tests/bitwise.sh`, and long runs next to other GPU
 load.
 
-## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 50.8 ms measured (49.4 with int8 DiT), 28 ms floor
+## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 48.7 ms measured (47.2 with int8 DiT), 28 ms floor
 
 ![vla-jepa roofline](img/vla_jepa_roofline.svg)
 
@@ -713,18 +732,18 @@ instead of embodiment slices.
 
 | part | weights (BF16) | floor | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|--------------------------:|-------|
-| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 14.7 / 14.6 ms | compute, as GR00T N1.7's |
-| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 28.4 / 28.1 ms | compute: the mid-T GEMMs at 22-31 TFLOP/s |
+| vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 12.6 / 12.6 ms | compute: ViT GEMMs as GR00T N1.7's, attention on fp16 WMMA |
+| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 28.1 / 28.0 ms | compute: the mid-T GEMMs at 22-31 TFLOP/s |
 | denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.4 / 5.0 ms | DRAM (packed GEMMs at ~180 GB/s) |
-| **total** | | **28.0 ms** | **50.8 / 49.4 ms** | |
+| **total** | | **28.0 ms** | **48.7 / 47.2 ms** | |
 
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
 and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
 
 ### Against vla.cpp's CPU engine and its ROCm backend
 
-vla-hip: `bench/ab.sh` on 2026-11-09 at `fafd229` (v0.2.6's code), all four
-models in one session against v0.2.5 (HIP graph p50, median of 3; phases
+vla-hip: `bench/ab.sh` on 2026-11-10 at `994d210` (v0.3.0's code), all four
+models in one session against v0.2.6 (HIP graph p50, median of 3; phases
 eager with `--phase`). vla.cpp:
 `bench/vlacpp.sh` on 2026-11-09 at `47685d4` (CPU engine
 `vla-oracle --bench 5`, 16 threads; ROCm/HIP backend
@@ -733,15 +752,15 @@ the action head as separate graphs. Times in ms.
 
 | case | views | tokens | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 DiT | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-------------:|-----------------:|----------------------------:|---------------------:|
-| front | 2 | 226 | 544.4 | 164.5 | **50.8** | 49.4 | **10.7x** / 11.0x | **3.2x** / 3.3x |
-| oneview | 1 | 160 | 256.2 | 126.7 | **36.5** | 35.0 | **7.0x** / 7.3x | **3.5x** / 3.6x |
+| front | 2 | 226 | 544.4 | 164.5 | **48.7** | 47.2 | **11.2x** / 11.5x | **3.4x** / 3.5x |
+| oneview | 1 | 160 | 256.2 | 126.7 | **35.2** | 33.8 | **7.3x** / 7.6x | **3.6x** / 3.7x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
-| vision (24 ViT layers + 4 mergers) | 218.0 | 14.7 | 14.6 | 14.9x | 85.5 | 9.7 | 8.8x |
-| prefix (28 LM layers) | 293.2 | 28.4 | 28.1 | 10.3x | 141.9 | 19.9 | 7.1x |
+| vision (24 ViT layers + 4 mergers) | 218.0 | 12.6 | 12.6 | 17.3x | 85.5 | 8.8 | 9.8x |
+| prefix (28 LM layers) | 293.2 | 28.1 | 28.0 | 10.4x | 141.9 | 19.4 | 7.3x |
 | denoise (4 steps x 16 DiT layers) | 32.4 | 6.4 | 5.0 | 5.1x | 28.7 | 6.4 | 4.5x |
-| **sum of phases** | **543.6** | **49.4** | **47.8** | 11.0x | **256.1** | **35.9** | 7.1x |
+| **sum of phases** | **543.6** | **47.1** | **45.7** | 11.5x | **256.1** | **34.5** | 7.4x |
 
 - vla-hip's prefix phase also computes the DiT's cross-attention K/V
   (about 0.3 ms), which vla.cpp does in its head graph.
@@ -773,6 +792,7 @@ the action head as separate graphs. Times in ms.
 | the LM's qkv GEMM in two calls of 2560 and 1536 columns, each column group in its place of the K rotation (bitwise) | 50.9 ms | 14.6 | 28.6 | 6.6 |
 | int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 49.7 ms | 14.7 | 28.3 | 5.3 |
 | v0.2.5 -> v0.2.6: the DiT's 40-row GEMMs on three row fragments instead of four (bitwise) | 50.8 ms | 14.7 | 28.4 | 6.4 |
+| v0.3.0: the ViT's attention on fp16 WMMA (`vk_flash_attn_wide`, f32 softmax; not bitwise, see [fp16 ViT attention](#fp16-vit-attention-v030)) | 48.7 ms | 12.6 | 28.1 | 6.4 |
 
 The first two builds ran on 2026-11-04 in one alternating run (`bench/ab.sh
 -s vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3
@@ -800,8 +820,11 @@ later that day with all four models, measured 51.82 -> 51.37 ms, int8 DiT
 50.68 -> 49.86, prefix 29.31 -> 28.45 ms. The three-fragment row (GR00T
 N1.7's ledger) ran on 2026-11-09 against v0.2.5 with all four models:
 50.99 -> 50.78 ms, int8 DiT 49.80 -> 49.35, 1 view 36.84 -> 36.47 (int8 DiT
-35.32 -> 35.04), denoise 6.57 -> 6.39 ms (int8 5.32 -> 5.04); the headline
-figures above come from it.
+35.32 -> 35.04), denoise 6.57 -> 6.39 ms (int8 5.32 -> 5.04). The fp16
+attention row ran on 2026-11-10 against v0.2.6 with all four models: 50.71 ->
+48.69 ms, int8 DiT 49.28 -> 47.21, 1 view 36.50 -> 35.20 (int8 DiT 35.11 ->
+33.80), vision 14.62 -> 12.58 ms (1 view 9.85 -> 8.76); the headline figures
+above come from it.
 
 The mid-T GEMM's block keeps every row's accumulators in registers, 8 VGPRs
 per 16 rows, up to 12 fragments (192 rows) in GR00T N1.7's prefix. One block
@@ -834,6 +857,12 @@ the LM's mid-T GEMMs went from 24.14 to 23.42 ms an inference (rocprofv3).
 
 Measured and not adopted:
 
+- The LM's SwiGLU in the gate|up GEMM's epilogue, rows interleaved by 8
+  (2026-11-10): 50.02 / 50.12 ms against 50.23 / 50.04 without, while the actions moved
+  (front max|delta| 5.7e-2 between the two). At 226 rows the gate and up
+  columns start the K rotation half a K apart, so no bitwise form shares X.
+- Two column tiles per mid-T block for N <= 2048 (bitwise, as in GR00T
+  N1.7's ledger): prefix 28.3 -> 31.6 ms.
 - Half the X fragment loads (each LDS fragment feeding two WMMAs; wrong sums,
   timing only): 162 / 83 / 403 / 210 us against 163 / 82 / 414 / 221, so the
   LDS operand reads (two per WMMA) do not limit the 16-fragment block. Nor
@@ -920,8 +949,9 @@ steps sit in between on these inputs. Its values are not part of a cosine:
 on front's second step the gripper is 0.81 in vla.cpp's BF16 reference, 0.41
 with vla.cpp's F32 weights and 0.79 / 0.89 in the two builds of the ledger.
 The front set must match bitwise between graph and eager runs. Worst arm
-max|delta| outside noslots: 3.2e-3 BF16, 3.1e-3 int8 (brightened views);
-mean over those seven sets 2.0e-3 BF16, 2.2e-3 int8.
+max|delta| outside noslots: 1.9e-3 BF16, 2.1e-3 int8 (seed1); mean over
+those seven sets 1.3e-3 BF16, 1.5e-3 int8 (v0.3.0; v0.2.6, with the f32 ViT
+attention: 3.2e-3 / 3.1e-3 on the brightened views, mean 2.0e-3 / 2.2e-3).
 
 The distance to vla.cpp is BF16 rounding. vla.cpp with F32 weights
 (`vla-oracle --config` on `{"runtime": {"weight_dtype": "f32"}}`) gives a
@@ -972,6 +1002,30 @@ crosses 0.5 between the engines in the 7 replayed steps of the 480 chunks
 (`bench/noise_floor.py cmp --gripper-center 0.5 --replay 7`). A vla-hip run
 took 36 min on libero_object and 62 min on libero_10, two at a time next to
 one CPU run; the CPU runs 47-110 min.
+
+### fp16 ViT attention (v0.3.0)
+
+From v0.3.0 the ViT's attention runs on `vk_flash_attn_wide` (fp16 q / k / v
+in LDS, WMMA, f32 online softmax) instead of the exact f32 `vk_attn_f32`. The
+LIBERO runs above are of the earlier builds. On their recorded requests (40
+per suite, 3 noise draws, `bench/noise_floor.py cmp --gripper-center 0.5
+--replay 7`), arm dims, mean max|delta| / mean 1 - cos:
+
+| suite | v0.2.6 vs vla.cpp | v0.3.0 vs vla.cpp | v0.3.0 vs v0.2.6 |
+|-------|------------------:|------------------:|-----------------:|
+| libero_object | 9.96e-4 / 1.2e-6 | 9.75e-4 / 1.2e-6 | 9.77e-4 / 9.6e-7 |
+| libero_spatial | 1.44e-3 / 1.0e-6 | 1.58e-3 / 1.1e-6 | 1.48e-3 / 1.0e-6 |
+| libero_goal | 1.07e-3 / 6.9e-7 | 1.08e-3 / 6.8e-7 | 1.04e-3 / 6.5e-7 |
+| libero_10 | 1.09e-3 / 2.3e-6 | 1.00e-3 / 1.8e-6 | 1.02e-3 / 2.5e-6 |
+
+The new build sits as far from vla.cpp as the old one and as far from the
+old one as from vla.cpp, and no gripper value crosses 0.5 against vla.cpp in
+the replayed steps of either. On the gate 12 of the 16 sets moved closer to
+vla.cpp (front arm cos 0.9999519 -> 0.9999741, max|delta| 2.1e-3 -> 1.3e-3)
+and noslots, the prompt the client never sends, a little further
+(0.9997897 -> 0.9997383, bar 0.9995). `VLA_HIP_VIT_FLASH=0` restores the f32
+kernel. GR00T N1.7 keeps it: there the same change moved the recorded
+requests further from vla.cpp (its ledger).
 
 ## Reading the numbers
 
