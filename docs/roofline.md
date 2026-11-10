@@ -1035,6 +1035,18 @@ and noslots, the prompt the client never sends, a little further
 kernel. GR00T N1.7 keeps it: there the same change moved the recorded
 requests further from vla.cpp (its ledger).
 
+The closed loop on v0.3.0's code (2026-11-10, `bench/libero.sh` as above,
+seed 0, 200 episodes a suite, three runs at a time) lands inside the two
+seeds of the earlier builds on every suite:
+
+| suite | v0.3.0 BF16 | earlier BF16, seed 0 / 1 | v0.3.0 int8 DiT | earlier int8 DiT, seed 0 / 1 |
+|-------|------------:|-------------------------:|----------------:|-----------------------------:|
+| libero_object | 200 | 200 / 200 | 200 | 200 / 199 |
+| libero_spatial | 197 | 197 / 196 | 199 | 198 / 199 |
+| libero_goal | 197 | 198 / 199 | 198 | 198 / 198 |
+| libero_10 | 189 | 189 / 191 | 189 | 191 / 192 |
+| all four | 97.9% | 98.1% (mean) | 98.3% | 98.4% (mean) |
+
 ## Reading the numbers
 
 - `floor` is `max(FLOPs / WMMA peak, bytes / DRAM bandwidth)` per op, with bytes

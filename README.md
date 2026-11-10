@@ -14,8 +14,10 @@ AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an
 f32 softmax. A numeric change on VLA-JEPA's default path: its gate passes (12
 of 16 sets closer to vla.cpp) and on the recorded LIBERO requests its actions
-sit as far from vla.cpp as before; the other three models give v0.2.6's
-outputs bit for bit.
+sit as far from vla.cpp as before, and its LIBERO closed loop (seed 0, all
+four suites) succeeds in 97.9% of episodes BF16 and 98.3% int8 DiT, inside
+the earlier builds' two seeds on every suite; the other three models give
+v0.2.6's outputs bit for bit.
 [v0.2.6](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.6)
 (2026-11-09): GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16
 69.4 -> 69.0) and VLA-JEPA 51.0 -> 50.8 ms against v0.2.5 in one session, from
