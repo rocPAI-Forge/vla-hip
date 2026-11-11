@@ -951,7 +951,7 @@ k_gemm_bf16_mid(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, 
     constexpr int TPR = BK / 8, RPP = NT / TPR; /* threads per X row, rows per pass */
     constexpr int AV = (BM + RPP - 1) / RPP;
     constexpr int CU = PF / J; /* chunks per unrolled step */
-    constexpr int PH = RF / 2;         /* fragments per pass of the K-split sum */
+    constexpr int PH = RF % 2 ? 1 : RF / 2; /* fragments per pass of the K-split sum */
     constexpr int XSF = BM * LDK;      /* floats for the two bf16 X buffers */
     constexpr int RDF = KS > 1 ? NTB * PH * 256 : 1;
     __shared__ __align__(16) float smem[XSF > RDF ? XSF : RDF];
@@ -2691,6 +2691,18 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
          * 4096 columns (VLA-JEPA's qkv) go in two calls of 2560 and 1536: 155 us
          * in one grid of 128 blocks, 82 + 56 in two (cold weights, K = 2048)
          */
+        /*
+         * N = 2048 (o and down at 226 rows) in 96 blocks of five fragments
+         * (RF 5, RH 3) instead of 64 of eight. A block's LDS is 12.8 KB, so
+         * five fit per WGP; with 20 KB blocks only three did, and the 64 blocks
+         * of eight ran 60 at once, then four more. o 79 -> 69 us, down 218 ->
+         * 192 (medians of three alternating runs, cold weights). gate|up and
+         * qkv keep 8 x 2 (within 1%). Three 80-row blocks cover 240 rows.
+         */
+        if (N == 2048 && T <= 240) {
+            launch_mid_epi<5, G, 3>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
+            return hipGetLastError() == hipSuccess ? 0 : -1;
+        }
         const int n1 = N == 4096 ? 2560 : N;
         launch_mid_epi<8, G, 2>(P, X, ldx, Y, ldy, n1, K, T, beta, bias, epi, 1, 0, 0, s);
         if (n1 < N)
