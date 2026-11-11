@@ -440,7 +440,21 @@ With one view the vision tower ran on the default 64x128 tiles (T = 256 is
 below the T >= 512 rule), 25.3 ms for half the rows of two views; 64x64 BK
 64 tiles took it to 15.4 ms (80.5 -> 70.2 ms in total), the wide GEMM from
 14.3 to 9.7 ms (67.8 -> 63.2 ms). The HIP graph is worth under 1 ms: the GPU
-stays busy through the ~1400 launches.
+stays busy through the ~1400 launches. Since 2026-11-11 the ViT's 1024-wide
+outputs at up to 256 rows (the patch embedding, o and fc2) run waves of
+64 x 16 outputs, 4 per block, instead of 32 x 32. Medians over the 24 layers
+in the engine (rocprofv3, VLA-JEPA's oneview set, the same ViT): o 27.3 ->
+23.2 us, fc2 85.7 -> 74.4, the patch embedding 48.8 -> 43.9; the ViT's wide
+GEMMs 5.84 -> 5.42 ms an inference. Every k is summed from 0 in order in
+any wave tile, so the outputs stay bitwise (52 of 52, and the 16 GEAR-SONIC
+ones). Against `966ecd6` (`bench/ab.sh -s gr00t,vlajepa,gr00t-sonic`, median
+of 3): 1 view 60.19 -> 60.07 ms (int8 DiT 44.13 -> 43.96), vision 9.77 ->
+9.58 ms; GEAR-SONIC 59.87 -> 59.59 ms at 4 steps (int8 DiT 43.68 -> 43.48,
+int8 DiT FFN only 48.24 -> 47.85), vision 9.82 -> 9.58; 2 views, whose 512
+rows keep their tiles, within 0.3%. fc1 (4096 wide, GELU into bf16) keeps
+64 x 32 waves: 69.0 us there against 79.1 for 32 x 64, though 32 x 64 was
+14% faster in `tests/test_kernels` with f32 output on cold weights (92.8 ->
+79.4 us), so the change was tried and left out of the model.
 
 Measured and not adopted:
 
@@ -714,7 +728,7 @@ needs acquire loads; the flags and the ticket counter need a reset on every
 graph replay. Checks: `tests/bitwise.sh`, and long runs next to other GPU
 load.
 
-## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 48.7 ms measured (47.2 with int8 DiT), 28 ms floor
+## VLA-JEPA (2 views, 226 tokens, 7 actions, 4 steps): 47.5 ms measured (46.1 with int8 DiT), 28 ms floor
 
 ![vla-jepa roofline](img/vla_jepa_roofline.svg)
 
@@ -741,9 +755,9 @@ instead of embodiment slices.
 | part | weights (BF16) | floor | measured, BF16 / int8 DiT | bound |
 |------|---------------:|------:|--------------------------:|-------|
 | vision (24 ViT layers + 4 mergers, 2 views) | 771 MiB | 8.1 ms | 12.6 / 12.6 ms | compute: ViT GEMMs as GR00T N1.7's, attention on fp16 WMMA |
-| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 28.1 / 28.0 ms | compute: the mid-T GEMMs at 22-31 TFLOP/s |
-| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.4 / 5.0 ms | DRAM (packed GEMMs at ~180 GB/s) |
-| **total** | | **28.0 ms** | **48.7 / 47.2 ms** | |
+| prefix (28 LM layers, DiT cross K/V) | 2.67 GiB | 15.7 ms | 27.1 / 27.0 ms | compute: the mid-T GEMMs at 22-31 TFLOP/s |
+| denoise (4 steps x 16 DiT layers) | 200 MiB, read every step | 4.3 ms | 6.4 / 5.1 ms | DRAM (packed GEMMs at ~180 GB/s) |
+| **total** | | **28.0 ms** | **47.5 / 46.1 ms** | |
 
 Floor: `python3 bench/roofline/roofline.py vla-jepa.gguf --views 2` (GEMMs
 and attention). Measured as for GR00T N1.7 (`bench/ab.sh -s vlajepa`).
@@ -801,6 +815,7 @@ the action head as separate graphs. Times in ms.
 | int8 DiT weights (opt-in `VLA_HIP_EXPERT_I8=1`) | 49.7 ms | 14.7 | 28.3 | 5.3 |
 | v0.2.5 -> v0.2.6: the DiT's 40-row GEMMs on three row fragments instead of four (bitwise) | 50.8 ms | 14.7 | 28.4 | 6.4 |
 | v0.3.0: the ViT's attention on fp16 WMMA (`vk_flash_attn_wide`, f32 softmax; not bitwise, see [fp16 ViT attention](#fp16-vit-attention-v030)) | 48.7 ms | 12.6 | 28.1 | 6.4 |
+| the LM's o and down (N = 2048) in 96 blocks of five fragments (RF 5, RH 3) instead of 64 of eight (bitwise) | 47.5 ms | 12.6 | 27.1 | 6.4 |
 
 The first two builds ran on 2026-11-04 in one alternating run (`bench/ab.sh
 -s vlajepa`, median of 3): int8 DiT 59.8 -> 53.7 ms; 1 view unchanged (39.3
@@ -831,8 +846,15 @@ N1.7's ledger) ran on 2026-11-09 against v0.2.5 with all four models:
 35.32 -> 35.04), denoise 6.57 -> 6.39 ms (int8 5.32 -> 5.04). The fp16
 attention row ran on 2026-11-10 against v0.2.6 with all four models: 50.71 ->
 48.69 ms, int8 DiT 49.28 -> 47.21, 1 view 36.50 -> 35.20 (int8 DiT 35.11 ->
-33.80), vision 14.62 -> 12.58 ms (1 view 9.85 -> 8.76); the headline figures
-above come from it.
+33.80), vision 14.62 -> 12.58 ms (1 view 9.85 -> 8.76). The o / down row
+ran on 2026-11-11 against `07a3011` (v0.3.0's code) with all four models:
+48.75 -> 47.50 ms, int8 DiT 47.27 -> 46.10, prefix 28.21 -> 27.08 ms; 1
+view, whose 160 rows do not take the 226-row grid, unchanged (35.29 /
+35.35), and SmolVLA, pi0.5 and GR00T N1.7 within 0.5% on every case; the
+headline figures above come from it. The ViT's 1024-wide GEMMs at 256 rows
+on waves of 64 x 16 outputs (GR00T N1.7's ledger, bitwise) then took 1 view
+from 35.41 to 34.94 ms (int8 DiT 34.19 -> 33.47), vision 8.59 -> 8.31 ms,
+against `966ecd6`; 2 views keep their tiles (47.52 / 47.67 ms).
 
 The mid-T GEMM's block keeps every row's accumulators in registers, 8 VGPRs
 per 16 rows, up to 12 fragments (192 rows) in GR00T N1.7's prefix. One block
@@ -863,8 +885,34 @@ blocks in one grid took 155 us, the two calls 82 + 56 (cold weights,
 unit test checks the two calls against one call on 4224 columns. In the model
 the LM's mid-T GEMMs went from 24.14 to 23.42 ms an inference (rocprofv3).
 
+o and down (N = 2048) have 32 column groups, so 64 blocks in the two-block
+grid. A 128-row block's 20 KB of LDS lets 3 share a WGP: 60 run at once and
+the last 4 take a second round. With K = 2048 at 226 rows (us, cold
+weights): N = 1920 (60 blocks) 60.5, 2048 (64) 78.9, 2560 (80) 85.5, 3072
+(96) 102.8. Since 2026-11-11 N = 2048 runs three 80-row blocks per column
+group (RF 5, RH 3; 12.8 KB of LDS, 5 per WGP), 96 blocks in one round: o 79.4
+-> 69.0 us, down 217.8 -> 191.6 (medians of 3 alternating runs). The K
+rotation still follows the column group, and the K-split sum of an odd RF
+goes one fragment a pass, so every sum keeps its order (52 of 52 outputs
+bitwise). gate|up (384 blocks) and qkv's calls keep two 128-row blocks:
+with five fragments gate|up took 374 -> 387 us and qkv 147 -> 165.
+
 Measured and not adopted:
 
+- Around the o / down change (2026-11-11, 226 rows, us per call, cold
+  weights; all bitwise unless noted): X loaded two chunks ahead instead of
+  one, unchanged (down 211 / 211); 160 blocks of three fragments (RF 3, RH 5)
+  117 for o, as each row block streams the weights again from L2; the X
+  tile without padding (16 KB, 4 blocks per WGP) 182 for o from bank
+  conflicts, and with an XOR swizzle of its 16-column halves instead 105;
+  X in one buffer (a barrier before and after each store) neutral for o and
+  4% slower for qkv.
+- The mid-T K loop (2026-11-11): the next chunk's LDS store overlapped with
+  this chunk's WMMAs, gate|up 378 -> 417 us and o / qkv about 10% slower;
+  full row blocks without the per-fragment predicate, A fragments loaded two
+  ahead, 141 -> 189 VGPRs, o 62 -> 90 and down 188 -> 282. Two chunks per
+  barrier need four X buffers (36 KB, one block per WGP), the cost the 64-k
+  chunks already measured.
 - The LM's SwiGLU in the gate|up GEMM's epilogue, rows interleaved by 8
   (2026-11-10): 50.02 / 50.12 ms against 50.23 / 50.04 without, while the actions moved
   (front max|delta| 5.7e-2 between the two). At 226 rows the gate and up
