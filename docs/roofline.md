@@ -454,7 +454,11 @@ int8 DiT FFN only 48.24 -> 47.85), vision 9.82 -> 9.58; 2 views, whose 512
 rows keep their tiles, within 0.3%. fc1 (4096 wide, GELU into bf16) keeps
 64 x 32 waves: 69.0 us there against 79.1 for 32 x 64, though 32 x 64 was
 14% faster in `tests/test_kernels` with f32 output on cold weights (92.8 ->
-79.4 us), so the change was tried and left out of the model.
+79.4 us), so the change was tried and left out of the model. At 512 rows
+(2 views) the engine agrees with `tests/test_kernels`: fc2 116-118 us on
+32 x 32 waves against 118-124 on 64 x 16, fc1 135-139 on 64 x 32 against
+143-177 on the others; only the patch embedding, once an inference, gains
+(76 -> 53 us).
 
 Measured and not adopted:
 
@@ -913,6 +917,16 @@ Measured and not adopted:
   ahead, 141 -> 189 VGPRs, o 62 -> 90 and down 188 -> 282. Two chunks per
   barrier need four X buffers (36 KB, one block per WGP), the cost the 64-k
   chunks already measured.
+- Denoise, examined and left (rocprofv3, 2 views, 2026-11-11): the DiT's
+  GEMMs take 4.75 ms of the 6.4 over 4 steps, about 176 GB/s against 235
+  for 1 GB reads. Per call: ff1 (3072 x 768, GELU) 24.7 us (191 GB/s), self
+  qkv (2304 x 768) 18.3 (196), ff2 (768 x 3072) 24.5 (192), o and the cross
+  q (768 x 768) 8.0 (147). The 768-wide ones run 48 blocks, one 16-column
+  tile each with its K split over 8 waves, summed in wave order; more blocks
+  need another K split, which changes the sums. So at most about 1 ms is
+  left, none of it bitwise. The window of one eager inference is 47.2 ms
+  for 44.3 of kernels: 973 launches leave 2.8 ms of gaps, about what the
+  HIP graph replay also takes (47.5 ms).
 - The LM's SwiGLU in the gate|up GEMM's epilogue, rows interleaved by 8
   (2026-11-10): 50.02 / 50.12 ms against 50.23 / 50.04 without, while the actions moved
   (front max|delta| 5.7e-2 between the two). At 226 rows the gate and up
