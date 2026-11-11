@@ -467,7 +467,7 @@ which is also why the int8 expert gains only ~2.3 ms here.
 | `VLA_HIP_PACKED_CFG=1..3` | alternate packed-GEMM tile shapes for T <= 64 |
 | `VLA_HIP_SMOL_PMID=0` | prefix LM / `mm_fc` chunks of 65-128 rows back on `vk_gemm_bf16_packed` (same outputs) |
 | `VLA_HIP_PMID_NTB=1/2/4` | column tiles per block in `vk_gemm_bf16_packed_mid` (default 4 from 256 tiles up, else 2) |
-| `VLA_HIP_WIDE_CFG=1..3` | force the vision GEMM's wave tile (`vk_gemm_packed_wide`: 64x64, 64x32, 32x32 outputs) |
+| `VLA_HIP_WIDE_CFG=1..4` | force the vision GEMM's wave tile (`vk_gemm_packed_wide`: 64x64, 64x32, 32x32, 64x16 outputs) |
 | `VLA_HIP_TILED_CFG=1..29` | force a tiled-GEMM config (`vk_gemm_bf16_ldw`; 1-4: 64x128, 128x64, 128x128, 64x64; 24-29 use one LDS buffer) |
 | `VLA_HIP_ATTN_WAVES=4/8/12` | waves per block in `vk_attn_kv16` |
 | `VLA_HIP_FA_WAVES=4` | 4-wave blocks in `vk_flash_attn16` (default 8) |

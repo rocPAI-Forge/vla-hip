@@ -2812,6 +2812,8 @@ static void launch_wide_cfg(const uint16_t *P, const uint16_t *X, int ldx, void 
         launch_wide<4, 4, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
     else if (cfg == 1)
         launch_wide<4, 2, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
+    else if (cfg == 3)
+        launch_wide<4, 1, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
     else
         launch_wide<2, 2, EPI, XO>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s);
 }
@@ -2855,13 +2857,20 @@ extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx
      * 944-952, 1362 vs 1467-1648), and on pi0.5's fc1 (4352 x 1152) at 512
      * and 768 rows (159 vs 202 / 241 us, 236 vs 270 / 352); pi0.5's
      * 1152-wide o / fc2 there take 1 (fc2 141-144 vs 147 us, 201-209 vs 228).
-     * VLA_HIP_WIDE_CFG 1-3 forces cfg 0-2.
+     * Up to 256 rows (one view of GR00T's and VLA-JEPA's ViT), the 1024-wide
+     * outputs (patch embedding, o, fc2) in waves of 64 x 16 (cfg 3): medians
+     * over the ViT's 24 layers in the engine 27.3 -> 23.2 us (o) and 85.7 ->
+     * 74.4 (fc2). Measured there, fc1 (GELU, bf16 out) stays fastest in waves
+     * of 64 x 32 (69.0 us; 32 x 64 79.1, though 14% faster than it with f32
+     * output on cold weights in test_kernels). At 512 and 768 rows the picks
+     * above stay fastest. VLA_HIP_WIDE_CFG 1-4 forces cfg 0-3.
      */
-    int cfg = env >= 1 && env <= 3 ? env - 1
-              : xo                 ? (N <= 1152 && T < 1024 ? 1 : 2)
-              : N <= 1024          ? 2
-              : N < 4096 && T >= 512 ? 0
-                                     : 1;
+    int cfg = env >= 1 && env <= 4    ? env - 1
+              : xo                    ? (N <= 1152 && T < 1024 ? 1 : 2)
+              : T <= 256 && N <= 1024 ? 3
+              : N <= 1024             ? 2
+              : N < 4096 && T >= 512  ? 0
+                                      : 1;
     if (cfg == 0 && N % 256)
         cfg = 1;
     if (xo)
