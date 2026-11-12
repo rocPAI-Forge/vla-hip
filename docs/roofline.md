@@ -924,7 +924,15 @@ Measured and not adopted:
   q (768 x 768) 8.0 (147). The 768-wide ones run 48 blocks, one 16-column
   tile each with its K split over 8 waves, summed in wave order; more blocks
   need another K split, which changes the sums. So at most about 1 ms is
-  left, none of it bitwise. The window of one eager inference is 47.2 ms
+  left, none of it bitwise. Tried on 2026-11-12 with `tests/test_kernels
+  --bench-wq 40` (cold weights, T = 40; medians not needed, the spread was
+  under 1%): 16 waves per block (KS 16, 512 threads) 24.6 -> 27.3 us for
+  768 x 3072 and 24.6 -> 25.7 for 3072 x 768; four weight tiles in flight per
+  wave (a ring of four register sets; the same sums) 24.4 -> 27.9 and 24.6 ->
+  32.1; four waves per block 24.6 -> 28.1 and 24.6 -> 25.9. So the GEMMs are
+  not limited by the waves in flight or by the prefetch depth, and the
+  remaining ~15% below the DRAM figure would need a different split of the
+  weights across blocks, which is the non-bitwise change above. The window of one eager inference is 47.2 ms
   for 44.3 of kernels: 973 launches leave 2.8 ms of gaps, about what the
   HIP graph replay also takes (47.5 ms).
 - The LM's SwiGLU in the gate|up GEMM's epilogue, rows interleaved by 8
