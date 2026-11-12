@@ -294,7 +294,7 @@ Task 9, the yellow and white mug into the microwave and close it:
 
 ![LIBERO-10 task 9: three models on vla.cpp CPU, vla-hip BF16 and int8, 4x speed](img/libero10_grid_t9.webp)
 
-The full-speed MP4 grids (25-28 MB each) are not in the repo; the commands
+The full-speed MP4 grids (18-29 MB each) are not in the repo; the commands
 below make them. WebP keeps full size and color at 2.5-3.2 MB per grid, where
 a GIF needs 1280 wide and 8x speed for 4.9 MB (no inter-frame compression,
 256 colors) and is 66 MB at full size and speed.
@@ -307,7 +307,9 @@ region (no pose, no release, no settling), every step, and the stock env
 ends the episode at the first pass. Here the episode runs 1.5 s on, and the
 panel's last line says whether the check still holds then. A row shares the
 scene (task and initial state) and the noise seed; `find_seed.sh` takes the
-first seed where all three engines pass.
+first seed where all three engines pass the check (the 1.5 s line is not part
+of its test: on task 5, pi0.5's seed 1 passed but left the goal region in
+BF16 and int8, so the row uses seed 4).
 
 ```bash
 # environment as for bench/libero.sh: LIBERO_PY, protoc on PATH, tokenizers,
@@ -327,20 +329,19 @@ stock client walks them in order and skips one after every success,
 because `LiberoEnv` resets itself inside `step()` then
 ([roofline.md](roofline.md#libero-closed-loop)).
 
-Time to LIBERO's success check, in seconds, on task 3 / 5 / 9 (2026-11-03;
-the black bowl into the bottom drawer and close it, initial state 12; the
-book into the caddy's back compartment, 0; the yellow and white mug into the
-microwave and close it, 14):
+Time to LIBERO's success check, in seconds, on task 3 / 5 / 9 (2026-11-12,
+v0.3.1; the black bowl into the bottom drawer and close it, initial state 12;
+the book into the caddy's back compartment, 0; the yellow and white mug into
+the microwave and close it, 14; noise seeds pi0.5 3 / 4 / 1, SmolVLA and
+GR00T N1.7 0 on all three):
 
 | model | vla.cpp CPU (16 threads) | vla-hip BF16 | vla-hip int8 | request per chunk (CPU / BF16 / int8) |
 |-------|-------------------------:|-------------:|-------------:|---------------------------------------|
-| pi0.5 | 70.7 / 91.6 / 71.5 | 26.0 / 25.4 / 21.4 | 24.1 / 24.8 / 20.9 | 1.63-1.66 s / 139 ms / 127 ms |
-| SmolVLA | 23.5 / 20.4 / 26.5 | 12.3 / 10.8 / 16.3 | 12.6 / 11.2 / 16.1 | 0.45-0.54 s / 50 ms / 48 ms |
-| GR00T N1.7 | 18.8 / 16.0 / 21.6 | 12.5 / 10.1 / 13.9 | 12.0 / 9.8 / 13.4 | 0.55 s / 75 ms / 64 ms |
+| pi0.5 | 70.7 / 47.1 / 70.3 | 25.8 / 14.1 / 21.3 | 23.9 / 13.7 / 20.8 | 1.63-1.65 s / 135 ms / 124 ms |
+| SmolVLA | 22.0 / 18.8 / 29.1 | 12.3 / 10.8 / 16.3 | 12.3 / 11.2 / 16.1 | 0.45-0.54 s / 50 ms / 47 ms |
+| GR00T N1.7 | 18.9 / 16.0 / 21.6 | 12.4 / 10.1 / 13.9 | 11.9 / 9.7 / 13.3 | 0.55 s / 71 ms / 56 ms |
 
 The rest of each time is the actions at 20 Hz, so vla-hip reaches success
-1.5-3.6× sooner than vla.cpp's CPU engine, and BF16 and int8 differ by under
-2 s (their trajectories differ slightly). In task 5, pi0.5's BF16 and int8
-episodes pass the check with the book still tilted in the gripper, and 1.5 s
-later it is out of the back compartment; every other panel keeps its object
-in place.
+1.5-3.3× sooner than vla.cpp's CPU engine, and BF16 and int8 differ by under
+2 s (their trajectories differ slightly). In all nine panels the object is
+still in place 1.5 s after the check.

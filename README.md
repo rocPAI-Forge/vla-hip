@@ -36,12 +36,13 @@ vla.cpp's CPU engine and by vla-hip in BF16 and with int8 expert weights on
 the same Ryzen AI Max+ 395. The robot waits for every inference (timed per
 request) and acts at 20 Hz; each clock stops at LIBERO's success check, and
 the last line of a panel says whether the object is still in place 1.5 s
-later. vla-hip gets there 1.5-3.6× sooner (pi0.5: 21-26 s against 71-92 s),
-and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
-1920×1080 videos are attached to the v0.1.0 release
-([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t3.mp4),
-[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t5.mp4),
-[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.1.0/grid_libero10_t9.mp4));
+later. vla-hip gets there 1.5-3.3× sooner (pi0.5: 14-26 s against 47-71 s),
+and int8 finishes within 2 s of BF16. Recorded on v0.3.1 (2026-11-12). Shown
+at 4× speed; the full-speed 1920×1080 videos are attached to the
+[v0.3.1 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)
+([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t3_v0.3.1.mp4),
+[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t5_v0.3.1.mp4),
+[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t9_v0.3.1.mp4));
 [how these are made](docs/python.md#side-by-side-libero-videos).
 
 **Task 3:** put the black bowl in the bottom drawer of the cabinet and close it
