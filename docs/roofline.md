@@ -180,7 +180,7 @@ warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
 iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
-tokens): 60.3 / 44.1 ms.
+tokens): 60.1 / 44.0 ms (2026-11-11, v0.3.1).
 
 ### Against vla.cpp's CPU engine and its ROCm backend
 
@@ -195,7 +195,7 @@ time. Times in ms.
 | case | views | tokens | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 DiT | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-------------:|-----------------:|----------------------------:|---------------------:|
 | front | 2 | 148 | 547.9 | 210.1 | **69.0** | 53.5 | **7.9x** / 10.2x | **3.0x** / 3.9x |
-| oneview | 1 | 82 | 355.7 | 175.8 | **60.3** | 44.1 | **5.9x** / 8.1x | **2.9x** / 4.0x |
+| oneview | 1 | 82 | 355.7 | 175.8 | **60.1** | 44.0 | **5.9x** / 8.1x | **2.9x** / 4.0x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|
@@ -779,7 +779,7 @@ the action head as separate graphs. Times in ms.
 | case | views | tokens | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 DiT | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |------|------:|-------:|------------:|-------------:|-------------:|-----------------:|----------------------------:|---------------------:|
 | front | 2 | 226 | 544.4 | 164.5 | **48.7** | 47.2 | **11.2x** / 11.5x | **3.4x** / 3.5x |
-| oneview | 1 | 160 | 256.2 | 126.7 | **35.2** | 33.8 | **7.3x** / 7.6x | **3.6x** / 3.7x |
+| oneview | 1 | 160 | 256.2 | 126.7 | **34.9** | 33.5 | **7.3x** / 7.7x | **3.6x** / 3.8x |
 
 | phase | CPU, 2 views | BF16 | int8 DiT | speedup | CPU, 1 view | BF16 | speedup |
 |-------|-------------:|-----:|---------:|--------:|------------:|-----:|--------:|

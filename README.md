@@ -24,8 +24,8 @@ sit as far from vla.cpp as before, and its LIBERO closed loop (seed 0, all
 four suites) succeeds in 97.9% of episodes BF16 and 98.3% int8 DiT, inside
 the earlier builds' two seeds on every suite; the other three models give
 v0.2.6's outputs bit for bit.
-[v0.2.6](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.6)
-(2026-11-09): GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16
+v0.2.6 (2026-11-09, not tagged separately; its code is in v0.3.0):
+GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16
 69.4 -> 69.0) and VLA-JEPA 51.0 -> 50.8 ms against v0.2.5 in one session, from
 their DiTs' 40-41-row GEMMs on three row fragments instead of four, with
 v0.2.5's outputs bit for bit (all 52).
