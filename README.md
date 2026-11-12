@@ -9,7 +9,13 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)**
+**Latest release: [v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)**
+(2026-11-12): VLA-JEPA 48.8 -> 47.5 ms with 2 views (int8 DiT 47.3 -> 46.1)
+against v0.3.0 in one session, from its LM's o and down in five-fragment row
+blocks, with v0.3.0's outputs bit for bit (all 52). One view then 35.4 ->
+34.9 ms (int8 DiT 34.2 -> 33.5) from the ViT's 1024-wide GEMMs on waves of
+64 x 16 outputs at up to 256 rows, also bit for bit.
+[v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)
 (2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2)
 against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an
 f32 softmax. A numeric change on VLA-JEPA's default path: its gate passes (12
@@ -85,7 +91,7 @@ and int8 finishes within 2 s of BF16. Shown at 4× speed; the full-speed
 
 ## Scope
 
-| Item | v0.3.0 |
+| Item | v0.3.1 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
@@ -110,7 +116,7 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | SmolVLA | 2 | 511.2 ms | 378.5 ms | 46.8 ms | 44.4 ms | 10.9x / 11.5x | 8.1x / 8.5x |
 | pi0.5 | 2 | 1585.6 ms | 375.9 ms | 130.0 ms | 117.3 ms | 12.2x / 13.5x | 2.9x / 3.2x |
 | GR00T N1.7 | 2 | 547.9 ms | 210.1 ms | 69.0 ms | 53.5 ms | 7.9x / 10.2x | 3.0x / 3.9x |
-| VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 48.7 ms | 47.2 ms | 11.2x / 11.5x | 3.4x / 3.5x |
+| VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 47.5 ms | 46.1 ms | 11.5x / 11.8x | 3.5x / 3.6x |
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
 for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. vla.cpp
@@ -135,7 +141,7 @@ run, median of 3 runs. Each model's row comes from the last release whose
 code changed it, each session with all four models: SmolVLA from v0.2.4's
 (2026-11-09, `3695357`, against v0.2.3), pi0.5 from v0.2.5's (`8a1c128`,
 against v0.2.4), GR00T N1.7 from v0.2.6's (`fafd229`, against v0.2.5), VLA-JEPA
-from v0.3.0's (2026-11-10, `994d210`, against v0.2.6); in the later sessions the models whose code had not changed stayed
+from v0.3.1's (2026-11-11, `966ecd6`, against v0.3.0); in the later sessions the models whose code had not changed stayed
 within run to run of their rows (every recorded session:
 [docs/perf/history.md](docs/perf/history.md)). The comparisons to
 FlashRT, NVIDIA and VLA-HWBench below take SmolVLA and GR00T N1.7 from these,
