@@ -9,58 +9,25 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
-**Latest release: [v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)**
-(2026-11-12): VLA-JEPA 48.8 -> 47.5 ms with 2 views (int8 DiT 47.3 -> 46.1)
-against v0.3.0 in one session, from its LM's o and down in five-fragment row
-blocks, with v0.3.0's outputs bit for bit (all 52). One view then 35.4 ->
-34.9 ms (int8 DiT 34.2 -> 33.5) from the ViT's 1024-wide GEMMs on waves of
-64 x 16 outputs at up to 256 rows, also bit for bit.
-[v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)
-(2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2)
-against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an
-f32 softmax. A numeric change on VLA-JEPA's default path: its gate passes (12
-of 16 sets closer to vla.cpp) and on the recorded LIBERO requests its actions
-sit as far from vla.cpp as before, and its LIBERO closed loop (seed 0, all
-four suites) succeeds in 97.9% of episodes BF16 and 98.3% int8 DiT, inside
-the earlier builds' two seeds on every suite; the other three models give
-v0.2.6's outputs bit for bit.
-v0.2.6 (2026-11-09, not tagged separately; its code is in v0.3.0):
-GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16
-69.4 -> 69.0) and VLA-JEPA 51.0 -> 50.8 ms against v0.2.5 in one session, from
-their DiTs' 40-41-row GEMMs on three row fragments instead of four, with
-v0.2.5's outputs bit for bit (all 52).
-[v0.2.5](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.5)
-(2026-11-09): pi0.5 132.5 -> 130.0 ms (int8 expert 121.3 -> 117.3) against
-v0.2.4 in one session, from its expert's GeGLU and RoPE folded into the
-GEMM epilogues and two smaller kernel changes, with v0.2.4's outputs bit for
-bit (all 52); the first step of the [v0.2.x speed-up plan](docs/perf/targets-v0.2.x.md).
-[v0.2.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.4)
-(2026-11-09): VLA-JEPA 51.8 -> 51.4 ms with 2 views (int8 DiT 50.7 -> 49.9)
-against v0.2.3 in one session, from its LM's qkv GEMM in two calls, with
-v0.2.3's outputs bit for bit; vla.cpp synced to `47685d4` and its ROCm
-backend timed next to its CPU engine on the same inputs (`bench/vlacpp.sh`).
-[v0.2.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.3)
-(2026-11-08): documents and tools: the 2026-11-08 performance report and
-`tools/canvas_export`, which renders it; the engine is v0.2.2's, built to the
-same binaries.
-[v0.2.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.2)
-(2026-11-08): GR00T N1.7 71.0 -> 69.5 ms with 2 views (int8 DiT 60.1 ->
-58.2) and VLA-JEPA 52.8 -> 51.7 ms, against v0.2.1 in one session, from
-three kernel changes that keep v0.2.1's outputs bit for bit.
-[v0.2.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.1)
-(2026-11-06): documents, tests and bench scripts.
-[v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)
-(2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views,
-gated against vla.cpp's CPU engine like the other models and 95-100% on the
-four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness);
-GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T N1.7 give
-v0.1.1's outputs bit for bit. Earlier:
-[v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)
-(opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting) and
-the first release,
-[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0):
-SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine
-and checked in the LIBERO closed loop on all four suites.
+## Releases
+
+- **[v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)** (latest, 2026-11-12)
+  - VLA-JEPA 48.8 -> 47.5 ms with 2 views (int8 DiT 47.3 -> 46.1) against v0.3.0 in one session, from its LM's o and down in five-fragment row blocks.
+  - One view: 35.4 -> 34.9 ms (int8 DiT 34.2 -> 33.5), from the ViT's 1024-wide GEMMs on waves of 64 x 16 outputs at up to 256 rows.
+  - Both bit for bit with v0.3.0's outputs (all 52).
+- **[v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)** (2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2) against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an f32 softmax.
+  - A numeric change on VLA-JEPA's default path. Its gate passes (12 of 16 sets closer to vla.cpp), and on the recorded LIBERO requests its actions sit as far from vla.cpp as before.
+  - LIBERO closed loop (seed 0, all four suites): 97.9% of episodes BF16 and 98.3% int8 DiT, inside the earlier builds' two seeds on every suite.
+  - The other three models give v0.2.6's outputs bit for bit.
+- **v0.2.6** (2026-11-09, not tagged separately; its code is in v0.3.0): GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16 69.4 -> 69.0), and VLA-JEPA 51.0 -> 50.8 ms, against v0.2.5 in one session. From its DiTs' 40-41-row GEMMs on three row fragments instead of four, with v0.2.5's outputs bit for bit (all 52).
+- **[v0.2.5](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.5)** (2026-11-09): pi0.5 132.5 -> 130.0 ms (int8 expert 121.3 -> 117.3) against v0.2.4 in one session. From its expert's GeGLU and RoPE folded into the GEMM epilogues and two smaller kernel changes, with v0.2.4's outputs bit for bit (all 52). The first step of the [v0.2.x speed-up plan](docs/perf/targets-v0.2.x.md).
+- **[v0.2.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.4)** (2026-11-09): VLA-JEPA 51.8 -> 51.4 ms with 2 views (int8 DiT 50.7 -> 49.9) against v0.2.3 in one session. From its LM's qkv GEMM in two calls, with v0.2.3's outputs bit for bit. vla.cpp synced to `47685d4`, and its ROCm backend timed next to its CPU engine on the same inputs (`bench/vlacpp.sh`).
+- **[v0.2.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.3)** (2026-11-08): documents and tools: the 2026-11-08 performance report and `tools/canvas_export`, which renders it. The engine is v0.2.2's, built to the same binaries.
+- **[v0.2.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.2)** (2026-11-08): GR00T N1.7 71.0 -> 69.5 ms with 2 views (int8 DiT 60.1 -> 58.2) and VLA-JEPA 52.8 -> 51.7 ms, against v0.2.1 in one session. From three kernel changes that keep v0.2.1's outputs bit for bit.
+- **[v0.2.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.1)** (2026-11-06): documents, tests and bench scripts.
+- **[v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)** (2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views, gated against vla.cpp's CPU engine like the other models, and 95-100% on the four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness). GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T N1.7 give v0.1.1's outputs bit for bit.
+- **[v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)**: opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting.
+- **[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0)**: the first release. SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked in the LIBERO closed loop on all four suites.
 
 ## On the robot: LIBERO-10 against the clock
 
