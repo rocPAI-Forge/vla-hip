@@ -413,6 +413,17 @@ steps); 9.82 / 11.68 / 14.15 ms (int8 DiT, 2 steps). The prompt length
 barely matters (73 to 76 tokens: +0.2 ms); the 40-action DiT is two thirds
 of the time.
 
+The one-view ViT's 1024-wide GEMMs on 64 x 16 wave tiles (`VLA_HIP_WIDE_CFG`
+cfg 3 at up to 256 rows; bitwise, the 16 GEAR-SONIC outputs equal) and
+VLA-JEPA's o / down change came in on 2026-11-11, against `966ecd6`
+(`bench/ab.sh -s gr00t,vlajepa,gr00t-sonic`, median of 3, 15 s idle, the
+same squat and lunge sets): `sonic` 59.87 -> 59.59 ms, `sonic_i8` 43.68 ->
+43.48, `sonic_s2` 41.14 -> 40.98, `sonic_s2_i8` 32.73 -> 32.59, `sonic_i8ffn`
+48.24 -> 47.85, `sonic_s2_i8ffn` 35.29 -> 34.95, `sonic_t76` 59.99 -> 59.59.
+Vision 9.82 -> 9.58 ms (BF16) and 9.90 -> 9.59 (int8, 2 steps). The rows
+above keep the 2026-11-05 build's numbers; the machine's baseline has
+drifted since, so compare within a session only.
+
 ### Observation to action: `bench/gr00t_sonic.py timing`
 
 ```bash
