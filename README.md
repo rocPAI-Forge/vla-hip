@@ -109,10 +109,15 @@ run, median of 3 runs. Each model's row comes from the last release whose
 code changed it, each session with all four models: SmolVLA from v0.2.4's
 (2026-11-09, `3695357`, against v0.2.3), pi0.5 from v0.2.5's (`8a1c128`,
 against v0.2.4), GR00T N1.7 from v0.2.6's (`fafd229`, against v0.2.5), VLA-JEPA
-from v0.3.1's (2026-11-11, `966ecd6`, against v0.3.0); in the later sessions the models whose code had not changed stayed
-within run to run of their rows (every recorded session:
-[docs/perf/history.md](docs/perf/history.md)). The comparisons to
-FlashRT, NVIDIA and VLA-HWBench below take SmolVLA and GR00T N1.7 from these,
+from v0.3.1's (2026-11-11, `966ecd6`, against v0.3.0). On 2026-11-12 the four
+were measured again in one session on this code (`bbca9b4`, the same engine
+as the v0.3.1 tag; `outputs/ab/v0.3.1-20261112.log`): SmolVLA 34.9 / 46.8 /
+58.3 ms at 1 / 2 / 3 cameras (int8 32.8 / 44.5 / 56.1), pi0.5 129.6 / 117.2,
+GR00T N1.7 69.3 / 53.6 with 2 views (1 view 60.0 / 44.0), VLA-JEPA 47.9 /
+46.3 (1 view 35.1 / 33.6), each within run to run of its row. Every recorded
+session: [docs/perf/history.md](docs/perf/history.md). The comparisons to
+FlashRT, NVIDIA and VLA-HWBench below take SmolVLA and GR00T N1.7 from those
+release sessions,
 and pi0.5 from 2026-11-08 on v0.2.2's code (the same pi0.5 outputs), when its
 other prompt lengths were measured. The report of 2026-11-08 puts that day's
 session (v0.2.2's code) and these comparisons together:

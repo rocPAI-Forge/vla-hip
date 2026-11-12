@@ -246,7 +246,9 @@ The headline figures now come from the v0.2.4 release session, all four
 models against v0.2.3 (2026-11-09, `3695357`): 34.9 / 46.8 / 58.3 ms at 1 / 2 /
 3 cameras (int8 32.7 / 44.4 / 56.1); v0.2.2's session (2026-11-08, `68e3208`)
 measured 35.1 / 47.2 / 59.0 (32.7 / 44.9 / 56.1), and the 2026-11-05 session
-on `5862f02` 35.1 / 47.3 / 58.5 (32.8 / 44.5 / 56.1).
+on `5862f02` 35.1 / 47.3 / 58.5 (32.8 / 44.5 / 56.1). The 2026-11-12 session
+(`bbca9b4`, v0.3.1's engine, all four models, `outputs/ab/v0.3.1-20261112.log`)
+measured 34.9 / 46.8 / 58.3 (32.8 / 44.5 / 56.1): the same within run to run.
 
 ## Where the time goes (1 view, rocprofv3, `bench/prof.sh`)
 

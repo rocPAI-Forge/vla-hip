@@ -180,7 +180,9 @@ warm, row-padded weights). Measured: phases from `vla-hip --phase` (eager),
 total from the HIP graph (runs with no other `/dev/kfd` user, p50 of 30
 iterations, median of 3 runs, 15 s idle before each run: `bench/ab.sh -s
 gr00t`). With 1 view (82
-tokens): 60.1 / 44.0 ms (2026-11-11, v0.3.1).
+tokens): 60.1 / 44.0 ms (2026-11-11, v0.3.1). Rechecked on 2026-11-12 at
+`bbca9b4` in the four-model session (`outputs/ab/v0.3.1-20261112.log`): 60.0 /
+44.0 ms with 1 view, 69.3 / 53.6 with 2.
 
 ### Against vla.cpp's CPU engine and its ROCm backend
 
