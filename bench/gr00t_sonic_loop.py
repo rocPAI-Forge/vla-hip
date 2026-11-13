@@ -138,6 +138,16 @@ def quat_inv_rotate(q, v):
     return r.T @ v
 
 
+def raw_state(qpos):
+    """The processor's 46-d raw state of a MuJoCo qpos. The dataset's 43-d state holds the 29
+    body joints in IsaacLab order, absolute, then zeros, whatever meta/info.json's names say (its
+    statistics put the knees at 9 and 10, and every value from 29 on at 0); it is cut into the
+    processor's groups by meta/modality.json, then the gravity direction follows."""
+    v = np.concatenate((qpos[7:][BODY][MJ_TO_ISAAC], np.zeros(14)))
+    grav = quat_inv_rotate(qpos[3:7], np.array([0.0, 0.0, -1.0]))
+    return np.concatenate((v[0:6], v[6:12], v[12:15], v[15:22], v[29:36], v[22:29], v[36:43], grav))
+
+
 def bus(name, seconds, out):
     os.sched_setaffinity(0, {15})
     import mujoco
@@ -282,12 +292,7 @@ def vla(name, a, out):
             mujoco.mj_camlight(m, d)
             ren.update_scene(d, camera="ego")
             rgb = ren.render()
-            # the dataset's 43-d state: the 29 body joints in IsaacLab order, absolute, then zeros,
-            # cut into the processor's groups by meta/modality.json; then the gravity direction
-            v43 = np.concatenate((st[1:51][7:][BODY][MJ_TO_ISAAC], np.zeros(14)))
-            grav = quat_inv_rotate(st[1:51][3:7], np.array([0.0, 0.0, -1.0]))
-            raw = np.concatenate((v43[0:6], v43[6:12], v43[12:15], v43[15:22], v43[29:36],
-                                  v43[22:29], v43[36:43], grav))
+            raw = raw_state(st[1:51])
         t1 = time.perf_counter()
         act = gs.observe(model, norm, a.task, rgb, raw, rng)
         t2 = time.perf_counter()

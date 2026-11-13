@@ -516,7 +516,10 @@ The parts:
   target is default + action x scale.
 - **Scene and state**: a level pelvis camera over a grey backdrop and floor, as
   the PyTorch ROCm baseline describes its own. The VLA builds the dataset's 43-d state
-  from the sim: the 29 body joints in IsaacLab order, then zeros.
+  from the sim: the 29 body joints in IsaacLab order, then zeros. That is
+  what the dataset holds, though `meta/info.json` names the 43 values in the
+  MJCF's order: its statistics put the knees at 9 and 10 (0.15-2.3 rad) and
+  every value from 29 on at 0.
 
 Three loads, 45 s per run, each on a quiet GPU (no other `/dev/kfd` user,
 then 15 s idle; `bench/gr00t_sonic_loop.sh`, 2026-11-05):
