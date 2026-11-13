@@ -11,7 +11,11 @@ AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
 ## Releases
 
-- **[v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)** (latest, 2026-11-12)
+- **[v0.3.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.2)** (latest, 2026-11-13): documents only; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+  - The LIBERO-10 side-by-side videos re-recorded on v0.3.1: vla-hip reaches LIBERO's success check 1.5-3.3× sooner than vla.cpp's CPU engine (pi0.5: 14-26 s against 47-71 s).
+  - All four models remeasured in one `bench/ab.sh` session (2026-11-12), within run to run of the README's rows.
+  - Every runtime switch the code reads is documented ([docs/smolvla.md](docs/smolvla.md#runtime-switches)), and the Chinese GEAR-SONIC page is in step with the English one.
+- **[v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)** (2026-11-12)
   - VLA-JEPA 48.8 -> 47.5 ms with 2 views (int8 DiT 47.3 -> 46.1) against v0.3.0 in one session, from its LM's o and down in five-fragment row blocks.
   - One view: 35.4 -> 34.9 ms (int8 DiT 34.2 -> 33.5), from the ViT's 1024-wide GEMMs on waves of 64 x 16 outputs at up to 256 rows.
   - Both bit for bit with v0.3.0's outputs (all 52).
@@ -59,7 +63,7 @@ at 4× speed; the full-speed 1920×1080 videos are attached to the
 
 ## Scope
 
-| Item | v0.3.1 |
+| Item | v0.3.2 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
