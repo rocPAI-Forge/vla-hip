@@ -469,7 +469,8 @@ PyTorch ROCm 基线中 2.5 Hz 和 5 Hz 的结果来自它的闭环，而闭环�
   到新，按 IsaacLab 顺序。目标为 default + action × scale。
 - **场景和状态**：一个水平的骨盆相机，对着灰色背景墙和地面，与PyTorch ROCm 基线对它自己场景的
   描述一致。VLA 从仿真中构造数据集格式的 43 维状态：先是 IsaacLab 顺序的 29 个身体
-  关节，其余为 0。
+  关节，其余为 0。数据集里存的就是这样，尽管 `meta/info.json` 按 MJCF 的顺序给这 43 个
+  值命名：它的统计量里两个膝关节在第 9、10 维（0.15-2.3 rad），第 29 维以后全是 0。
 
 三种负载，每次 45 秒，每次都在 GPU 安静时运行（没有其他进程使用 `/dev/kfd`，再空闲
 15 秒；`bench/gr00t_sonic_loop.sh`，2026-11-05）：
@@ -637,6 +638,38 @@ turn around）放在一个 batch 里，嵌套和扁平两种格式，结果都�
 是一种输入形状，有自己的 HIP graph，第一次调用时捕获（约为这次调用耗时的两倍），之后
 重放；vla-hip 保留最近 8 个，所以交替使用不同指令时也是重放。
 
+### 仿真演示：G1 通过协议运行
+
+```bash
+$PY bench/gr00t_sonic_demo.py run     # 实时运行 40 s，写出 outputs/sonic_demo/run.npz
+$PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
+```
+
+`bench/gr00t_sonic_demo.py` 把上面的服务端放进第 9 节的闭环，并松开 G1：骨盆上的
+弹性带只托住前 2 s，之后机器人完全靠 GEAR-SONIC 的解码器站立、下蹲、弓步和行走。
+它的 VLA 进程是一个 Isaac-GR00T 策略客户端：每 0.2 s 渲染骨盆相机画面，从仿真中构造
+观测，通过 ZeroMQ 向 `python/vla_hip_gr00t_server.py` 发送 `get_action`，再把 40 步
+的动作块交给 wbc。bus 和 wbc 沿用闭环里的进程，bus 另外以 50 Hz 记录 qpos。指令按时间
+表切换（`--script`；默认 stand 0-3 s、squat 3-11、stand 11-15、do a forward lunge
+15-23、stand 23-27、walk and turn around 27-40），每条指令在正式运行前先调用一次，
+所以 HIP graph 的捕获不会落在运行期间。`render` 事后按日志合成 1280x720、50 fps 的
+视频：跟随骨盆的第三人称镜头、角落里的机器人相机画面，以及每次调用的指令、引擎耗时和
+往返耗时。
+
+2026-11-13 用默认时间表跑了三次（BF16，4 步，5 Hz，每次 199 次调用）：往返 p50
+63.6-63.7 ms（p99 64.4-67.5），引擎 p50 61.2 ms；三次都没有摔倒；下蹲时骨盆从 0.78 m
+降到 0.47 m，行走距离 5-10 m。时间表这样安排的原因：
+
+- 下蹲途中切换到弓步（squat 从 5 s 开始，lunge 从 15 s 开始），G1 在 1.2 s 后摔倒。
+  动作之间插入 4 s 的 stand 后，三次运行都没有摔倒；训练数据的每个 episode 都从站立
+  开始。
+- 下蹲依赖数据集的状态排布（见上文"场景和状态"）：按 `meta/info.json` 给出的顺序填入
+  关节时，骨盆始终高于 0.74 m。
+
+它就是第 9 节的闭环，所以限制相同（没有 SCHED_FIFO、独立核和 PM QoS；场景和观测构造
+是用公开资料重建的），机器人相机看到的是训练画面里那种灰色场景。换成实体 G1 时，需要
+用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距。
+
 ## 12. 端到端复现
 
 准备好第 2 节的变量、构建和 venv，以及第 3 节的下载之后：
@@ -674,8 +707,10 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 
-# Isaac-GR00T 的策略服务端协议（第 11 节）
+# Isaac-GR00T 的策略服务端协议和仿真演示（第 11 节）
 $PY tests/test_gr00t_server.py
+$PY bench/gr00t_sonic_demo.py run
+$PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
 ```
 
 测延迟需要机器安静：没有其他 `/dev/kfd` 用户，也没有占 CPU 的任务（它们共用内存
@@ -714,5 +749,6 @@ $PY tests/test_gr00t_server.py
 | `tests/data/gr00t_sonic/<prompt>/` | 8 组输入及对应的 vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | 门控：对照 vla.cpp 的 24 项检查和 graph 与 eager 一致性检查；GGUF 存在时由 `make test` 运行 |
 | `python/vla_hip_gr00t_server.py`、`tests/test_gr00t_server.py` | 基于 vla-hip 的 Isaac-GR00T 策略服务端协议，以及它与 `bench/gr00t_sonic.py` 的对照测试 |
+| `bench/gr00t_sonic_demo.py` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run` 和 `render` |
 | `src/gr00t.c` | GR00T N1.7 和 VLA-JEPA 的 `VLA_HIP_STEPS`；`VLA_HIP_GR00T_I8_FFN`；最近 8 种输入形状各一个 graph |
 | 测量机器上的日志（不在 git 中） | `outputs/ab/sonic-20261105-183336.log`、`outputs/ab/sonic-ffn-20261105.log`、`outputs/sonic/loop-20261105.log`、`outputs/sonic/loop-ffn-20261105.log`、`outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`、`outputs/sonic/paced-20261106.log` |

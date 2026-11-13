@@ -712,6 +712,45 @@ graph, captured at its first call (about twice that call's time) and
 replayed after that; vla-hip keeps the last 8, so alternating prompts replay
 too.
 
+### Simulation demo: the G1 through the protocol
+
+```bash
+$PY bench/gr00t_sonic_demo.py run     # 40 s in real time; writes outputs/sonic_demo/run.npz
+$PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
+```
+
+`bench/gr00t_sonic_demo.py` puts the server above into the closed loop of
+section 9 and lets the G1 go: the pelvis band holds for the first 2 s, then
+the robot stands, squats, lunges and walks on GEAR-SONIC's decoder alone.
+Its VLA process is an Isaac-GR00T policy client: every 0.2 s it renders the
+pelvis camera, builds the observation from the sim, sends `get_action` over
+ZeroMQ to `python/vla_hip_gr00t_server.py` and hands the 40-step chunk to
+the wbc. The bus and wbc are the loop's, with the bus logging the qpos at
+50 Hz. The instruction follows a timeline (`--script`; default stand 0-3 s,
+squat 3-11, stand 11-15, do a forward lunge 15-23, stand 23-27, walk and
+turn around 27-40), and each instruction is called once before the run, so
+no HIP graph capture falls inside it. `render` draws the log afterwards at
+1280x720 and 50 fps: a camera following the pelvis, the robot camera inset,
+and each call's instruction, engine time and round trip.
+
+Three runs of the default script on 2026-11-13 (BF16, 4 steps, 5 Hz, 199
+calls each): round trip p50 63.6-63.7 ms (p99 64.4-67.5), engine p50
+61.2 ms; none fell; the squat takes the pelvis from 0.78 to 0.47 m and the
+walk covers 5-10 m. What shaped the script:
+
+- A lunge asked for in the middle of a squat (squat from 5 s, lunge from
+  15 s) felled the G1 1.2 s later. With 4 s of stand between the motions,
+  no run fell; the training episodes each start from standing.
+- The squat needs the dataset's state layout (above, under "Scene and
+  state"): with the joints filled in the order `meta/info.json` names,
+  the pelvis stayed above 0.74 m.
+
+It is the loop of section 9, so the same limits hold (no SCHED_FIFO,
+isolated cores or PM QoS; the scene and observation building rebuilt from
+public parts), and the robot camera sees the grey scene the training views
+show. A physical G1 needs its own bus in place of MuJoCo's, and the gap
+between its camera and the training views checked.
+
 ## 12. Reproduce, end to end
 
 With the variables, builds and venv of section 2 and the downloads of
@@ -750,8 +789,10 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 
-# Isaac-GR00T's policy-server protocol (section 11)
+# Isaac-GR00T's policy-server protocol and the simulation demo (section 11)
 $PY tests/test_gr00t_server.py
+$PY bench/gr00t_sonic_demo.py run
+$PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
 ```
 
 Latency runs want a quiet machine: no other `/dev/kfd` user and no
@@ -797,5 +838,6 @@ CPU-heavy job (they share the memory bandwidth). `bench/ab.sh -w` and
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | the gate: 24 checks against vla.cpp and graph == eager; in `make test` when the GGUF exists |
 | `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
+| `bench/gr00t_sonic_demo.py` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` and `render` |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
 | logs on the measuring machine (not in git) | `outputs/ab/sonic-20261105-183336.log`, `outputs/ab/sonic-ffn-20261105.log`, `outputs/sonic/loop-20261105.log`, `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`, `outputs/sonic/paced-20261106.log` |
