@@ -475,6 +475,20 @@ which is also why the int8 expert gains only ~2.3 ms here.
 | `VLA_HIP_FA_WAVES=4` | 4-wave blocks in `vk_flash_attn16` (default 8) |
 | `VLA_HIP_KSPLIT=N` | split-K for the T <= 64 unpacked GEMM |
 | `VLA_HIP_GEMM_SKINNY=1` | the first-generation skinny WMMA GEMM |
+| `VLA_HIP_MID_CFG=1/2` | K chunk of the 65-256-row mid-T GEMM: 1 = 32 k, 2 = 64 k (default 2 for N >= 12288 or K >= 8192, else 1) |
+| `VLA_HIP_MID_ROT=0/1` | K-start rotation by column group in the mid-T GEMM (default on when K is a power of two) |
+| `VLA_HIP_KROT=0/1` | K-start rotation in `vk_gemm_bf16_ldw` (default on when the weights are unpadded and K >= 2048 is a power of two) |
+| `VLA_HIP_ATTN_SPLIT=N` | split S into N parts in `vk_flash_attn_wide` (default: one head and batch 1 split up to ~2 blocks per CU) |
+| `VLA_HIP_ATTN_KVT=0` | pi0.5: the attention before `vk_flash_attn_kvt` ([pi05.md](pi05.md)) |
+| `VLA_HIP_KVT_BK=16/32`, `VLA_HIP_KVT_WAVES=N`, `VLA_HIP_KVT_SPLIT=N`, `VLA_HIP_KVT_PAIR=1` | `vk_flash_attn_kvt`: key block (default 16), waves per block (default 4), S split (default up to ~36 blocks), and the wave-pair kernel for the unsplit prefix |
+| `VLA_HIP_CHUNK=N`, `VLA_HIP_STEPS=N` | bench only: a shorter action chunk (pi0.5) or fewer denoise steps (pi0.5, GR00T N1.7, VLA-JEPA) than the GGUF's |
+| `VLA_HIP_VIT_FLASH=0/1` | GR00T N1.7 / VLA-JEPA: the ViT attention on fp16 WMMA (default on for VLA-JEPA, off for GR00T N1.7; not bitwise, [roofline.md](roofline.md#fp16-vit-attention-v030)) |
+| `VLA_HIP_GR00T_I8_FFN=1` | with `VLA_HIP_EXPERT_I8=1`: int8 on the DiT's FFN weights only ([gr00t-sonic.md](gr00t-sonic.md)) |
+| `VLA_GR00T_EMBODIMENT=NAME\|ID` | GR00T N1.7: the embodiment's projector slot (default `libero_sim`; [gr00t-sonic.md](gr00t-sonic.md)) |
+| `VLA_HIP_GR00T_MAX_SEQ=N` | GR00T N1.7 / VLA-JEPA: cap on the prefix buffers' sequence length (default 512; 0 = the GGUF's maximum) |
+| `VLA_HIP_GR00T_DUMP=DIR` | GR00T N1.7 / VLA-JEPA: write the stage tensors vla.cpp's dump writes, for a stage-by-stage comparison ([roofline.md](roofline.md)) |
+
+The Python binding's `VLA_HIP_LIB` and `VLA_HIP_SPM` are in [python.md](python.md).
 
 ## Reproduce
 

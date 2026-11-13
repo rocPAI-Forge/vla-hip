@@ -379,6 +379,15 @@ bench/ab.sh -s gr00t-sonic -w 900 ./vla-hip
 （int8 DiT，2 步）。指令长度几乎没有影响（73 到 76 个 token：+0.2 ms）；40 个动作的
 DiT 占了三分之二的时间。
 
+单视角 ViT 的 1024 宽 GEMM 改用 64 x 16 的 wave tile（`VLA_HIP_WIDE_CFG` 的 cfg 3，
+最多 256 行；逐位一致，16 个 GEAR-SONIC 输出相同），以及 VLA-JEPA 的 o / down 改动，
+在 2026-11-11 合入，对照 `966ecd6` 测量（`bench/ab.sh -s gr00t,vlajepa,gr00t-sonic`，
+3 轮中位数，每轮前空闲 15 s，同样的 squat 和 lunge 输入）：`sonic` 59.87 -> 59.59 ms，
+`sonic_i8` 43.68 -> 43.48，`sonic_s2` 41.14 -> 40.98，`sonic_s2_i8` 32.73 -> 32.59，
+`sonic_i8ffn` 48.24 -> 47.85，`sonic_s2_i8ffn` 35.29 -> 34.95，`sonic_t76` 59.99 ->
+59.59。视觉 9.82 -> 9.58 ms（BF16），9.90 -> 9.59（int8，2 步）。上面的表格保留的是
+2026-11-05 那次构建的数字；此后这台机器的基线有漂移，只在同一次会话内比较。
+
 ### 观测到动作：`bench/gr00t_sonic.py timing`
 
 ```bash
