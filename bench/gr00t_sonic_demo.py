@@ -186,10 +186,53 @@ def client(name, a, out):
         rec.append((t_obs - t_start, task, rt, eng, small))
     ctrl[0] = 1
     call("kill")
-    out.put(("client", rec))
+    out.put(("client", rec, t_start))
     ren.close()
     del tx, rx, ctrl
     shm.close()
+
+
+GPU_BUSY = Path("/sys/class/drm/card0/device/gpu_busy_percent")
+
+
+def cpu_ticks():
+    """(busy, total) jiffies of every logical CPU, from /proc/stat."""
+    busy, total = [], []
+    for line in open("/proc/stat"):
+        if line.startswith("cpu") and line[3].isdigit():
+            f = [int(x) for x in line.split()[1:]]
+            total.append(sum(f[:8]))
+            busy.append(total[-1] - f[3] - f[4])
+    return np.array(busy), np.array(total)
+
+
+def gfx_ns(pid):
+    """GPU graphics-engine time of a process (DRM fdinfo), each DRM client once."""
+    seen = {}
+    for p in Path(f"/proc/{pid}/fdinfo").glob("*"):
+        try:
+            lines = p.read_text().splitlines()
+        except OSError:
+            continue
+        kv = dict(line.split(":", 1) for line in lines if ":" in line)
+        if "drm-engine-gfx" in kv:
+            seen[kv.get("drm-client-id", p.name).strip()] = int(kv["drm-engine-gfx"].split()[0])
+    return sum(seen.values())
+
+
+def sample(arr, pid, stop, rows, period=0.05):
+    """Every period s: the sim time, each logical CPU's busy share over the period, the GPU's
+    busy percent (amdgpu's own running average) and the share of the period the client spent
+    on the graphics engine (rendering); the engine's compute is not in DRM fdinfo."""
+    b0, t0 = cpu_ticks()
+    g0, w0 = gfx_ns(pid), time.monotonic_ns()
+    while not stop.wait(period):
+        b1, t1 = cpu_ticks()
+        g1, w1 = gfx_ns(pid), time.monotonic_ns()
+        cpu = 100.0 * (b1 - b0) / np.maximum(t1 - t0, 1)
+        gpu = float(GPU_BUSY.read_text()) if GPU_BUSY.exists() else float("nan")
+        rows.append((L.get(arr[L.TX], 1)[0], gpu, 100.0 * (g1 - g0) / max(w1 - w0, 1), *cpu))
+        b0, t0, g0, w0 = b1, t1, g1, w1
 
 
 def start_server(a, log):
@@ -237,10 +280,15 @@ def cmd_run(a):
              ctx.Process(target=L.wbc, args=(shm.name, a.seconds + 600, stand, out))]
     for p in procs:
         p.start()
+    stop, rows = threading.Event(), []
+    sampler = threading.Thread(target=sample, args=(arr, procs[0].pid, stop, rows), daemon=True)
+    sampler.start()
     res = {}
     for _ in procs:
         r = out.get()
         res[r[0]] = r[1:]
+    stop.set()
+    sampler.join()
     for p in procs:
         p.join()
     server.wait(timeout=60)
@@ -248,14 +296,21 @@ def cmd_run(a):
     shm.close()
     shm.unlink()
 
-    rec = res["client"][0]
+    rec, t_start = res["client"]
     b_exe, b_late, log_t, log_q = res["bus"]
     dec, w_exe, w_late, idx = res["wbc"]
+    u = np.array(rows)
+    keep = (u[:, 0] >= t_start) & (u[:, 0] - t_start <= a.seconds)
+    u = u[keep]
     np.savez_compressed(
-        a.log, t=log_t, qpos=log_q, hold=a.hold, script=a.script,
+        a.log, t=log_t, qpos=log_q, hold=a.hold, script=a.script, hz=a.hz,
         call_t=np.array([r[0] for r in rec]), call_task=np.array([r[1] for r in rec]),
         call_rt=np.array([r[2] for r in rec]), call_ms=np.array([r[3] for r in rec]),
-        frames=np.stack([r[4] for r in rec]))
+        frames=np.stack([r[4] for r in rec]),
+        u_t=u[:, 0] - t_start, u_gpu=u[:, 1], u_render=u[:, 2], u_cpu=u[:, 3:],
+        wbc_dec=dec, wbc_miss=int(np.sum(w_exe + w_late > 20.0)), wbc_ticks=len(w_exe),
+        bus_over=int(np.sum(b_exe + b_late > 1.0)), bus_cycles=len(b_exe),
+        bus_exe=float(np.percentile(b_exe, 50)))
     rt, eng = np.array([r[2] for r in rec]), np.array([r[3] for r in rec])
     z = log_q[:, 2]
     free = log_t >= a.hold
@@ -268,6 +323,10 @@ def cmd_run(a):
           f"base moved {np.linalg.norm(log_q[-1, :2] - log_q[0, :2]):.1f} m")
     print(f"wbc: {int(np.sum(w_exe + w_late > 20.0))} of {len(w_exe)} ticks past 20 ms; bus: "
           f"{int(np.sum(b_exe + b_late > 1.0))} of {len(b_exe)} cycles past 1 ms")
+    cpu = u[:, 3:]
+    print(f"GPU busy mean {np.nanmean(u[:, 1]):.1f}% (rendering {u[:, 2].mean():.1f}%); CPU mean: "
+          f"cores 0-7 {cpu[:, 0:8].mean():.1f}%, core 14 {cpu[:, 14].mean():.1f}%, "
+          f"core 15 {cpu[:, 15].mean():.1f}%, others {np.delete(cpu, [*range(8), 14, 15], 1).mean():.1f}%")
     print("log", a.log)
 
 
@@ -310,14 +369,19 @@ def cmd_render(a):
         cam.lookat[:] = [look[0], look[1], 0.7]
         ren.update_scene(d, camera=cam)
         img = ren.render().copy()
-        shade(img, 0, 0, 760, 140)
-        shade(img, 0, 680, 1280, 720)
         i = int(np.searchsorted(ct, t, side="right")) - 1
         if i >= 0:
             h, w = INSET
             img[16:16 + h, 1280 - 16 - w:1280 - 16] = frames[i]
             cv2.rectangle(img, (1280 - 17 - w, 15), (1280 - 16, 16 + h), (255, 255, 255), 1)
             text(img, "robot camera (VLA input)", (1280 - 16 - w, 16 + h + 22), 0.55)
+        if a.clean:
+            for pkt in st.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                box.mux(pkt)
+            continue
+        shade(img, 0, 0, 760, 140)
+        shade(img, 0, 680, 1280, 720)
+        if i >= 0:
             task = str(g["call_task"][i])
             text(img, f'"{task}"', (24, 56), 1.3, 2)
             text(img, f"vla-hip: {g['call_ms'][i]:.1f} ms engine, {g['call_rt'][i]:.1f} ms round trip",
@@ -331,6 +395,47 @@ def cmd_render(a):
         box.mux(pkt)
     box.close()
     print("wrote", a.out)
+
+
+def cmd_web(a):
+    import datetime
+    import json
+    import shutil
+    g = np.load(a.log)
+    t, q = g["t"], g["qpos"]
+    hold = float(g["hold"])
+    script = parse_script(str(g["script"]))
+    seconds = float(np.ceil(t[-1]))
+    free = t >= hold
+    walk = np.array([task_at(script, x).startswith("walk") for x in t])
+    xy = q[walk][::25, :2]  # every 0.5 s, so the stride's sway does not count as distance
+    rt, ms, u_cpu = g["call_rt"], g["call_ms"], g["u_cpu"]
+    summary = {
+        "rt50": np.percentile(rt, 50), "rt99": np.percentile(rt, 99),
+        "eng50": np.percentile(ms, 50), "eng99": np.percentile(ms, 99),
+        "gpu": np.nanmean(g["u_gpu"]), "render": g["u_render"].mean(),
+        "falls": int(np.any(free & (q[:, 2] < 0.45))), "zmin": q[free, 2].min(),
+        "dist": np.linalg.norm(np.diff(xy, axis=0), axis=1).sum() if len(xy) > 1 else 0.0,
+        "wbc_miss": int(g["wbc_miss"]), "wbc_ticks": int(g["wbc_ticks"]),
+        "bus_over": int(g["bus_over"]), "bus_cycles": int(g["bus_cycles"]), "bus_exe": float(g["bus_exe"]),
+        "wbc_dec": float(np.percentile(g["wbc_dec"], 50)),
+        "cpu_vla": u_cpu[:, 0:8].mean(), "cpu_wbc": u_cpu[:, 14].mean(), "cpu_bus": u_cpu[:, 15].mean(),
+    }
+    r = lambda x, n=2: [round(float(v), n) for v in x]  # noqa: E731
+    data = {
+        "date": datetime.date.fromtimestamp(a.log.stat().st_mtime).isoformat(),
+        "seconds": seconds, "hold": hold, "script": script,
+        "call_t": r(g["call_t"], 3), "call_task": [str(s) for s in g["call_task"]],
+        "call_rt": r(rt), "call_ms": r(ms),
+        "u_t": r(g["u_t"], 3), "u_gpu": r(g["u_gpu"], 1), "u_render": r(g["u_render"], 2),
+        "u_cpu": [r(u_cpu[:, c], 1) for c in range(u_cpu.shape[1])],
+        "summary": {k: float(v) for k, v in summary.items()},
+    }
+    a.outdir.mkdir(parents=True, exist_ok=True)
+    page = (HERE / "gr00t_sonic_demo.html").read_text().replace("/*DATA*/null", json.dumps(data))
+    (a.outdir / "index.html").write_text(page)
+    shutil.copyfile(a.video, a.outdir / "demo.mp4")
+    print(f"wrote {a.outdir / 'index.html'} and demo.mp4 ({len(page) // 1024} KB page)")
 
 
 def main():
@@ -350,8 +455,15 @@ def main():
     v = sub.add_parser("render")
     v.add_argument("log", type=Path)
     v.add_argument("out", type=Path)
+    v.add_argument("--clean", action="store_true",
+                   help="only the robot camera inset: the instruction and latency are left to the web page")
+    w = sub.add_parser("web", help="a three-tab page replaying a run: the video with its CPU and GPU "
+                                   "use, the architecture, the numbers (bench/gr00t_sonic_demo.html)")
+    w.add_argument("log", type=Path)
+    w.add_argument("video", type=Path)
+    w.add_argument("outdir", type=Path)
     a = ap.parse_args()
-    {"run": cmd_run, "render": cmd_render}[a.cmd](a)
+    {"run": cmd_run, "render": cmd_render, "web": cmd_web}[a.cmd](a)
 
 
 if __name__ == "__main__":

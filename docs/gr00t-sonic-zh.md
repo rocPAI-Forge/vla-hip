@@ -666,6 +666,24 @@ $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_de
 - 下蹲依赖数据集的状态排布（见上文"场景和状态"）：按 `meta/info.json` 给出的顺序填入
   关节时，骨盆始终高于 0.74 m。
 
+网页版回放一次运行：
+
+```bash
+$PY bench/gr00t_sonic_demo.py render --clean outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4
+$PY bench/gr00t_sonic_demo.py web outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4 outputs/sonic_demo/web
+```
+
+`run` 还会在主进程（核 8-13）里每 50 ms 采样一次：每个逻辑 CPU 的占用率
+（`/proc/stat`）、GPU 的占用率（amdgpu 的 `gpu_busy_percent`，是一个滑动平均值），
+以及客户端在 GPU 图形引擎上的时间（DRM fdinfo）。引擎的计算任务经由 KFD 提交，fdinfo
+不统计，所以网页上的推理占比用 GPU 总占用减去渲染得到。`web` 把 `index.html`（模板
+`bench/gr00t_sonic_demo.html`，内嵌这次运行的数据）写在视频旁边：三个标签分别是运行
+回放（指令、每次调用的延迟、GPU 和每个 CPU 核的占用与视频同步）、按运行硬件着色的分层
+架构，以及关键数字，可切换中英文。可以直接从磁盘打开 `index.html`，或者用支持 HTTP
+Range 请求的服务器提供：Python 的 `http.server` 不支持，视频就无法拖动。2026-11-15 用
+默认时间表的那次运行：GPU 平均占用 32.6%（其中渲染 1.6%），核 0-7 为 7.7%，核 14 为
+4.5%，核 15 为 27.4%，其他核低于 1%。
+
 它就是第 9 节的闭环，所以限制相同（没有 SCHED_FIFO、独立核和 PM QoS；场景和观测构造
 是用公开资料重建的），机器人相机看到的是训练画面里那种灰色场景。换成实体 G1 时，需要
 用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距。
@@ -749,6 +767,6 @@ $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_de
 | `tests/data/gr00t_sonic/<prompt>/` | 8 组输入及对应的 vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | 门控：对照 vla.cpp 的 24 项检查和 graph 与 eager 一致性检查；GGUF 存在时由 `make test` 运行 |
 | `python/vla_hip_gr00t_server.py`、`tests/test_gr00t_server.py` | 基于 vla-hip 的 Isaac-GR00T 策略服务端协议，以及它与 `bench/gr00t_sonic.py` 的对照测试 |
-| `bench/gr00t_sonic_demo.py` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run` 和 `render` |
+| `bench/gr00t_sonic_demo.py`、`bench/gr00t_sonic_demo.html` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run`（含 CPU 与 GPU 采样）、`render`、`web` 及其网页模板 |
 | `src/gr00t.c` | GR00T N1.7 和 VLA-JEPA 的 `VLA_HIP_STEPS`；`VLA_HIP_GR00T_I8_FFN`；最近 8 种输入形状各一个 graph |
 | 测量机器上的日志（不在 git 中） | `outputs/ab/sonic-20261105-183336.log`、`outputs/ab/sonic-ffn-20261105.log`、`outputs/sonic/loop-20261105.log`、`outputs/sonic/loop-ffn-20261105.log`、`outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`、`outputs/sonic/paced-20261106.log` |

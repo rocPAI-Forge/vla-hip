@@ -745,6 +745,29 @@ walk covers 5-10 m. What shaped the script:
   state"): with the joints filled in the order `meta/info.json` names,
   the pelvis stayed above 0.74 m.
 
+A web page replays a run:
+
+```bash
+$PY bench/gr00t_sonic_demo.py render --clean outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4
+$PY bench/gr00t_sonic_demo.py web outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4 outputs/sonic_demo/web
+```
+
+`run` also samples, every 50 ms from the parent process (cores 8-13), the
+busy share of each logical CPU (`/proc/stat`), the GPU's busy percent
+(amdgpu's `gpu_busy_percent`, a running average) and the client's time on
+the GPU's graphics engine (DRM fdinfo). The engine's compute goes through
+KFD, which fdinfo does not report, so the page shows inference as the GPU's
+busy percent less the rendering. `web` writes `index.html` (the template
+`bench/gr00t_sonic_demo.html` with the run's data inlined) next to the
+video: the run with the instruction, each call's latency and the GPU and
+per-core CPU use in step with it; the layered architecture, coloured by the
+hardware each part runs on; the numbers. English and Chinese. Open
+`index.html` from disk, or serve it with HTTP Range support: Python's
+`http.server` has none, and the video cannot seek without it. In the
+default script's run on 2026-11-15: GPU busy 32.6% on average (rendering
+1.6%), cores 0-7 7.7%, core 14 4.5%, core 15 27.4%, the other cores under
+1%.
+
 It is the loop of section 9, so the same limits hold (no SCHED_FIFO,
 isolated cores or PM QoS; the scene and observation building rebuilt from
 public parts), and the robot camera sees the grey scene the training views
@@ -838,6 +861,6 @@ CPU-heavy job (they share the memory bandwidth). `bench/ab.sh -w` and
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | the gate: 24 checks against vla.cpp and graph == eager; in `make test` when the GGUF exists |
 | `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
-| `bench/gr00t_sonic_demo.py` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` and `render` |
+| `bench/gr00t_sonic_demo.py`, `bench/gr00t_sonic_demo.html` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` (with the CPU and GPU sampling), `render`, `web` and its page template |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
 | logs on the measuring machine (not in git) | `outputs/ab/sonic-20261105-183336.log`, `outputs/ab/sonic-ffn-20261105.log`, `outputs/sonic/loop-20261105.log`, `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`, `outputs/sonic/paced-20261106.log` |
