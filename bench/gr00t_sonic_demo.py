@@ -4,7 +4,11 @@ loop of bench/gr00t_sonic_loop.py (docs/gr00t-sonic.md, "Simulation demo").
 
     gr00t_sonic_demo.py run [--script "0:stand,3:squat,11:stand,15:do a forward lunge,23:stand,..."]
                             [--seconds 40] [--hz 5] [--hold 2] [--log outputs/sonic_demo/run.npz]
-    gr00t_sonic_demo.py render LOG.npz OUT.mp4
+                            [--oracle LIBVLA --label NAME]
+    gr00t_sonic_demo.py render [--clean] LOG.npz OUT.mp4
+    gr00t_sonic_demo.py web LOG.npz VIDEO OUTDIR [--compare LOG:VIDEO ...]
+
+bench/gr00t_sonic_demo.sh does all of it for vla-hip and vla.cpp's two engines.
 
 run starts python/vla_hip_gr00t_server.py and three processes:
 - bus, core 15: the loop's 1 kHz MuJoCo G1 with the drives' PD law. The band holds the pelvis
@@ -16,9 +20,12 @@ run starts python/vla_hip_gr00t_server.py and three processes:
   (msgpack-numpy, as Isaac-GR00T's PolicyClient does) and hands the 40-step chunk to the wbc.
   Each instruction is called once before the run, so no HIP graph capture falls inside it.
 
-The log holds the 50 Hz qpos and every call's instruction, round trip, engine time and camera
-frame. render draws it afterwards (a third-person view, the camera frame inset, the instruction
-and the latency on top), so the loop's timing does not pay for the video.
+With --oracle the server runs vla.cpp's libvla.so instead; an engine slower than 1/HZ is called
+again as soon as it answers. The parent samples the CPU, GPU and package power every 50 ms
+(sample). The log holds the 50 Hz qpos, every call's instruction, round trip, time split and
+camera frame, the samples, and the controller's token index (how old its plan is). render draws
+it afterwards (a third-person view, the camera frame inset, the instruction and the latency on
+top), so the loop's timing does not pay for the video; web makes the page.
 Needs the venv of bench/gr00t_sonic_loop.py plus tokenizers (the server's).
 """
 
@@ -42,6 +49,7 @@ import gr00t_sonic_loop as L  # noqa: E402
 # in the middle of a squat felled the G1 (2026-11-13)
 SCRIPT = "0:stand,3:squat,11:stand,15:do a forward lunge,23:stand,27:walk and turn around"
 INSET = (240, 320)
+FALLEN = 0.30  # pelvis height (m) taken as a fall: a deep squat reaches 0.45, a fallen G1 0.1 or less
 
 
 def parse_script(s):
@@ -145,6 +153,7 @@ def client(name, a, out):
     assert sum(w for _, w in widths) == 46, widths
 
     def observe(task):
+        t_r = time.perf_counter()
         st = L.get(tx, 100)
         d.qpos[:] = st[1:51]
         mujoco.mj_kinematics(m, d)
@@ -163,7 +172,9 @@ def client(name, a, out):
         hands = np.concatenate([np.asarray(action[k][0], np.float64)
                                 for k in ("left_hand_joints", "right_hand_joints")], axis=-1)
         push.send(np.concatenate(([st[0]], tok.ravel(), hands.ravel())).tobytes())
-        return st[0], rt, info["vla_hip_ms"][0], rgb
+        # render and state, then the server's preprocessing, engine and postprocessing
+        parts = (1e3 * (t0 - t_r), info["pre_ms"][0], info["vla_hip_ms"][0], info["post_ms"][0])
+        return st[0], rt, info["vla_hip_ms"][0], rgb, parts
 
     while not (ctrl[1] and ctrl[2]):
         time.sleep(0.01)
@@ -181,9 +192,11 @@ def client(name, a, out):
         if t_rel >= a.seconds:
             break
         task = task_at(script, t_rel)
-        t_obs, rt, eng, rgb = observe(task)
+        t_obs, rt, eng, rgb, parts = observe(task)
         small = cv2.resize(rgb, (INSET[1], INSET[0]), interpolation=cv2.INTER_AREA)
-        rec.append((t_obs - t_start, task, rt, eng, small))
+        rec.append((t_obs - t_start, task, rt, eng, small, parts))
+        if time.monotonic_ns() > nxt + int(1e9 / a.hz):
+            nxt = time.monotonic_ns()  # an engine slower than 1/HZ: call again at once
     ctrl[0] = 1
     call("kill")
     out.put(("client", rec, t_start))
@@ -193,6 +206,14 @@ def client(name, a, out):
 
 
 GPU_BUSY = Path("/sys/class/drm/card0/device/gpu_busy_percent")
+# amdgpu's PPT: the APU package's power (CPU, GPU and memory controller), in microwatts
+PPT = next((h / "power1_input" for h in Path("/sys/class/hwmon").glob("hwmon*")
+            if (h / "name").exists() and (h / "name").read_text().strip() == "amdgpu"
+            and (h / "power1_input").exists()), None)
+
+
+def watts():
+    return float(PPT.read_text()) * 1e-6 if PPT else float("nan")
 
 
 def cpu_ticks():
@@ -204,6 +225,22 @@ def cpu_ticks():
             total.append(sum(f[:8]))
             busy.append(total[-1] - f[3] - f[4])
     return np.array(busy), np.array(total)
+
+
+def run_ns(pid):
+    """The scheduler's own sum of the time a process's threads ran (/proc/PID/task/*/schedstat).
+    /proc/stat cannot stand in for it here: its per-CPU shares come from the 1 kHz tick, which
+    aliases with the bus's 1 kHz loop."""
+    total = 0
+    for p in Path(f"/proc/{pid}/task").glob("*/schedstat"):
+        try:
+            total += int(p.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            pass
+    return total
+
+
+ROLES = ("server", "client", "wbc", "bus", "parent")
 
 
 def gfx_ns(pid):
@@ -220,25 +257,31 @@ def gfx_ns(pid):
     return sum(seen.values())
 
 
-def sample(arr, pid, stop, rows, period=0.05):
-    """Every period s: the sim time, each logical CPU's busy share over the period, the GPU's
-    busy percent (amdgpu's own running average) and the share of the period the client spent
-    on the graphics engine (rendering); the engine's compute is not in DRM fdinfo."""
+def sample(arr, pids, stop, rows, period=0.05):
+    """Every period s: the sim time; the GPU's busy percent (amdgpu's own running average); the
+    share of the period the client spent on the graphics engine (rendering; the engine's compute
+    goes through KFD, which DRM fdinfo does not report); the package power; each process of
+    ROLES as a percent of one core; each logical CPU's busy share from /proc/stat (only good
+    for the cores no 1 kHz loop runs on)."""
     b0, t0 = cpu_ticks()
-    g0, w0 = gfx_ns(pid), time.monotonic_ns()
+    g0, w0 = gfx_ns(pids["client"]), time.monotonic_ns()
+    r0 = [run_ns(pids[k]) for k in ROLES]
     while not stop.wait(period):
         b1, t1 = cpu_ticks()
-        g1, w1 = gfx_ns(pid), time.monotonic_ns()
+        g1, w1 = gfx_ns(pids["client"]), time.monotonic_ns()
+        r1 = [run_ns(pids[k]) for k in ROLES]
+        dw = max(w1 - w0, 1)
         cpu = 100.0 * (b1 - b0) / np.maximum(t1 - t0, 1)
+        proc = [100.0 * (y - x) / dw for x, y in zip(r0, r1)]
         gpu = float(GPU_BUSY.read_text()) if GPU_BUSY.exists() else float("nan")
-        rows.append((L.get(arr[L.TX], 1)[0], gpu, 100.0 * (g1 - g0) / max(w1 - w0, 1), *cpu))
-        b0, t0, g0, w0 = b1, t1, g1, w1
+        rows.append((L.get(arr[L.TX], 1)[0], gpu, 100.0 * (g1 - g0) / dw, watts(), *proc, *cpu))
+        b0, t0, g0, w0, r0 = b1, t1, g1, w1, r1
 
 
 def start_server(a, log):
     cmd = [sys.executable, str(ROOT / "python/vla_hip_gr00t_server.py"), "--gguf", str(a.gguf),
            "--embodiment-tag", "unitree_g1_sonic", "--tokenizer", str(a.tokenizer),
-           "--host", "127.0.0.1", "--port", str(a.port)]
+           "--host", "127.0.0.1", "--port", str(a.port)] + (["--oracle", str(a.oracle)] if a.oracle else [])
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          preexec_fn=lambda: os.sched_setaffinity(0, set(range(8))))
     f = open(log, "w")
@@ -264,6 +307,10 @@ def cmd_run(a):
     a.log.parent.mkdir(parents=True, exist_ok=True)
     os.sched_setaffinity(0, set(range(8, 14)))
     stand = next(s for s in gs.samples(gs.DS, 1) if s[2] == "stand")[5][0]
+    idle = []
+    for _ in range(60):  # 3 s of package power before anything loads
+        idle.append(watts())
+        time.sleep(0.05)
     server = start_server(a, a.log.with_suffix(".server.log"))
     shm = shared_memory.SharedMemory(create=True, size=235 * 8)
     arr = np.ndarray((235,), np.float64, shm.buf)
@@ -281,7 +328,9 @@ def cmd_run(a):
     for p in procs:
         p.start()
     stop, rows = threading.Event(), []
-    sampler = threading.Thread(target=sample, args=(arr, procs[0].pid, stop, rows), daemon=True)
+    pids = {"server": server.pid, "client": procs[0].pid, "bus": procs[1].pid, "wbc": procs[2].pid,
+            "parent": os.getpid()}
+    sampler = threading.Thread(target=sample, args=(arr, pids, stop, rows), daemon=True)
     sampler.start()
     res = {}
     for _ in procs:
@@ -303,19 +352,22 @@ def cmd_run(a):
     keep = (u[:, 0] >= t_start) & (u[:, 0] - t_start <= a.seconds)
     u = u[keep]
     np.savez_compressed(
-        a.log, t=log_t, qpos=log_q, hold=a.hold, script=a.script, hz=a.hz,
+        a.log, t=log_t, qpos=log_q, hold=a.hold, script=a.script, hz=a.hz, label=a.label,
         call_t=np.array([r[0] for r in rec]), call_task=np.array([r[1] for r in rec]),
         call_rt=np.array([r[2] for r in rec]), call_ms=np.array([r[3] for r in rec]),
-        frames=np.stack([r[4] for r in rec]),
-        u_t=u[:, 0] - t_start, u_gpu=u[:, 1], u_render=u[:, 2], u_cpu=u[:, 3:],
-        wbc_dec=dec, wbc_miss=int(np.sum(w_exe + w_late > 20.0)), wbc_ticks=len(w_exe),
+        call_parts=np.array([r[5] for r in rec]), frames=np.stack([r[4] for r in rec]),
+        u_t=u[:, 0] - t_start, u_gpu=u[:, 1], u_render=u[:, 2], u_watts=u[:, 3],
+        u_proc=u[:, 4:4 + len(ROLES)], u_roles=np.array(ROLES), u_cpu=u[:, 4 + len(ROLES):],
+        idle_watts=float(np.nanmean(idle)),
+        wbc_dec=dec, wbc_idx=idx, wbc_miss=int(np.sum(w_exe + w_late > 20.0)), wbc_ticks=len(w_exe),
         bus_over=int(np.sum(b_exe + b_late > 1.0)), bus_cycles=len(b_exe),
         bus_exe=float(np.percentile(b_exe, 50)))
     rt, eng = np.array([r[2] for r in rec]), np.array([r[3] for r in rec])
     z = log_q[:, 2]
     free = log_t >= a.hold
-    fell = np.where(free & (z < 0.45))[0]
-    print(f"{len(rec)} get_action calls at {a.hz:g} Hz over {a.seconds:g} s: round trip p50 "
+    fell = np.where(free & (z < FALLEN))[0]
+    print(f"{len(rec)} get_action calls ({len(rec) / a.seconds:.1f} a second, every {1 / a.hz:g} s "
+          f"at most) over {a.seconds:g} s: round trip p50 "
           f"{np.percentile(rt, 50):.1f} p99 {np.percentile(rt, 99):.1f} ms, engine p50 "
           f"{np.percentile(eng, 50):.1f} p99 {np.percentile(eng, 99):.1f} ms")
     print(f"pelvis height free: min {z[free].min():.2f} max {z[free].max():.2f} m; "
@@ -323,10 +375,12 @@ def cmd_run(a):
           f"base moved {np.linalg.norm(log_q[-1, :2] - log_q[0, :2]):.1f} m")
     print(f"wbc: {int(np.sum(w_exe + w_late > 20.0))} of {len(w_exe)} ticks past 20 ms; bus: "
           f"{int(np.sum(b_exe + b_late > 1.0))} of {len(b_exe)} cycles past 1 ms")
-    cpu = u[:, 3:]
-    print(f"GPU busy mean {np.nanmean(u[:, 1]):.1f}% (rendering {u[:, 2].mean():.1f}%); CPU mean: "
-          f"cores 0-7 {cpu[:, 0:8].mean():.1f}%, core 14 {cpu[:, 14].mean():.1f}%, "
-          f"core 15 {cpu[:, 15].mean():.1f}%, others {np.delete(cpu, [*range(8), 14, 15], 1).mean():.1f}%")
+    proc, cpu = u[:, 4:4 + len(ROLES)], u[:, 4 + len(ROLES):]
+    print(f"package power: {np.nanmean(idle):.1f} W idle, {np.nanmean(u[:, 3]):.1f} W running; "
+          f"actions used {20 * np.median(idx[idx >= 0]):.0f} ms after their observation (median)")
+    print(f"GPU busy mean {np.nanmean(u[:, 1]):.1f}% (rendering {u[:, 2].mean():.1f}%); processes, % of "
+          "one core: " + ", ".join(f"{k} {proc[:, i].mean():.1f}" for i, k in enumerate(ROLES)) +
+          f"; cores 16-31 {cpu[:, 16:].mean():.1f}%")
     print("log", a.log)
 
 
@@ -397,45 +451,89 @@ def cmd_render(a):
     print("wrote", a.out)
 
 
+def rounded(x, n=2):
+    return [round(float(v), n) for v in x]
+
+
+def summarize(g):
+    """A run log's numbers for the page."""
+    t, q = g["t"], g["qpos"]
+    hold, script = float(g["hold"]), parse_script(str(g["script"]))
+    free = t >= hold
+    walk = np.array([task_at(script, x).startswith("walk") for x in t])
+    xy = q[walk][::25, :2]  # every 0.5 s, so the stride's sway does not count as distance
+    rt, ms, proc, idx = g["call_rt"], g["call_ms"], g["u_proc"], g["wbc_idx"]
+    roles = [str(r) for r in g["u_roles"]]
+    used = idx[idx >= 0]
+    fell = np.where(free & (q[:, 2] < FALLEN))[0]
+    s = {
+        "label": str(g["label"]), "calls": len(rt), "rate": len(rt) / float(np.ceil(t[-1])),
+        "rt50": np.percentile(rt, 50), "rt99": np.percentile(rt, 99),
+        "eng50": np.percentile(ms, 50), "eng99": np.percentile(ms, 99),
+        "gpu": np.nanmean(g["u_gpu"]), "render": g["u_render"].mean(),
+        "watts": np.nanmean(g["u_watts"]), "idle_watts": float(g["idle_watts"]),
+        "falls": int(len(fell) > 0), "fell_at": float(t[fell[0]]) if len(fell) else -1.0,
+        "zmin": q[free, 2].min(),
+        "dist": np.linalg.norm(np.diff(xy, axis=0), axis=1).sum() if len(xy) > 1 else 0.0,
+        "age50": 20.0 * np.median(used), "exhausted": 100.0 * np.mean(used >= 39),
+        "wbc_miss": int(g["wbc_miss"]), "wbc_ticks": int(g["wbc_ticks"]),
+        "bus_over": int(g["bus_over"]), "bus_cycles": int(g["bus_cycles"]), "bus_exe": float(g["bus_exe"]),
+        "wbc_dec": float(np.percentile(g["wbc_dec"], 50)),
+        "parts": [float(v) for v in np.median(g["call_parts"], axis=0)],
+        "proc": {k: float(proc[:, i].mean()) for i, k in enumerate(roles)},
+        "other_cores": float(g["u_cpu"][:, 16:].mean()),
+    }
+    return {k: (float(v) if isinstance(v, (np.floating, np.integer)) else v) for k, v in s.items()}
+
+
 def cmd_web(a):
     import datetime
     import json
     import shutil
     g = np.load(a.log)
-    t, q = g["t"], g["qpos"]
-    hold = float(g["hold"])
-    script = parse_script(str(g["script"]))
-    seconds = float(np.ceil(t[-1]))
-    free = t >= hold
-    walk = np.array([task_at(script, x).startswith("walk") for x in t])
-    xy = q[walk][::25, :2]  # every 0.5 s, so the stride's sway does not count as distance
-    rt, ms, u_cpu = g["call_rt"], g["call_ms"], g["u_cpu"]
-    summary = {
-        "rt50": np.percentile(rt, 50), "rt99": np.percentile(rt, 99),
-        "eng50": np.percentile(ms, 50), "eng99": np.percentile(ms, 99),
-        "gpu": np.nanmean(g["u_gpu"]), "render": g["u_render"].mean(),
-        "falls": int(np.any(free & (q[:, 2] < 0.45))), "zmin": q[free, 2].min(),
-        "dist": np.linalg.norm(np.diff(xy, axis=0), axis=1).sum() if len(xy) > 1 else 0.0,
-        "wbc_miss": int(g["wbc_miss"]), "wbc_ticks": int(g["wbc_ticks"]),
-        "bus_over": int(g["bus_over"]), "bus_cycles": int(g["bus_cycles"]), "bus_exe": float(g["bus_exe"]),
-        "wbc_dec": float(np.percentile(g["wbc_dec"], 50)),
-        "cpu_vla": u_cpu[:, 0:8].mean(), "cpu_wbc": u_cpu[:, 14].mean(), "cpu_bus": u_cpu[:, 15].mean(),
-    }
-    r = lambda x, n=2: [round(float(v), n) for v in x]  # noqa: E731
+    roles = [str(r) for r in g["u_roles"]]
     data = {
         "date": datetime.date.fromtimestamp(a.log.stat().st_mtime).isoformat(),
-        "seconds": seconds, "hold": hold, "script": script,
-        "call_t": r(g["call_t"], 3), "call_task": [str(s) for s in g["call_task"]],
-        "call_rt": r(rt), "call_ms": r(ms),
-        "u_t": r(g["u_t"], 3), "u_gpu": r(g["u_gpu"], 1), "u_render": r(g["u_render"], 2),
-        "u_cpu": [r(u_cpu[:, c], 1) for c in range(u_cpu.shape[1])],
-        "summary": {k: float(v) for k, v in summary.items()},
+        "seconds": float(np.ceil(g["t"][-1])), "hold": float(g["hold"]),
+        "script": parse_script(str(g["script"])),
+        "call_t": rounded(g["call_t"], 3), "call_task": [str(s) for s in g["call_task"]],
+        "call_rt": rounded(g["call_rt"]), "call_ms": rounded(g["call_ms"]),
+        "u_t": rounded(g["u_t"], 3), "u_gpu": rounded(g["u_gpu"], 1), "u_render": rounded(g["u_render"], 2),
+        "u_watts": rounded(g["u_watts"], 1),
+        "u_proc": {k: rounded(g["u_proc"][:, i], 1) for i, k in enumerate(roles)},
+        "u_other": rounded(g["u_cpu"][:, 16:].mean(axis=1), 1),
+        "summary": summarize(g), "compare": [],
     }
     a.outdir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(a.video, a.outdir / "demo.mp4")
+    for i, spec in enumerate(a.compare or []):
+        log, video = spec.split(":", 1)
+        c = np.load(log)
+        name = f"compare_{i}.mp4"
+        shutil.copyfile(video, a.outdir / name)
+        data["compare"].append({"video": name, "summary": summarize(c),
+                                "t": rounded(c["t"][::5], 2), "z": rounded(c["qpos"][::5, 2], 3)})
+    data["main_t"], data["main_z"] = rounded(g["t"][::5], 2), rounded(g["qpos"][::5, 2], 3)
+    # every recorded run of the same script, by engine: falls and walks are not the same each run
+    tally = {}
+    for log in (a.history or []):
+        h = np.load(log)
+        if str(h["script"]) != str(g["script"]):
+            continue
+        t, q = h["t"], h["qpos"]
+        script = parse_script(str(h["script"]))
+        walk = np.array([task_at(script, x).startswith("walk") for x in t])
+        xy = q[walk][::25, :2]
+        dist = np.linalg.norm(np.diff(xy, axis=0), axis=1).sum() if len(xy) > 1 else 0.0
+        k = tally.setdefault(str(h["label"]) if "label" in h else "vla-hip", {"runs": 0, "falls": 0, "walked": 0})
+        k["runs"] += 1
+        k["falls"] += int(np.any((t >= float(h["hold"])) & (q[:, 2] < FALLEN)))
+        k["walked"] += int(dist > 1.0)
+    data["tally"] = tally
     page = (HERE / "gr00t_sonic_demo.html").read_text().replace("/*DATA*/null", json.dumps(data))
     (a.outdir / "index.html").write_text(page)
-    shutil.copyfile(a.video, a.outdir / "demo.mp4")
-    print(f"wrote {a.outdir / 'index.html'} and demo.mp4 ({len(page) // 1024} KB page)")
+    print(f"wrote {a.outdir / 'index.html'}, demo.mp4 and {len(data['compare'])} comparison video(s) "
+          f"({len(page) // 1024} KB page)")
 
 
 def main():
@@ -451,17 +549,25 @@ def main():
     r.add_argument("--tokenizer", type=Path,
                    default=Path(os.environ.get("SONIC_TOKENIZER", ROOT / ".cache/cosmos_r2_tok")))
     r.add_argument("--port", type=int, default=5597)
+    r.add_argument("--oracle", type=Path, metavar="LIBVLA",
+                   help="serve vla.cpp's libvla.so (CPU or ROCm build) instead of vla-hip")
+    r.add_argument("--label", default="vla-hip", help="the engine's name on the page")
     r.add_argument("--log", type=Path, default=ROOT / "outputs/sonic_demo/run.npz")
     v = sub.add_parser("render")
     v.add_argument("log", type=Path)
     v.add_argument("out", type=Path)
     v.add_argument("--clean", action="store_true",
                    help="only the robot camera inset: the instruction and latency are left to the web page")
-    w = sub.add_parser("web", help="a three-tab page replaying a run: the video with its CPU and GPU "
-                                   "use, the architecture, the numbers (bench/gr00t_sonic_demo.html)")
+    w = sub.add_parser("web", help="a page replaying a run (bench/gr00t_sonic_demo.html): the video with "
+                                   "its CPU, GPU and power; the architecture and a timing chart; the "
+                                   "engines side by side; the numbers")
     w.add_argument("log", type=Path)
     w.add_argument("video", type=Path)
     w.add_argument("outdir", type=Path)
+    w.add_argument("--compare", action="append", metavar="LOG:VIDEO",
+                   help="another engine's run of the same script, for the comparison tab (repeatable)")
+    w.add_argument("--history", nargs="+", metavar="LOG",
+                   help="every recorded run to count falls and walks over, by engine (same script only)")
     a = ap.parse_args()
     {"run": cmd_run, "render": cmd_render, "web": cmd_web}[a.cmd](a)
 

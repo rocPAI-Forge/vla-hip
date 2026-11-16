@@ -621,7 +621,10 @@ $PY tests/test_gr00t_server.py      # 它的测试；最后一行是 "test_gr00t
 `language {key: [[str]] per item}`），也可以在加 `--use-sim-policy-wrapper` 时用扁平
 格式（`video.key`、`state.key`，语言键每项一个 `[str]`）。动作以机器人单位返回：
 `{key（扁平格式为 action.key）: float32 (B, horizon, D)}`，附带
-`info = {"vla_hip_ms": [每项一个]}`。
+`info = {"vla_hip_ms", "pre_ms", "post_ms": [每项一个]}`：引擎自身的耗时，以及服务端在
+它之前（图像、指令、状态）和之后（反归一化）的耗时。加 `--oracle LIBVLA` 时，同一个协议
+背后换成 vla.cpp 的 `libvla.so`（CPU 版或 ROCm 版），经由 `python/vla_hip_server.py` 的
+`OracleModel`。
 
 服务端也做了客户端那部分工作。embodiment 的模态配置、统计量、投影层槽位和图像尺寸都从
 GGUF 读取（vla.cpp 的转换脚本把它们存在里面）；观测按 Isaac-GR00T 的评测预处理处理，
@@ -666,23 +669,51 @@ $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_de
 - 下蹲依赖数据集的状态排布（见上文"场景和状态"）：按 `meta/info.json` 给出的顺序填入
   关节时，骨盆始终高于 0.74 m。
 
-网页版回放一次运行：
+#### 网页，以及同一闭环里的三个引擎
 
 ```bash
-$PY bench/gr00t_sonic_demo.py render --clean outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4
-$PY bench/gr00t_sonic_demo.py web outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4 outputs/sonic_demo/web
+PY=$PY bench/gr00t_sonic_demo.sh     # vla-hip、vla.cpp ROCm、vla.cpp CPU；然后生成网页和 zip
 ```
 
-`run` 还会在主进程（核 8-13）里每 50 ms 采样一次：每个逻辑 CPU 的占用率
-（`/proc/stat`）、GPU 的占用率（amdgpu 的 `gpu_busy_percent`，是一个滑动平均值），
-以及客户端在 GPU 图形引擎上的时间（DRM fdinfo）。引擎的计算任务经由 KFD 提交，fdinfo
-不统计，所以网页上的推理占比用 GPU 总占用减去渲染得到。`web` 把 `index.html`（模板
-`bench/gr00t_sonic_demo.html`，内嵌这次运行的数据）写在视频旁边：三个标签分别是运行
-回放（指令、每次调用的延迟、GPU 和每个 CPU 核的占用与视频同步）、按运行硬件着色的分层
-架构，以及关键数字，可切换中英文。可以直接从磁盘打开 `index.html`，或者用支持 HTTP
-Range 请求的服务器提供：Python 的 `http.server` 不支持，视频就无法拖动。2026-11-15 用
-默认时间表的那次运行：GPU 平均占用 32.6%（其中渲染 1.6%），核 0-7 为 7.7%，核 14 为
-4.5%，核 15 为 27.4%，其他核低于 1%。
+`bench/gr00t_sonic_demo.sh` 让同一个服务端背后依次换上每个引擎，各跑一次默认时间表
+（`run --oracle` 把 vla.cpp 的 `libvla.so` 放到服务端后面；它的 CPU 引擎用 8 个线程，
+跑在客户端的核 0-7 上），给每次运行渲染一段干净的视频（`render --clean`：只有机器人相机
+小窗，没有叠加文字），然后写出 `index.html`（模板 `bench/gr00t_sonic_demo.html`，内嵌各次
+运行的数据）、各段视频和它们的 zip。可切换中英文，共四个标签：vla-hip 的运行回放（指令、
+每次调用的延迟、GPU 占用与余量、封装功率、各进程的 CPU，都与视频同步）；按运行硬件着色的
+分层架构，以及每个引擎 1.2 秒的时序图；三个引擎并排对比；关键数字。可以直接从磁盘打开
+`index.html`，或者用支持 HTTP Range 请求的服务器提供（Python 的 `http.server` 不支持，
+视频就无法拖动）。
+
+运行期间，主进程（核 8-13）每 50 ms 采样一次：GPU 占用率（amdgpu 的
+`gpu_busy_percent`，是一个滑动平均值）；客户端在 GPU 图形引擎上的时间（DRM fdinfo；
+引擎的计算任务经由 KFD 提交，fdinfo 不统计，所以推理占比用总占用减去渲染得到）；封装功率
+（amdgpu 的 PPT，即整颗 APU，服务端加载前先测 3 s 空闲值）；以及调度器记录的每个进程的
+运行时间（`/proc/PID/task/*/schedstat`）。这里不能用 `/proc/stat` 的每核占用：它来自
+1 kHz 的时钟节拍（`CONFIG_HZ=1000`），会和总线的 1 kHz 循环产生混叠，核 15 的读数可以在
+1% 到 27% 之间任意跳。服务端还会返回它自己的耗时拆分（`pre_ms`、`post_ms`），wbc 也会
+记录它用到的是动作块里的第几个 token，所以网页能显示机器人执行时动作计划已经“多旧”。
+
+2026-11-16 对三个引擎各跑了三轮（BF16，4 步，默认时间表，40 s）：
+
+| 引擎 | 往返 p50 | 每秒调用次数 | 动作块使用时的“年龄” p50 | 动作块用完 | GPU 占用 | 封装功率（空闲 11-13 W） |
+|------|---------:|-------------:|-------------------------:|-----------:|---------:|-------------------------:|
+| vla-hip | 63.6-63.7 ms | 4.8-4.9 | 160 ms | 0% | 32.5-32.6% | 49.1-49.3 W |
+| vla.cpp ROCm | 177.3-177.5 ms | 4.7-4.8 | 280 ms | 0-0.4% | 84.5-85.5% | 80.1-80.3 W |
+| vla.cpp CPU，8 线程 | 379-527 ms | 1.3-1.7 | 680-780 ms | 33-66% | 0.1-0.5% | 64.8-68.3 W |
+
+“动作块用完”指 wbc 的周期中，动作块已经越过第 40 步的那部分：解码器只能重复最后一个
+token，直到下一个动作块到达。同一个闭环，vla-hip 只用三分之一的 GPU，封装功率比 vla.cpp
+的 ROCm 后端低 31 W。摔倒和行走并非每次都一样（噪声是随机采样的，时序也有差异）：在
+默认时间表的所有录制运行中，vla-hip 8 次都没有摔倒，7 次走了起来；vla.cpp ROCm 4 次中
+摔倒 1 次（16.6 s，弓步开始时），走起来 2 次；vla.cpp CPU 4 次中摔倒 2 次（7.0 s 和
+25.0 s），走起来 3 次。网页按同样的方式统计（`web --history`）；它的视频选的是 CPU 引擎在
+25.0 s 摔倒的那一轮。
+
+后续还没做的：在同一块 GPU 上、VLA 旁边再跑第二个模型（FoundationStereo 的 HIP 移植，
+双目深度，用网页上显示的那部分余量）；int8 DiT 权重加 2 个 flow 步（约 40 ms），VLA 提到
+10 Hz；检查点的更多指令（kick、dance、jump on one leg）；在这台机器上提供、可以由观众下
+指令的实时版；以及在接入实体 G1 之前，离线检查真实相机画面与训练画面的差距。
 
 它就是第 9 节的闭环，所以限制相同（没有 SCHED_FIFO、独立核和 PM QoS；场景和观测构造
 是用公开资料重建的），机器人相机看到的是训练画面里那种灰色场景。换成实体 G1 时，需要
@@ -729,6 +760,7 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic
 $PY tests/test_gr00t_server.py
 $PY bench/gr00t_sonic_demo.py run
 $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
+PY=$PY bench/gr00t_sonic_demo.sh          # 三个引擎、网页和它的 zip
 ```
 
 测延迟需要机器安静：没有其他 `/dev/kfd` 用户，也没有占 CPU 的任务（它们共用内存
@@ -767,6 +799,6 @@ $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_de
 | `tests/data/gr00t_sonic/<prompt>/` | 8 组输入及对应的 vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | 门控：对照 vla.cpp 的 24 项检查和 graph 与 eager 一致性检查；GGUF 存在时由 `make test` 运行 |
 | `python/vla_hip_gr00t_server.py`、`tests/test_gr00t_server.py` | 基于 vla-hip 的 Isaac-GR00T 策略服务端协议，以及它与 `bench/gr00t_sonic.py` 的对照测试 |
-| `bench/gr00t_sonic_demo.py`、`bench/gr00t_sonic_demo.html` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run`（含 CPU 与 GPU 采样）、`render`、`web` 及其网页模板 |
+| `bench/gr00t_sonic_demo.py`、`bench/gr00t_sonic_demo.html`、`bench/gr00t_sonic_demo.sh` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run`（含 CPU 与 GPU 采样）、`render`、`web` 及其网页模板 |
 | `src/gr00t.c` | GR00T N1.7 和 VLA-JEPA 的 `VLA_HIP_STEPS`；`VLA_HIP_GR00T_I8_FFN`；最近 8 种输入形状各一个 graph |
 | 测量机器上的日志（不在 git 中） | `outputs/ab/sonic-20261105-183336.log`、`outputs/ab/sonic-ffn-20261105.log`、`outputs/sonic/loop-20261105.log`、`outputs/sonic/loop-ffn-20261105.log`、`outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`、`outputs/sonic/paced-20261106.log` |

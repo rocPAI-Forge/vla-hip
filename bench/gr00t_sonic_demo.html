@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- bench/gr00t_sonic_demo.py web fills in DATA and writes this next to the run's video. -->
+<!-- bench/gr00t_sonic_demo.py web fills in DATA and writes this next to the run's videos. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -7,48 +7,56 @@
 <title>vla-hip: GR00T N1.7 on a simulated G1</title>
 <style>
 :root { --fg: #1f2328; --fg2: #57606a; --fg3: #8c959f; --line: #d0d7de; --bg: #ffffff; --bg2: #f6f8fa;
-  --gpu: #0969da; --vla: #8250df; --wbc: #1a7f37; --bus: #bc4c00; --idle: #eaeef2; }
+  --gpu: #0969da; --vla: #8250df; --wbc: #1a7f37; --bus: #bc4c00; --idle: #eaeef2; --bad: #cf222e; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 "Segoe UI", "Noto Sans", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", Arial, sans-serif; }
 header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px 8px; flex-wrap: wrap; }
 h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 16px; margin: 20px 0 6px; }
 .sub { color: var(--fg2); font-size: 12.5px; }
 .lang { margin-left: auto; display: flex; gap: 4px; }
 button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--fg2); border-radius: 999px; padding: 3px 12px; cursor: pointer; }
 button.on { background: var(--fg); border-color: var(--fg); color: #fff; }
-nav { display: flex; gap: 6px; padding: 0 24px 12px; border-bottom: 1px solid var(--line); }
+nav { display: flex; gap: 6px; padding: 0 24px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 main { padding: 16px 24px 32px; }
 section { display: none; } section.on { display: block; }
 .demo { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
 video { width: 100%; max-height: 58vh; display: block; background: #000; border-radius: 6px; }
-.panel { display: flex; flex-direction: column; gap: 14px; }
+.panel { display: flex; flex-direction: column; gap: 12px; }
 .box { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .label { color: var(--fg2); font-size: 12px; }
 .task { font-size: 22px; font-weight: 600; line-height: 1.25; }
-.big { font-size: 22px; font-weight: 600; }
+.big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.row .name { width: 76px; color: var(--fg2); white-space: nowrap; }
+.row .name { width: 170px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track { flex: 1; height: 10px; background: var(--idle); border-radius: 2px; overflow: hidden; display: flex; }
 .track > div { height: 100%; }
-.row .val { width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.row .val { width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--fg2); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .charts { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
-.charts canvas { width: 100%; height: 110px; display: block; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+canvas.chart { width: 100%; height: 110px; display: block; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .timeline { position: relative; height: 26px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; cursor: pointer; display: flex; }
 .timeline > div { height: 100%; font-size: 11.5px; padding: 4px 6px; white-space: nowrap; overflow: hidden; border-right: 1px solid #fff; color: var(--fg); }
 .caption { color: var(--fg3); font-size: 12px; margin-top: 6px; }
 .arch { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
-.arch svg { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+.arch svg, #gantt svg { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; display: block; }
 .arch svg .node { cursor: pointer; }
-.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .cards .box .big { color: var(--gpu); }
+.vids { display: grid; gap: 12px; }
+.vids video { max-height: none; }
+.vids .head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+.vids .head b { font-size: 15px; }
+.bad { color: var(--bad); font-weight: 600; }
+.good { color: var(--wbc); font-weight: 600; }
+.ctl { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+.ctl input { flex: 1; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 8px; }
 th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 th { background: var(--bg2); font-weight: 600; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-h2 { font-size: 16px; margin: 20px 0 6px; }
-@media (max-width: 1000px) { .demo, .arch { grid-template-columns: 1fr; } .cards { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 1000px) { .demo, .arch { grid-template-columns: 1fr; } .cards { grid-template-columns: repeat(2, 1fr); } .vids { grid-template-columns: 1fr !important; } }
 </style>
 </head>
 <body>
@@ -60,6 +68,7 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
 <nav>
   <button data-tab="demo" data-t="tab_demo"></button>
   <button data-tab="arch" data-t="tab_arch"></button>
+  <button data-tab="cmp" data-t="tab_cmp"></button>
   <button data-tab="nums" data-t="tab_nums"></button>
 </nav>
 <main>
@@ -69,8 +78,8 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
       <video id="v" src="demo.mp4" controls muted playsinline autoplay loop></video>
       <div class="charts">
         <div class="timeline" id="tl"></div>
-        <canvas id="cLat"></canvas>
-        <canvas id="cGpu"></canvas>
+        <canvas class="chart" id="cLat"></canvas>
+        <canvas class="chart" id="cGpu"></canvas>
       </div>
       <div class="caption" data-t="cap_demo"></div>
     </div>
@@ -87,23 +96,21 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
       </div>
       <div class="box">
         <div class="label" data-t="gpu"></div>
-        <div class="big" id="gpuv"></div>
-        <div class="row"><div class="track" id="gpubar"></div></div>
+        <div><span class="big" id="gpuv"></span> <span class="label" id="gpuh"></span></div>
+        <div class="row" style="margin-top:4px"><div class="track" id="gpubar"></div></div>
         <div class="legend" style="margin-top:6px">
           <span><i style="background:var(--gpu)"></i><span data-t="gpu_inf"></span></span>
           <span><i style="background:#79b8ff"></i><span data-t="gpu_render"></span></span>
-          <span><i style="background:var(--idle)"></i><span data-t="idle"></span></span>
+          <span><i style="background:var(--idle)"></i><span data-t="headroom"></span></span>
         </div>
       </div>
       <div class="box">
+        <div class="label" data-t="power"></div>
+        <div><span class="big" id="pw"></span> <span class="label" id="pwi"></span></div>
+      </div>
+      <div class="box">
         <div class="label" data-t="cpu"></div>
-        <div id="cpu" style="display:flex;flex-direction:column;gap:3px;margin-top:6px"></div>
-        <div class="legend" style="margin-top:8px">
-          <span><i style="background:var(--vla)"></i><span data-t="role_vla"></span></span>
-          <span><i style="background:var(--wbc)"></i><span data-t="role_wbc"></span></span>
-          <span><i style="background:var(--bus)"></i><span data-t="role_bus"></span></span>
-          <span><i style="background:var(--fg3)"></i><span data-t="role_other"></span></span>
-        </div>
+        <div id="cpu" style="display:flex;flex-direction:column;gap:4px;margin-top:6px"></div>
       </div>
     </div>
   </div>
@@ -111,7 +118,13 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
 
 <section id="arch">
   <div class="arch">
-    <div id="svgwrap"></div>
+    <div>
+      <div id="svgwrap"></div>
+      <h2 data-t="gantt_title"></h2>
+      <div id="gantt"></div>
+      <div class="legend" id="gantt_legend" style="margin-top:6px"></div>
+      <div class="caption" data-t="gantt_cap"></div>
+    </div>
     <div class="panel">
       <div class="box"><div class="label" data-t="arch_click"></div><h2 id="ad_t" style="margin-top:4px"></h2><div id="ad_b"></div></div>
       <div class="box"><div class="label" data-t="comm"></div><div id="comm"></div></div>
@@ -119,11 +132,21 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
   </div>
 </section>
 
+<section id="cmp">
+  <div class="label" data-t="cmp_intro"></div>
+  <div class="ctl"><button id="playall" data-t="play"></button><input type="range" id="seek" min="0" max="1000" value="0"><span class="label" id="seekt"></span></div>
+  <div class="vids" id="vids"></div>
+  <h2 data-t="z_title"></h2>
+  <canvas class="chart" id="cZ" style="height:150px"></canvas>
+  <table id="cmpt"></table>
+  <div class="caption" data-t="cmp_cap2"></div>
+</section>
+
 <section id="nums">
   <div class="cards" id="cards"></div>
-  <h2 data-t="cmp_title"></h2>
-  <table id="cmp"></table>
-  <div class="caption" data-t="cmp_cap"></div>
+  <h2 data-t="doc_title"></h2>
+  <table id="doc"></table>
+  <div class="caption" data-t="doc_cap"></div>
   <h2 data-t="res_title"></h2>
   <table id="res"></table>
   <div class="caption" data-t="res_cap"></div>
@@ -132,174 +155,191 @@ h2 { font-size: 16px; margin: 20px 0 6px; }
 
 <script>
 const D = /*DATA*/null;
+const S = D.summary;
 const T = {
   en: {
     title: "vla-hip: GR00T N1.7 drives a simulated Unitree G1 on one AMD chip",
-    subtitle: "Recorded real-time run, " + D.date + " · AMD Ryzen AI Max+ 395 (Strix Halo, Radeon 8060S) · ROCm 7.2.1",
-    tab_demo: "Robot demo", tab_arch: "Architecture", tab_nums: "Key numbers",
+    subtitle: "Recorded real-time runs, " + D.date + " · AMD Ryzen AI Max+ 395 (Strix Halo, Radeon 8060S) · ROCm 7.2.1",
+    tab_demo: "Robot demo", tab_arch: "Architecture", tab_cmp: "Engine comparison", tab_nums: "Key numbers",
     now: "Instruction", last_call: "Latest VLA call (every 0.2 s)", engine: "ms on the GPU (vla-hip engine)",
     rt: "round trip through the Isaac-GR00T protocol: ", gpu: "GPU busy (Radeon 8060S)",
-    gpu_inf: "VLA inference (vla-hip)", gpu_render: "camera rendering", idle: "idle",
-    cpu: "CPU cores, busy share (logical 0-15; the last row averages their SMT siblings 16-31)",
-    role_vla: "VLA client + vla-hip server", role_wbc: "whole-body controller", role_bus: "physics + motor PD", role_other: "other",
+    gpu_inf: "VLA inference (vla-hip)", gpu_render: "camera rendering", headroom: "headroom", free: " free for other work",
+    power: "Package power (whole APU: CPU, GPU, memory)", idle_w: "idle ", over: " above idle",
+    cpu: "CPU, per process, % of one core",
+    roles: { server: "vla-hip server · CPU 0-7", client: "Isaac-GR00T client · CPU 0-7", wbc: "controller · CPU 14", bus: "physics · CPU 15", parent: "launcher, sampler · CPU 8-13", other: "cores 16-31, mean" },
     held: "held by the band", t: "t = ", s: " s",
-    lat_chart: "VLA call latency (ms): engine on the GPU, and round trip", gpu_chart: "GPU busy (%): total and rendering",
-    cap_demo: "Everything on this page comes from one recorded real-time run: the video is rendered from the run's 50 Hz pose log, and the panels replay the latency of each call and the CPU and GPU use sampled every 50 ms during the run. Click the timeline or a chart to jump. GPU inference share = GPU busy minus the rendering process's graphics time (the compute engine is not reported per process).",
+    lat_chart: "VLA call latency (ms): engine on the GPU, and round trip", gpu_chart: "GPU busy (%): total and rendering; package power (W)",
+    cap_demo: "Everything on this page comes from recorded real-time runs: the video is rendered from the run's 50 Hz pose log, and the panels replay each call's latency and the use sampled every 50 ms during the run. GPU inference = GPU busy less the rendering process's graphics time (the compute engine is not reported per process). CPU = each process's own run time from the scheduler; per-core shares from /proc/stat would alias with the 1 kHz physics loop. Click the timeline or a chart to jump.",
     arch_click: "Click a block for details", comm: "How the processes talk",
-    cards: ["Round trip p50 (p99)", "vla-hip engine p50 (p99)", "GPU busy, mean", "Falls", "Controller ticks late", "Physics cycles over 1 ms", "Pelvis lowest (squat)", "Distance walked"],
-    cmp_title: "Against the PyTorch ROCm baseline (closed loop, 5 Hz, observation to action)",
-    cmp_head: ["configuration", "the PyTorch ROCm baseline", "vla-hip, rebuilt loop", "speedup"],
-    cmp_rows: [["BF16, 4 flow steps", "123 (124) ms", "64.6 (65.6) ms", "1.9x"], ["int8 DiT FFN only, 2 flow steps", "81 (118) ms", "40.9 (41.6) ms", "2.0x"]],
-    cmp_cap: "p50 (p99). From docs/gr00t-sonic.md, section 9 (2026-11-05); the PyTorch ROCm baseline's own loop is not public, so vla-hip's numbers come from a loop rebuilt from public parts at the same rates and cores.",
-    res_title: "Where the work runs in this run",
+    gantt_title: "1.2 seconds on the clock: what runs when",
+    gantt_cap: "Laid out from each engine's median times in its run: render and state, the server's preprocessing, the engine, the postprocessing, and the protocol (the round trip less those, split around the engine). A chunk covers the 0.8 s after its observation; the controller takes the token for the current 20 ms, and once a chunk is used up before the next one lands it repeats the last token.",
+    g_cpu: "client + server, CPU 0-7", g_eng: "engine", g_plan: "action plan in use", g_wbc: "controller, every 20 ms · CPU 14", g_bus: "physics, every 1 ms · CPU 15",
+    g_render: "render + state", g_proto: "protocol, pre/postprocessing", g_gpu: "engine on the GPU", g_cpueng: "engine on the CPU", g_fresh: "plan fresh", g_stale: "plan used up: last token repeated", g_arrive: "chunk lands",
+    cmp_intro: "The same script, scene and seed through the same Isaac-GR00T server, with three engines behind it. The robot waits for nothing: a slower engine hands the controller older plans, and once a plan runs out the controller repeats its last step.",
+    play: "Play all", pause: "Pause all",
+    z_title: "Pelvis height (m): a squat dips to ~0.45, a fall drops below 0.3",
+    cmp_head: ["engine", "round trip p50", "calls a second", "plan age when used, p50", "plan used up", "GPU busy", "package power", "this run", "falls, all runs", "walked, all runs"],
+    fell: "fell at ", ok: "no fall",
+    cmp_cap2: "vla.cpp is the open-source reference engine (CPU, and its own ROCm backend; the CPU engine on the client's 8 cores). Plan age: how long after its observation the controller is acting on a chunk's token; a chunk covers 0.8 s. A fall or a walk is not the same every run (the model samples its noise, and the timing differs): the last two columns count every recorded run of this script per engine, the videos show one session.",
+    cards: ["Round trip p50 (p99)", "vla-hip engine p50 (p99)", "GPU busy, mean", "GPU headroom", "Package power, running (idle)", "Falls", "Controller ticks late", "Physics cycles over 1 ms", "Pelvis lowest (squat)", "Distance walked"],
+    doc_title: "Against the PyTorch ROCm baseline (closed loop, 5 Hz, observation to action)",
+    doc_head: ["configuration", "the PyTorch ROCm baseline", "vla-hip, rebuilt loop", "speedup"],
+    doc_rows: [["BF16, 4 flow steps", "123 (124) ms", "64.6 (65.6) ms", "1.9x"], ["int8 DiT FFN only, 2 flow steps", "81 (118) ms", "40.9 (41.6) ms", "2.0x"]],
+    doc_cap: "p50 (p99). From docs/gr00t-sonic.md, section 9 (2026-11-05); the PyTorch ROCm baseline's own loop is not public, so vla-hip's numbers come from a loop rebuilt from public parts at the same rates and cores.",
+    res_title: "Where the work runs in the vla-hip run",
     res_head: ["part", "runs on", "rate", "time per run", "mean load"],
-    res_cap: "GPU headroom: the GPU is idle about two thirds of the time, room for perception or a second model next to the VLA.",
+    res_cap: "The server's share is mostly the ROCm runtime's thread polling for the GPU while the engine runs; VLA_HIP_BLOCKING_SYNC=1 has it sleep instead (same outputs).",
   },
   zh: {
     title: "vla-hip：GR00T N1.7 在一颗 AMD 芯片上驱动仿真宇树 G1",
     subtitle: "实时运行录制，" + D.date + " · AMD Ryzen AI Max+ 395（Strix Halo，Radeon 8060S）· ROCm 7.2.1",
-    tab_demo: "运控演示", tab_arch: "分层架构", tab_nums: "关键数字",
+    tab_demo: "运控演示", tab_arch: "分层架构", tab_cmp: "引擎对比", tab_nums: "关键数字",
     now: "当前指令", last_call: "最近一次 VLA 调用（每 0.2 秒一次）", engine: "ms，GPU 上的 vla-hip 引擎耗时",
     rt: "经 Isaac-GR00T 协议的往返耗时：", gpu: "GPU 占用率（Radeon 8060S）",
-    gpu_inf: "VLA 推理（vla-hip）", gpu_render: "相机画面渲染", idle: "空闲",
-    cpu: "CPU 核占用率（逻辑核 0-15；最后一行是它们的 SMT 兄弟核 16-31 的平均值）",
-    role_vla: "VLA 客户端 + vla-hip 服务端", role_wbc: "全身控制器", role_bus: "物理仿真 + 电机 PD", role_other: "其他",
+    gpu_inf: "VLA 推理（vla-hip）", gpu_render: "相机画面渲染", headroom: "余量", free: " 空闲，可用于其他任务",
+    power: "封装功率（整颗 APU：CPU、GPU、内存）", idle_w: "空闲 ", over: " 高于空闲",
+    cpu: "CPU，按进程统计，单位为一个核的百分比",
+    roles: { server: "vla-hip 服务端 · CPU 0-7", client: "Isaac-GR00T 客户端 · CPU 0-7", wbc: "全身控制器 · CPU 14", bus: "物理仿真 · CPU 15", parent: "启动与采样 · CPU 8-13", other: "核 16-31 平均" },
     held: "弹性带托住", t: "t = ", s: " 秒",
-    lat_chart: "VLA 调用延迟（ms）：GPU 上的引擎耗时与往返耗时", gpu_chart: "GPU 占用率（%）：总占用与渲染",
-    cap_demo: "本页所有内容都来自同一次实时运行的录制：视频按运行时 50 Hz 的姿态日志渲染，各面板回放每次调用的延迟，以及运行期间每 50 ms 采样一次的 CPU 和 GPU 占用。点击时间轴或曲线可以跳转。GPU 推理占比 = GPU 总占用减去渲染进程的图形引擎时间（计算引擎没有按进程统计）。",
+    lat_chart: "VLA 调用延迟（ms）：GPU 上的引擎耗时与往返耗时", gpu_chart: "GPU 占用率（%）：总占用与渲染；封装功率（W）",
+    cap_demo: "本页所有内容都来自实时运行的录制：视频按运行时 50 Hz 的姿态日志渲染，各面板回放每次调用的延迟，以及运行期间每 50 ms 采样一次的资源占用。GPU 推理 = GPU 总占用减去渲染进程的图形引擎时间（计算引擎没有按进程统计）。CPU 取调度器记录的每个进程的实际运行时间；按核统计的 /proc/stat 会和 1 kHz 的物理循环产生混叠。点击时间轴或曲线可以跳转。",
     arch_click: "点击方块查看说明", comm: "进程之间如何通信",
-    cards: ["往返 p50（p99）", "vla-hip 引擎 p50（p99）", "GPU 平均占用", "摔倒次数", "控制器超时次数", "物理循环超过 1 ms", "骨盆最低（下蹲）", "行走距离"],
-    cmp_title: "与 PyTorch ROCm 基线对比（闭环，5 Hz，观测到动作）",
-    cmp_head: ["配置", "PyTorch ROCm 基线", "vla-hip，复现的闭环", "加速比"],
-    cmp_rows: [["BF16，4 个 flow 步", "123 (124) ms", "64.6 (65.6) ms", "1.9x"], ["只量化 DiT FFN 的 int8，2 个 flow 步", "81 (118) ms", "40.9 (41.6) ms", "2.0x"]],
-    cmp_cap: "p50 (p99)。来自 docs/gr00t-sonic.md 第 9 节（2026-11-05）；PyTorch ROCm 基线自己的闭环没有公开，vla-hip 的数字来自按同样频率和核分配、用公开资料复现的闭环。",
-    res_title: "这次运行中各部分跑在哪里",
+    gantt_title: "时间轴上的 1.2 秒：什么时候在跑什么",
+    gantt_cap: "按各引擎在各自运行中的中位数耗时排布：渲染和状态、服务端预处理、引擎、后处理，以及协议通信（往返时间减去以上各项，分在引擎两侧）。一个动作块覆盖观测之后的 0.8 秒；控制器取当前 20 ms 对应的 token，如果下一个动作块到达之前当前的已经用完，就重复最后一个 token。",
+    g_cpu: "客户端 + 服务端，CPU 0-7", g_eng: "引擎", g_plan: "正在使用的动作块", g_wbc: "控制器，每 20 ms · CPU 14", g_bus: "物理仿真，每 1 ms · CPU 15",
+    g_render: "渲染 + 状态", g_proto: "协议、预处理与后处理", g_gpu: "GPU 上的引擎", g_cpueng: "CPU 上的引擎", g_fresh: "动作块有效", g_stale: "动作块用完：重复最后一个 token", g_arrive: "动作块到达",
+    cmp_intro: "同一个时间表、场景和随机种子，经同一个 Isaac-GR00T 服务端，背后换成三个不同的引擎。机器人不会等待：引擎越慢，控制器拿到的动作块越旧；动作块用完时，控制器只能重复最后一步。",
+    play: "全部播放", pause: "全部暂停",
+    z_title: "骨盆高度（m）：下蹲约降到 0.45，摔倒会低于 0.3",
+    cmp_head: ["引擎", "往返 p50", "每秒调用次数", "动作块使用时的“年龄” p50", "动作块用完的时间占比", "GPU 占用", "封装功率", "这次运行", "所有运行中摔倒", "所有运行中走起来"],
+    fell: "摔倒于 ", ok: "没有摔倒",
+    cmp_cap2: "vla.cpp 是开源的参考引擎（CPU 版和它自带的 ROCm 后端；CPU 版跑在客户端的 8 个核上）。动作块“年龄”：控制器执行某个 token 时，距离它对应的观测过了多久；一个动作块覆盖 0.8 秒。摔倒和行走并非每次都一样（模型会随机采样噪声，时序也有差异）：最后两列统计这个时间表下每个引擎的所有录制运行，视频展示的是其中一轮。",
+    cards: ["往返 p50（p99）", "vla-hip 引擎 p50（p99）", "GPU 平均占用", "GPU 余量", "封装功率，运行时（空闲）", "摔倒次数", "控制器超时次数", "物理循环超过 1 ms", "骨盆最低（下蹲）", "行走距离"],
+    doc_title: "与 PyTorch ROCm 基线对比（闭环，5 Hz，观测到动作）",
+    doc_head: ["配置", "PyTorch ROCm 基线", "vla-hip，复现的闭环", "加速比"],
+    doc_rows: [["BF16，4 个 flow 步", "123 (124) ms", "64.6 (65.6) ms", "1.9x"], ["只量化 DiT FFN 的 int8，2 个 flow 步", "81 (118) ms", "40.9 (41.6) ms", "2.0x"]],
+    doc_cap: "p50 (p99)。来自 docs/gr00t-sonic.md 第 9 节（2026-11-05）；PyTorch ROCm 基线自己的闭环没有公开，vla-hip 的数字来自按同样频率和核分配、用公开资料复现的闭环。",
+    res_title: "vla-hip 这次运行中各部分跑在哪里",
     res_head: ["部分", "运行在", "频率", "每次耗时", "平均负载"],
-    res_cap: "GPU 余量：约三分之二的时间 GPU 是空闲的，可以在 VLA 旁边再跑感知或第二个模型。",
+    res_cap: "服务端的 CPU 占用主要是 ROCm 运行时在引擎运行期间轮询 GPU 的线程；设 VLA_HIP_BLOCKING_SYNC=1 后它改为休眠等待（输出不变）。",
   },
 };
 const TASKS = { "stand": "站立", "squat": "下蹲", "do a forward lunge": "向前弓步", "walk and turn around": "行走并转身",
   "kick": "踢腿", "dance": "跳舞", "dance the macarena": "跳马卡雷纳舞", "jump on one leg": "单腿跳" };
-const COL = { gpu: "#0969da", render: "#79b8ff", vla: "#8250df", wbc: "#1a7f37", bus: "#bc4c00", other: "#8c959f", idle: "#eaeef2" };
+const COL = { gpu: "#0969da", render: "#79b8ff", vla: "#8250df", wbc: "#1a7f37", bus: "#bc4c00", other: "#8c959f", idle: "#eaeef2", bad: "#cf222e", watts: "#bf8700" };
+const ROLECOL = { server: COL.vla, client: COL.vla, wbc: COL.wbc, bus: COL.bus, parent: COL.other, other: COL.other };
+const ENGCOL = ["#0969da", "#8250df", "#bc4c00", "#1a7f37"];
+const SEG = { stand: "#eaeef2", squat: "#ddf4ff", "do a forward lunge": "#fbefff", "walk and turn around": "#dafbe1" };
 let lang = "en";
 const tr = (k) => T[lang][k];
 const taskName = (s) => lang === "zh" ? (TASKS[s] || s) : s;
 const bisect = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= x) lo = m + 1; else hi = m; } return lo; };
-const SEG = { stand: "#eaeef2", squat: "#ddf4ff", "do a forward lunge": "#fbefff", "walk and turn around": "#dafbe1" };
-
-function role(c) { return c < 8 ? "vla" : c === 14 ? "wbc" : c === 15 ? "bus" : "other"; }
+const mean = (a, i0, i1) => { let s = 0, n = 0; for (let i = Math.max(0, i0); i < Math.min(a.length, i1); i++) { s += a[i]; n++; } return n ? s / n : 0; };
+const runs = [{ video: "demo.mp4", summary: S, t: D.main_t, z: D.main_z }].concat(D.compare);
 
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.querySelectorAll("[data-t]").forEach((e) => { e.textContent = tr(e.dataset.t); });
   document.getElementById("en").classList.toggle("on", lang === "en");
   document.getElementById("zh").classList.toggle("on", lang === "zh");
-  buildTimeline(); drawStatic(); buildArch(); buildNums(); update(true);
+  buildTimeline(); buildCpu(); drawStatic(); buildArch(); buildGantt(); buildCmp(); buildNums(); update(true);
 }
 
 /* ---------------- demo tab */
 const v = document.getElementById("v");
-const cpuBox = document.getElementById("cpu");
-const cores = [...Array(16).keys()];
-cpuBox.innerHTML = cores.map((c) => `<div class="row"><span class="name" id="cn${c}"></span><div class="track"><div id="cb${c}"></div></div><span class="val" id="cv${c}"></span></div>`).join("") +
-  `<div class="row"><span class="name" id="cnS"></span><div class="track"><div id="cbS"></div></div><span class="val" id="cvS"></span></div>`;
-
+const ROLES = Object.keys(D.u_proc).concat(["other"]);
+function buildCpu() {
+  document.getElementById("cpu").innerHTML = ROLES.map((r) => `<div class="row"><span class="name">${tr("roles")[r]}</span><div class="track"><div id="cb_${r}" style="background:${ROLECOL[r]}"></div></div><span class="val" id="cv_${r}"></span></div>`).join("");
+}
 function buildTimeline() {
-  const tl = document.getElementById("tl");
-  const sc = D.script, end = D.seconds;
+  const tl = document.getElementById("tl"), sc = D.script, end = D.seconds;
   tl.innerHTML = sc.map(([t0, name], i) => {
     const t1 = i + 1 < sc.length ? sc[i + 1][0] : end;
     return `<div style="width:${100 * (t1 - t0) / end}%;background:${SEG[name] || "#eaeef2"}" title="${taskName(name)}">${taskName(name)}</div>`;
-  }).join("");
-  tl.insertAdjacentHTML("beforeend", `<span id="tlh" style="position:absolute;top:0;bottom:0;width:2px;background:#1f2328"></span>`);
+  }).join("") + `<span id="tlh" style="position:absolute;top:0;bottom:0;width:2px;background:#1f2328"></span>`;
   tl.onclick = (e) => { const r = tl.getBoundingClientRect(); v.currentTime = D.seconds * (e.clientX - r.left) / r.width; };
 }
-
 const charts = {};
-function setupCanvas(id) {
+function setupCanvas(id, seek) {
   const c = document.getElementById(id), dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth, h = c.clientHeight;
+  if (!w) return null;
   c.width = w * dpr; c.height = h * dpr;
   const off = document.createElement("canvas"); off.width = c.width; off.height = c.height;
-  c.onclick = (e) => { const r = c.getBoundingClientRect(); v.currentTime = D.seconds * (e.clientX - r.left - 40) / (r.width - 50); };
+  c.onclick = (e) => { const r = c.getBoundingClientRect(); seek(D.seconds * (e.clientX - r.left - 40) / (r.width - 50)); };
   return { c, off, w, h, dpr };
 }
-function plot(ch, series, ymax, title, unit) {
+function plot(ch, series, ymax, title, unit, ymax2, unit2) {
   const g = ch.off.getContext("2d"), { w, h, dpr } = ch;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-  const x0 = 40, x1 = w - 10, y0 = 20, y1 = h - 18;
+  const x0 = 40, x1 = w - (ymax2 ? 40 : 10), y0 = 20, y1 = h - 18;
   g.font = "11px sans-serif"; g.fillStyle = "#57606a"; g.fillText(title, x0, 13);
   g.strokeStyle = "#eaeef2"; g.lineWidth = 1;
-  for (const f of [0, 0.5, 1]) { const y = y1 - f * (y1 - y0); g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); g.fillText((ymax * f).toFixed(0) + unit, 4, y + 4); }
+  for (const f of [0, 0.5, 1]) {
+    const y = y1 - f * (y1 - y0); g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke();
+    g.fillText((ymax * f).toFixed(ymax < 2 ? 1 : 0) + unit, 4, y + 4);
+    if (ymax2) g.fillText((ymax2 * f).toFixed(0) + unit2, x1 + 4, y + 4);
+  }
   for (let s = 0; s <= D.seconds; s += 5) { const x = x0 + (x1 - x0) * s / D.seconds; g.fillText(s + "s", x - 6, h - 4); }
-  for (const [xs, ys, color, width] of series) {
-    g.strokeStyle = color; g.lineWidth = width; g.beginPath();
-    xs.forEach((t, i) => { const x = x0 + (x1 - x0) * t / D.seconds, y = y1 - (y1 - y0) * Math.min(ys[i], ymax) / ymax; i ? g.lineTo(x, y) : g.moveTo(x, y); });
-    g.stroke();
+  for (const [xs, ys, color, width, axis2, dash] of series) {
+    const m = axis2 ? ymax2 : ymax;
+    g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash ? [4, 3] : []); g.beginPath();
+    xs.forEach((t, i) => { const x = x0 + (x1 - x0) * t / D.seconds, y = y1 - (y1 - y0) * Math.min(ys[i], m) / m; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke(); g.setLineDash([]);
   }
   ch.geom = { x0, x1 };
 }
 function drawStatic() {
-  charts.lat = setupCanvas("cLat"); charts.gpu = setupCanvas("cGpu");
-  plot(charts.lat, [[D.call_t, D.call_rt, "#afb8c1", 1.5], [D.call_t, D.call_ms, COL.gpu, 1.5]], 80, tr("lat_chart"), "");
-  plot(charts.gpu, [[D.u_t, D.u_gpu, COL.gpu, 1.5], [D.u_t, D.u_render, COL.render, 1.5]], 50, tr("gpu_chart"), "%");
+  const seek = (t) => { v.currentTime = t; };
+  charts.lat = setupCanvas("cLat", seek); charts.gpu = setupCanvas("cGpu", seek);
+  if (charts.lat) plot(charts.lat, [[D.call_t, D.call_rt, "#afb8c1", 1.5], [D.call_t, D.call_ms, COL.gpu, 1.5]], 80, tr("lat_chart"), "");
+  if (charts.gpu) plot(charts.gpu, [[D.u_t, D.u_gpu, COL.gpu, 1.5], [D.u_t, D.u_render, COL.render, 1.5], [D.u_t, D.u_watts, COL.watts, 1.2, true, true]], 100, tr("gpu_chart"), "%", 100, "W");
 }
 function drawHead(ch, t) {
+  if (!ch) return;
   const g = ch.c.getContext("2d");
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, ch.c.width, ch.c.height); g.drawImage(ch.off, 0, 0);
   g.setTransform(ch.dpr, 0, 0, ch.dpr, 0, 0);
   const x = ch.geom.x0 + (ch.geom.x1 - ch.geom.x0) * t / D.seconds;
   g.strokeStyle = "#1f2328"; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 18); g.lineTo(x, ch.h - 16); g.stroke();
 }
-function mean(a, i0, i1) { let s = 0, n = 0; for (let i = Math.max(0, i0); i < i1; i++) { s += a[i]; n++; } return n ? s / n : 0; }
-
 let lastT = -1;
 function update(force) {
   const t = v.currentTime || 0;
   if (!force && Math.abs(t - lastT) < 1e-3) return;
   lastT = t;
-  const ci = bisect(D.call_t, t) - 1, ui = bisect(D.u_t, t);
+  const ci = bisect(D.call_t, t) - 1, ui = bisect(D.u_t, t), w0 = ui - 10;  // 0.5 s of 50 ms samples
   const task = ci >= 0 ? D.call_task[ci] : D.script[0][1];
   document.getElementById("task").textContent = (lang === "zh" ? "" : "\u201c") + taskName(task) + (lang === "zh" ? "" : "\u201d");
   document.getElementById("time").textContent = tr("t") + t.toFixed(1) + tr("s") + (t < D.hold ? "  (" + tr("held") + ")" : "");
   document.getElementById("eng").textContent = ci >= 0 ? D.call_ms[ci].toFixed(1) : "-";
   document.getElementById("rt").textContent = tr("rt") + (ci >= 0 ? D.call_rt[ci].toFixed(1) + " ms" : "-");
-  const w0 = ui - 10;  // 0.5 s window of 50 ms samples
   const gpu = mean(D.u_gpu, w0, ui), rend = Math.min(gpu, mean(D.u_render, w0, ui));
   document.getElementById("gpuv").textContent = gpu.toFixed(0) + "%";
+  document.getElementById("gpuh").textContent = (100 - gpu).toFixed(0) + "%" + tr("free");
   document.getElementById("gpubar").innerHTML = `<div style="width:${gpu - rend}%;background:${COL.gpu}"></div><div style="width:${rend}%;background:${COL.render}"></div>`;
-  for (const c of cores) {
-    const u = mean(D.u_cpu[c], w0, ui), r = role(c);
-    document.getElementById("cn" + c).textContent = (lang === "zh" ? "核 " : "core ") + c;
-    const b = document.getElementById("cb" + c); b.style.width = u + "%"; b.style.background = COL[r];
-    document.getElementById("cv" + c).textContent = u.toFixed(0) + "%";
+  const pw = mean(D.u_watts, w0, ui);
+  document.getElementById("pw").textContent = pw.toFixed(1) + " W";
+  document.getElementById("pwi").textContent = tr("idle_w") + S.idle_watts.toFixed(1) + " W, +" + (pw - S.idle_watts).toFixed(1) + " W" + tr("over");
+  for (const r of ROLES) {
+    const u = r === "other" ? mean(D.u_other, w0, ui) : mean(D.u_proc[r], w0, ui);
+    document.getElementById("cb_" + r).style.width = Math.min(100, u) + "%";
+    document.getElementById("cv_" + r).textContent = u.toFixed(0) + "%";
   }
-  let s = 0; for (let c = 16; c < 32; c++) s += mean(D.u_cpu[c], w0, ui); s /= 16;
-  document.getElementById("cnS").textContent = lang === "zh" ? "核 16-31" : "16-31";
-  const bs = document.getElementById("cbS"); bs.style.width = s + "%"; bs.style.background = COL.other;
-  document.getElementById("cvS").textContent = s.toFixed(0) + "%";
   document.getElementById("tlh").style.left = (100 * t / D.seconds) + "%";
   drawHead(charts.lat, t); drawHead(charts.gpu, t);
 }
-function loop() { update(false); requestAnimationFrame(loop); }
 
 /* ---------------- architecture tab */
 const ARCH = {
   en: {
     layers: ["VLA layer · 5 Hz · decides what to do", "Whole-body controller · 50 Hz · decides how, without falling", "Physics · 1 kHz · what actually happens"],
-    nodes: {
-      cam: ["Robot camera render", "GPU · OpenGL · ~4.8 ms"],
-      cli: ["Isaac-GR00T client", "CPU 0-7 · the observation"],
-      srv: ["vla-hip server", "CPU 0-7 · preprocessing"],
-      inf: ["GR00T N1.7 inference", "GPU · HIP · ~61 ms"],
-      wbc: ["GEAR-SONIC decoder", "CPU 14 · ONNX, 1 thread · ~0.9 ms"],
-      bus: ["Motor PD + MuJoCo G1", "CPU 15 · ~0.1 ms a 1 ms step"],
-    },
+    nodes: { cam: ["Robot camera render", "GPU · OpenGL · ~4.8 ms"], cli: ["Isaac-GR00T client", "CPU 0-7 · the observation"], srv: ["vla-hip server", "CPU 0-7 · preprocessing"], inf: ["GR00T N1.7 inference", "GPU · HIP · ~61 ms"], wbc: ["GEAR-SONIC decoder", "CPU 14 · ONNX, 1 thread · ~0.9 ms"], bus: ["Motor PD + MuJoCo G1", "CPU 15 · ~0.1 ms a 1 ms step"] },
     edges: { obs: "image", act: "get_action", chunk: "40 motion tokens = next 0.8 s", tgt: "29 joint targets", fb: "joint angles, velocities, IMU", pose: "pose" },
     detail: {
       cam: "Renders the 640x480 view of a camera on the robot's pelvis, the image the model sees, with MuJoCo through EGL on the Radeon 8060S. On a real robot this is the physical camera, and the GPU no longer renders.",
       cli: "Written to NVIDIA Isaac-GR00T's policy-client protocol: it packs the image, the 46-d body state and the scripted instruction, and calls get_action every 0.2 s. A client written for NVIDIA's server works unchanged.",
-      srv: "python/vla_hip_gr00t_server.py, a drop-in for Isaac-GR00T's run_gr00t_server: ZeroMQ REP, msgpack-numpy, the same endpoints. It resizes and crops the image, tokenizes the instruction, normalizes the state and unnormalizes the actions on the CPU.",
+      srv: "python/vla_hip_gr00t_server.py, a drop-in for Isaac-GR00T's run_gr00t_server: ZeroMQ REP, msgpack-numpy, the same endpoints. It resizes and crops the image, tokenizes the instruction, normalizes the state and unnormalizes the actions on the CPU. --oracle puts vla.cpp's engine behind it instead (the comparison tab).",
       inf: "vla-hip runs GR00T N1.7 (the GEAR-SONIC G1 checkpoint) on the GPU: the vision tower, the language-model prefix and 4 flow steps of the action DiT, BF16, replayed as a HIP graph. Out come 40 motion tokens, the next 0.8 s of whole-body motion.",
       wbc: "NVIDIA's GEAR-SONIC decoder, a network trained with reinforcement learning: the motion token for the current 20 ms plus the last 10 frames of body state go in, 29 joint target angles come out. Balance comes from here, so the VLA only says what motion to make.",
       bus: "The 1 kHz loop of a real G1's EtherCAT bus, emulated: the PD law of the motor drives turns targets into torques, and MuJoCo steps the robot in 0.5 ms steps. On a real robot this is the robot's own bus and drives.",
@@ -309,19 +349,12 @@ const ARCH = {
   },
   zh: {
     layers: ["VLA 层 · 5 Hz · 决定做什么", "全身控制器 · 50 Hz · 决定怎么做而不摔倒", "物理仿真 · 1 kHz · 动作实际产生的结果"],
-    nodes: {
-      cam: ["机器人相机画面渲染", "GPU · OpenGL · 约 4.8 ms"],
-      cli: ["Isaac-GR00T 客户端", "CPU 核 0-7 · 构造观测"],
-      srv: ["vla-hip 服务端", "CPU 核 0-7 · 预处理"],
-      inf: ["GR00T N1.7 推理", "GPU · HIP · 约 61 ms"],
-      wbc: ["GEAR-SONIC 解码器", "CPU 核 14 · ONNX 单线程 · 约 0.9 ms"],
-      bus: ["电机 PD + MuJoCo G1", "CPU 核 15 · 每步约 0.1 ms"],
-    },
+    nodes: { cam: ["机器人相机画面渲染", "GPU · OpenGL · 约 4.8 ms"], cli: ["Isaac-GR00T 客户端", "CPU 核 0-7 · 构造观测"], srv: ["vla-hip 服务端", "CPU 核 0-7 · 预处理"], inf: ["GR00T N1.7 推理", "GPU · HIP · 约 61 ms"], wbc: ["GEAR-SONIC 解码器", "CPU 核 14 · ONNX 单线程 · 约 0.9 ms"], bus: ["电机 PD + MuJoCo G1", "CPU 核 15 · 每步约 0.1 ms"] },
     edges: { obs: "图像", act: "get_action", chunk: "40 个动作 token = 未来 0.8 秒", tgt: "29 个关节目标角度", fb: "关节角度、速度、IMU", pose: "姿态" },
     detail: {
       cam: "用 MuJoCo 经 EGL 在 Radeon 8060S 上渲染机器人骨盆相机的 640x480 画面，也就是模型看到的图像。真机上这是实体摄像头，GPU 不再需要渲染。",
       cli: "按 NVIDIA Isaac-GR00T 的策略客户端协议编写：打包图像、46 维身体状态和剧本里的指令，每 0.2 秒调用一次 get_action。为 NVIDIA 服务端写的客户端可以原样使用。",
-      srv: "python/vla_hip_gr00t_server.py，可直接替换 Isaac-GR00T 的 run_gr00t_server：ZeroMQ REP、msgpack-numpy、相同的接口。图像缩放裁剪、指令转 token、状态归一化和动作反归一化都在 CPU 上完成。",
+      srv: "python/vla_hip_gr00t_server.py，可直接替换 Isaac-GR00T 的 run_gr00t_server：ZeroMQ REP、msgpack-numpy、相同的接口。图像缩放裁剪、指令转 token、状态归一化和动作反归一化都在 CPU 上完成。加 --oracle 时背后换成 vla.cpp 的引擎（见“引擎对比”）。",
       inf: "vla-hip 在 GPU 上运行 GR00T N1.7（GEAR-SONIC G1 检查点）：视觉编码、语言模型前缀和动作 DiT 的 4 个 flow 步，BF16，以 HIP graph 重放。输出 40 个动作 token，即未来 0.8 秒的全身动作。",
       wbc: "NVIDIA 的 GEAR-SONIC 解码器，一个用强化学习训练的网络：输入当前 20 ms 的动作 token 和最近 10 帧身体状态，输出 29 个关节的目标角度。平衡由它负责，所以 VLA 只需要说做什么动作。",
       bus: "模拟真实 G1 的 EtherCAT 总线 1 kHz 循环：电机驱动器的 PD 控制把目标角度变成力矩，MuJoCo 以 0.5 ms 步长推进机器人。真机上这是机器人自己的总线和驱动器。",
@@ -338,8 +371,7 @@ function buildArch() {
   const N = { cam: [25, 82, "gpu"], cli: [275, 82, "vla"], srv: [525, 82, "vla"], inf: [775, 82, "gpu"], wbc: [275, 300, "wbc"], bus: [275, 470, "bus"] };
   let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="inherit">
   <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>`;
-  const bands = [[12, 30, 200], [12, 250, 160], [12, 425, 145]];
-  bands.forEach(([x, y, h], i) => { s += `<rect x="${x}" y="${y}" width="${W - 24}" height="${h}" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="${x + 12}" y="${y + 20}" font-size="13" font-weight="600" fill="#1f2328">${A.layers[i]}</text>`; });
+  [[12, 30, 200], [12, 250, 160], [12, 425, 145]].forEach(([x, y, h], i) => { s += `<rect x="${x}" y="${y}" width="${W - 24}" height="${h}" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="${x + 12}" y="${y + 20}" font-size="13" font-weight="600" fill="#1f2328">${A.layers[i]}</text>`; });
   const line = (x1, y1, x2, y2, label, lx, ly, anchor) => {
     s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar)"/>`;
     if (label) s += `<text x="${lx}" y="${ly}" font-size="11" fill="#57606a" text-anchor="${anchor || "start"}">${label}</text>`;
@@ -353,54 +385,128 @@ function buildArch() {
   line(415, 470, 415, 300 + bh, A.edges.fb, 423, 392);
   s += `<path d="M 275 501 L 125 501 L 125 ${82 + bh}" fill="none" stroke="#57606a" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar)"/><text x="133" y="330" font-size="11" fill="#57606a">${A.edges.pose}</text>`;
   for (const [k, [x, y, hw]] of Object.entries(N)) {
-    const sel = k === archSel;
-    s += `<g class="node" data-k="${k}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="6" fill="${fill[hw]}" stroke="${stroke[hw]}" stroke-width="${sel ? 3 : 1.5}"/>
+    s += `<g class="node" data-k="${k}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="6" fill="${fill[hw]}" stroke="${stroke[hw]}" stroke-width="${k === archSel ? 3 : 1.5}"/>
       <text x="${x + 10}" y="${y + 24}" font-size="13" font-weight="600" fill="#1f2328">${A.nodes[k][0]}</text>
       <text x="${x + 10}" y="${y + 44}" font-size="10.5" fill="#57606a">${A.nodes[k][1]}</text></g>`;
   }
-  const lg = [["gpu", A.legend[0]], ["vla", A.legend[1]], ["wbc", A.legend[2]], ["bus", A.legend[3]]];
-  lg.forEach(([hw, name], i) => { const x = 25 + i * 230; s += `<rect x="${x}" y="${H - 14}" width="12" height="12" rx="2" fill="${fill[hw]}" stroke="${stroke[hw]}"/><text x="${x + 18}" y="${H - 4}" font-size="11.5" fill="#57606a">${name}</text>`; });
-  s += `</svg>`;
-  const wrap = document.getElementById("svgwrap"); wrap.innerHTML = s;
+  [["gpu", A.legend[0]], ["vla", A.legend[1]], ["wbc", A.legend[2]], ["bus", A.legend[3]]].forEach(([hw, name], i) => { const x = 25 + i * 230; s += `<rect x="${x}" y="${H - 14}" width="12" height="12" rx="2" fill="${fill[hw]}" stroke="${stroke[hw]}"/><text x="${x + 18}" y="${H - 4}" font-size="11.5" fill="#57606a">${name}</text>`; });
+  const wrap = document.getElementById("svgwrap"); wrap.innerHTML = s + "</svg>";
   wrap.querySelectorAll(".node").forEach((n) => { n.onclick = () => { archSel = n.dataset.k; buildArch(); }; });
   document.getElementById("ad_t").textContent = A.nodes[archSel][0];
   document.getElementById("ad_b").textContent = A.detail[archSel];
   document.getElementById("comm").innerHTML = A.comm.map((c) => `<p style="margin:6px 0">${c}</p>`).join("");
 }
 
+function buildGantt() {
+  const WIN = 1200, W = 1000, X0 = 190, X1 = W - 12, lh = 16, gap = 6;
+  const x = (ms) => X0 + (X1 - X0) * Math.max(0, Math.min(WIN, ms)) / WIN;
+  let y = 24, s = "";
+  for (let m = 0; m <= WIN; m += 100) s += `<line x1="${x(m)}" y1="16" x2="${x(m)}" y2="9999" stroke="#eaeef2"/><text x="${x(m)}" y="12" font-size="10" fill="#8c959f" text-anchor="middle">${m} ms</text>`;
+  const lane = (label, color) => { s += `<text x="${X0 - 8}" y="${y + 12}" font-size="11" fill="${color || "#57606a"}" text-anchor="end">${label}</text>`; const yy = y; y += lh + gap; return yy; };
+  const bar = (yy, a, b, color, op) => { if (b > a) s += `<rect x="${x(a)}" y="${yy}" width="${Math.max(0.8, x(b) - x(a))}" height="${lh}" fill="${color}" ${op ? `fill-opacity="${op}"` : ""}/>`; };
+  runs.forEach((r, i) => {
+    const P = r.summary.parts, rt = r.summary.rt50, onGpu = r.summary.gpu > 5;
+    const [render, pre, eng, post] = P, net = Math.max(0, rt - pre - eng - post);
+    const period = Math.max(200, render + rt);
+    s += `<text x="8" y="${y + 12}" font-size="12" font-weight="600" fill="${ENGCOL[i]}">${r.summary.label} · ${tr("rt").replace(/[:：]\s*$/, "")} ${rt.toFixed(0)} ms</text>`;
+    y += lh + 2;
+    const yc = lane(tr("g_cpu")), ye = lane(tr("g_eng") + (onGpu ? " · GPU" : " · CPU 0-7")), yp = lane(tr("g_plan"));
+    const calls = [];  // from one call before the window: the steady state, a plan always in hand
+    for (let t0 = -period; t0 < WIN; t0 += period) calls.push(t0);
+    calls.forEach((t0, k) => {
+      const a = t0 + render, e0 = a + net / 2 + pre, e1 = e0 + eng, land = t0 + render + rt;
+      bar(yc, t0, a, COL.render); bar(yc, a, e0, COL.vla, 0.55); bar(yc, e1, land, COL.vla, 0.55);
+      bar(ye, e0, e1, onGpu ? COL.gpu : COL.vla);
+      const next = (k + 1 < calls.length ? calls[k + 1] : t0 + period) + render + rt;
+      const end = t0 + 800;
+      bar(yp, land, Math.min(next, end), COL.wbc, 0.7);
+      if (next > end) bar(yp, end, next, COL.bad, 0.85);
+      if (land >= 0 && land <= WIN) s += `<line x1="${x(land)}" y1="${yp - 2}" x2="${x(land)}" y2="${yp + lh + 2}" stroke="#1f2328" stroke-width="1.5"/>`;
+    });
+    y += 6;
+  });
+  const yw = lane(tr("g_wbc"), COL.wbc);
+  for (let m = 0; m < WIN; m += 20) bar(yw, m, m + Math.max(2, S.wbc_dec * 3), COL.wbc);
+  const yb = lane(tr("g_bus"), COL.bus);
+  for (let m = 0; m < WIN; m += 1) bar(yb, m, m + S.bus_exe, COL.bus);
+  const H = y + 4;
+  document.getElementById("gantt").innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="inherit">${s.replace(/9999/g, H - 4)}</svg>`;
+  const lg = [[COL.render, tr("g_render")], [COL.vla, tr("g_proto"), 0.55], [COL.gpu, tr("g_gpu")], [COL.vla, tr("g_cpueng")], [COL.wbc, tr("g_fresh"), 0.7], [COL.bad, tr("g_stale"), 0.85]];
+  document.getElementById("gantt_legend").innerHTML = lg.map(([c, n, o]) => `<span><i style="background:${c};opacity:${o || 1}"></i>${n}</span>`).join("") + `<span><i style="background:#1f2328;width:2px"></i>${tr("g_arrive")}</span>`;
+}
+
+/* ---------------- comparison tab */
+let cmpVids = [];
+function buildCmp() {
+  const box = document.getElementById("vids");
+  box.style.gridTemplateColumns = `repeat(${runs.length}, minmax(0, 1fr))`;
+  const st = (r) => r.summary.falls ? `<span class="bad">${tr("fell")}${r.summary.fell_at.toFixed(1)} s</span>` : `<span class="good">${tr("ok")}</span>`;
+  const keep = cmpVids.map((x) => x.currentTime);
+  box.innerHTML = runs.map((r, i) => `<div><div class="head"><b style="color:${ENGCOL[i]}">${r.summary.label}</b><span class="label">${r.summary.rt50.toFixed(0)} ms · ${st(r)}</span></div><video src="${r.video}" muted playsinline preload="auto"></video></div>`).join("");
+  cmpVids = [...box.querySelectorAll("video")];
+  cmpVids.forEach((x, i) => { if (keep[i]) x.currentTime = keep[i]; });
+  const head = tr("cmp_head");
+  document.getElementById("cmpt").innerHTML = `<tr>${head.map((h, i) => `<th class="${i ? "n" : ""}">${h}</th>`).join("")}</tr>` + runs.map((r, i) => {
+    const q = r.summary;
+    const k = (D.tally || {})[q.label];
+    const tl = (n) => k ? `${k[n]} / ${k.runs}` : "-";
+    return `<tr><td style="color:${ENGCOL[i]};font-weight:600">${q.label}</td><td class="n">${q.rt50.toFixed(1)} ms</td><td class="n">${q.rate.toFixed(1)}</td><td class="n">${q.age50.toFixed(0)} ms</td><td class="n">${q.exhausted.toFixed(0)}%</td><td class="n">${q.gpu.toFixed(0)}%</td><td class="n">${q.watts.toFixed(0)} W</td><td class="n">${st(r)}</td><td class="n">${tl("falls")}</td><td class="n">${tl("walked")}</td></tr>`;
+  }).join("");
+  charts.z = setupCanvas("cZ", (t) => cmpSeek(t));
+  if (charts.z) plot(charts.z, runs.map((r, i) => [r.t, r.z, ENGCOL[i], 1.5]), 1.0, tr("z_title"), "");
+  document.getElementById("playall").textContent = cmpVids.length && !cmpVids[0].paused ? tr("pause") : tr("play");
+}
+function cmpSeek(t) { cmpVids.forEach((x) => { x.currentTime = t; }); }
+document.getElementById("playall").onclick = () => {
+  const go = cmpVids[0].paused;
+  if (go) { const t = cmpVids[0].currentTime; cmpVids.forEach((x) => { x.currentTime = t; x.play(); }); } else cmpVids.forEach((x) => x.pause());
+  document.getElementById("playall").textContent = go ? tr("pause") : tr("play");
+};
+document.getElementById("seek").oninput = (e) => cmpSeek(D.seconds * e.target.value / 1000);
+function cmpTick() {
+  if (!cmpVids.length) return;
+  const t = cmpVids[0].currentTime;
+  cmpVids.slice(1).forEach((x) => { if (Math.abs(x.currentTime - t) > 0.15) x.currentTime = t; });
+  document.getElementById("seek").value = Math.round(1000 * t / D.seconds);
+  document.getElementById("seekt").textContent = t.toFixed(1) + tr("s");
+  drawHead(charts.z, t);
+}
+
 /* ---------------- numbers tab */
 function buildNums() {
-  const S = D.summary, C = tr("cards");
-  const vals = [`${S.rt50.toFixed(1)} (${S.rt99.toFixed(1)}) ms`, `${S.eng50.toFixed(1)} (${S.eng99.toFixed(1)}) ms`, `${S.gpu.toFixed(1)}%`, String(S.falls),
-    `${S.wbc_miss} / ${S.wbc_ticks}`, `${S.bus_over} / ${S.bus_cycles}`, `${S.zmin.toFixed(2)} m`, `${S.dist.toFixed(1)} m`];
+  const C = tr("cards");
+  const vals = [`${S.rt50.toFixed(1)} (${S.rt99.toFixed(1)}) ms`, `${S.eng50.toFixed(1)} (${S.eng99.toFixed(1)}) ms`, `${S.gpu.toFixed(1)}%`, `${(100 - S.gpu).toFixed(0)}%`,
+    `${S.watts.toFixed(0)} W (${S.idle_watts.toFixed(0)} W)`, String(S.falls), `${S.wbc_miss} / ${S.wbc_ticks}`, `${S.bus_over} / ${S.bus_cycles}`, `${S.zmin.toFixed(2)} m`, `${S.dist.toFixed(1)} m`];
   document.getElementById("cards").innerHTML = C.map((c, i) => `<div class="box"><div class="label">${c}</div><div class="big">${vals[i]}</div></div>`).join("");
-  const head = tr("cmp_head"), rows = tr("cmp_rows");
-  document.getElementById("cmp").innerHTML = `<tr>${head.map((h, i) => `<th class="${i ? "n" : ""}">${h}</th>`).join("")}</tr>` +
-    rows.map((r) => `<tr>${r.map((c, i) => `<td class="${i ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("");
-  const A = ARCH[lang].nodes, rh = tr("res_head");
-  const rr = [[A.inf[0], "GPU (HIP)", "5 Hz", `${S.eng50.toFixed(1)} ms`, `${(S.gpu - S.render).toFixed(1)}% ${lang === "zh" ? "GPU" : "of the GPU"}`],
-    [A.cam[0], "GPU (OpenGL)", "5 Hz", "~4.8 ms", `${S.render.toFixed(1)}% ${lang === "zh" ? "GPU" : "of the GPU"}`],
-    [A.cli[0] + " + " + A.srv[0], lang === "zh" ? "CPU 核 0-7" : "CPU cores 0-7", "5 Hz", `${(S.rt50 - S.eng50).toFixed(1)} ms ${lang === "zh" ? "协议与预处理" : "protocol and preprocessing"}`, `${S.cpu_vla.toFixed(1)}%`],
-    [A.wbc[0], lang === "zh" ? "CPU 核 14" : "CPU core 14", "50 Hz", `${S.wbc_dec.toFixed(2)} ms`, `${S.cpu_wbc.toFixed(1)}%`],
-    [A.bus[0], lang === "zh" ? "CPU 核 15" : "CPU core 15", "1 kHz", `${(S.bus_exe * 1000).toFixed(0)} µs`, `${S.cpu_bus.toFixed(1)}%`]];
-  document.getElementById("res").innerHTML = `<tr>${rh.map((h, i) => `<th class="${i > 2 ? "n" : ""}">${h}</th>`).join("")}</tr>` +
-    rr.map((r) => `<tr>${r.map((c, i) => `<td class="${i > 2 ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("");
+  const dh = tr("doc_head"), dr = tr("doc_rows");
+  document.getElementById("doc").innerHTML = `<tr>${dh.map((h, i) => `<th class="${i ? "n" : ""}">${h}</th>`).join("")}</tr>` + dr.map((r) => `<tr>${r.map((c, i) => `<td class="${i ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("");
+  const A = ARCH[lang].nodes, rh = tr("res_head"), P = S.proc, zh = lang === "zh", core = zh ? " 核" : " of a core";
+  const rr = [[A.inf[0], "GPU (HIP)", "5 Hz", `${S.eng50.toFixed(1)} ms`, `${(S.gpu - S.render).toFixed(1)}% GPU`],
+    [A.cam[0], "GPU (OpenGL)", "5 Hz", `${S.parts[0].toFixed(1)} ms`, `${S.render.toFixed(1)}% GPU`],
+    [A.srv[0], zh ? "CPU 核 0-7" : "CPU cores 0-7", "5 Hz", `${(S.parts[1] + S.parts[3]).toFixed(1)} ms` + (zh ? " 预处理与后处理" : " pre- and postprocessing"), `${P.server.toFixed(0)}%${core}`],
+    [A.cli[0], zh ? "CPU 核 0-7" : "CPU cores 0-7", "5 Hz", `${(S.rt50 - S.parts[1] - S.parts[2] - S.parts[3]).toFixed(1)} ms` + (zh ? " 协议" : " protocol"), `${P.client.toFixed(0)}%${core}`],
+    [A.wbc[0], zh ? "CPU 核 14" : "CPU core 14", "50 Hz", `${S.wbc_dec.toFixed(2)} ms`, `${P.wbc.toFixed(1)}%${core}`],
+    [A.bus[0], zh ? "CPU 核 15" : "CPU core 15", "1 kHz", `${(S.bus_exe * 1000).toFixed(0)} µs`, `${P.bus.toFixed(1)}%${core}`]];
+  document.getElementById("res").innerHTML = `<tr>${rh.map((h, i) => `<th class="${i > 2 ? "n" : ""}">${h}</th>`).join("")}</tr>` + rr.map((r) => `<tr>${r.map((c, i) => `<td class="${i > 2 ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("");
 }
 
 /* ---------------- wiring */
+let tab = "demo";
 document.querySelectorAll("nav button").forEach((b) => {
   b.onclick = () => {
+    tab = b.dataset.tab;
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
-    document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
-    if (b.dataset.tab === "demo") { drawStatic(); update(true); }
+    document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === tab));
+    if (tab === "demo") { drawStatic(); update(true); } else { v.pause(); }
+    if (tab === "cmp") buildCmp(); else cmpVids.forEach((x) => x.pause());
   };
 });
 document.getElementById("en").onclick = () => { lang = "en"; applyLang(); };
 document.getElementById("zh").onclick = () => { lang = "zh"; applyLang(); };
 document.querySelector('nav button[data-tab="demo"]').click();
 applyLang();
-requestAnimationFrame(loop);
-window.addEventListener("resize", () => { drawStatic(); update(true); });
+(function loop() { if (tab === "demo") update(false); if (tab === "cmp") cmpTick(); requestAnimationFrame(loop); })();
+window.addEventListener("resize", () => { drawStatic(); if (tab === "cmp") buildCmp(); update(true); });
 </script>
 </body>
 </html>

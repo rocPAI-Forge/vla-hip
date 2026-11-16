@@ -689,7 +689,11 @@ msgpack-numpy requests `{"endpoint", "data", "api_token"}`, the endpoints
 with `--use-sim-policy-wrapper`, the flat one (`video.key`, `state.key`, the
 language key with `[str]` per item). Actions come back in robot units,
 `{key (flat: action.key): float32 (B, horizon, D)}`, with
-`info = {"vla_hip_ms": [per item]}`.
+`info = {"vla_hip_ms", "pre_ms", "post_ms": [per item]}`: the engine's own
+time, and the server's before it (image, prompt, state) and after it
+(unnormalizing). `--oracle LIBVLA` serves vla.cpp's `libvla.so` (its CPU or
+ROCm build) behind the same protocol instead, through
+`python/vla_hip_server.py`'s `OracleModel`.
 
 The server does the client's part too. The embodiment's modality config,
 statistics, projector slot and image sizes come from the GGUF (vla.cpp's
@@ -745,28 +749,65 @@ walk covers 5-10 m. What shaped the script:
   state"): with the joints filled in the order `meta/info.json` names,
   the pelvis stayed above 0.74 m.
 
-A web page replays a run:
+#### The web page, and three engines in the same loop
 
 ```bash
-$PY bench/gr00t_sonic_demo.py render --clean outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4
-$PY bench/gr00t_sonic_demo.py web outputs/sonic_demo/run.npz outputs/sonic_demo/clean.mp4 outputs/sonic_demo/web
+PY=$PY bench/gr00t_sonic_demo.sh     # vla-hip, vla.cpp ROCm, vla.cpp CPU; then the page and its zip
 ```
 
-`run` also samples, every 50 ms from the parent process (cores 8-13), the
-busy share of each logical CPU (`/proc/stat`), the GPU's busy percent
-(amdgpu's `gpu_busy_percent`, a running average) and the client's time on
-the GPU's graphics engine (DRM fdinfo). The engine's compute goes through
-KFD, which fdinfo does not report, so the page shows inference as the GPU's
-busy percent less the rendering. `web` writes `index.html` (the template
-`bench/gr00t_sonic_demo.html` with the run's data inlined) next to the
-video: the run with the instruction, each call's latency and the GPU and
-per-core CPU use in step with it; the layered architecture, coloured by the
-hardware each part runs on; the numbers. English and Chinese. Open
-`index.html` from disk, or serve it with HTTP Range support: Python's
-`http.server` has none, and the video cannot seek without it. In the
-default script's run on 2026-11-15: GPU busy 32.6% on average (rendering
-1.6%), cores 0-7 7.7%, core 14 4.5%, core 15 27.4%, the other cores under
-1%.
+`bench/gr00t_sonic_demo.sh` runs the default script once for each engine
+behind the same server (`run --oracle` puts vla.cpp's `libvla.so` there;
+its CPU engine runs 8 threads on the client's cores 0-7), renders a clean
+video of each (`render --clean`: the robot camera inset, no overlay), and
+writes `index.html` (the template `bench/gr00t_sonic_demo.html` with the
+runs' data inlined), the videos and a zip of them. English and Chinese, four
+tabs: the vla-hip run with the instruction, each call's latency, the GPU's
+use and headroom, the package power and each process's CPU in step with the
+video; the layered architecture by hardware, with a timing chart of 1.2 s
+per engine; the three engines side by side; the numbers. Open `index.html`
+from disk, or serve it with HTTP Range support (Python's `http.server` has
+none, and the videos cannot seek without it).
+
+During a run the parent process (cores 8-13) samples every 50 ms: the GPU's
+busy percent (amdgpu's `gpu_busy_percent`, a running average); the client's
+time on the GPU's graphics engine (DRM fdinfo; the engine's compute goes
+through KFD, which fdinfo does not report, so inference is shown as busy
+less rendering); the package power (amdgpu's PPT, the whole APU, with 3 s
+of idle before the server loads); and each process's run time from the
+scheduler (`/proc/PID/task/*/schedstat`). Per-core shares from `/proc/stat`
+do not work here: they come from the 1 kHz tick (`CONFIG_HZ=1000`), which
+aliases with the bus's 1 kHz loop, and put core 15 anywhere from 1% to
+27%. The server also returns its own time split (`pre_ms`, `post_ms`), and
+the wbc logs which token of the chunk it used, so the page shows how old
+the plan was when the robot acted on it.
+
+Three sessions of the three engines on 2026-11-16 (BF16, 4 steps, the
+default script, 40 s):
+
+| engine | round trip p50 | calls a second | plan age when used, p50 | plan used up | GPU busy | package power (idle 11-13 W) |
+|--------|---------------:|---------------:|------------------------:|-------------:|---------:|-----------------------------:|
+| vla-hip | 63.6-63.7 ms | 4.8-4.9 | 160 ms | 0% | 32.5-32.6% | 49.1-49.3 W |
+| vla.cpp ROCm | 177.3-177.5 ms | 4.7-4.8 | 280 ms | 0-0.4% | 84.5-85.5% | 80.1-80.3 W |
+| vla.cpp CPU, 8 threads | 379-527 ms | 1.3-1.7 | 680-780 ms | 33-66% | 0.1-0.5% | 64.8-68.3 W |
+
+"Plan used up": the share of the wbc's ticks with the chunk past its 40th
+step, when the decoder repeats the last token until the next chunk lands.
+vla-hip runs the same loop in a third of the GPU and 31 W less package
+power than vla.cpp's ROCm backend. Falls and walks are not the same each
+run (the noise is sampled, the timing differs): over every recorded run of
+the default script, vla-hip fell in 0 of 8 and started the walk in 7 of 8,
+vla.cpp ROCm fell in 1 of 4 (16.6 s, as the lunge began) and walked in 2,
+vla.cpp CPU fell in 2 of 4 (7.0 and 25.0 s) and walked in 3. The page
+counts them the same way (`web --history`); its videos are the session in
+which the CPU engine fell at 25.0 s.
+
+Next, not done yet: a second model on the same GPU next to the VLA (the
+FoundationStereo HIP port, stereo depth, in the headroom the page shows);
+int8 DiT weights with 2 flow steps (about 40 ms) and the VLA at 10 Hz;
+more of the checkpoint's instructions (kick, dance, jump on one leg); a live
+version, served from this machine, that takes instructions from the
+viewer; and the gap between a real camera's frames and the training views,
+offline, before any physical G1.
 
 It is the loop of section 9, so the same limits hold (no SCHED_FIFO,
 isolated cores or PM QoS; the scene and observation building rebuilt from
@@ -816,6 +857,7 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic
 $PY tests/test_gr00t_server.py
 $PY bench/gr00t_sonic_demo.py run
 $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
+PY=$PY bench/gr00t_sonic_demo.sh          # the three engines, the web page and its zip
 ```
 
 Latency runs want a quiet machine: no other `/dev/kfd` user and no
@@ -861,6 +903,6 @@ CPU-heavy job (they share the memory bandwidth). `bench/ab.sh -w` and
 | `tests/data/gr00t_sonic/<prompt>/` | the 8 input sets and their vla.cpp `ref.f32` |
 | `tests/run_gate_gr00t_sonic.sh` | the gate: 24 checks against vla.cpp and graph == eager; in `make test` when the GGUF exists |
 | `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
-| `bench/gr00t_sonic_demo.py`, `bench/gr00t_sonic_demo.html` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` (with the CPU and GPU sampling), `render`, `web` and its page template |
+| `bench/gr00t_sonic_demo.py`, `bench/gr00t_sonic_demo.html`, `bench/gr00t_sonic_demo.sh` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` (with the CPU and GPU sampling), `render`, `web` and its page template |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
 | logs on the measuring machine (not in git) | `outputs/ab/sonic-20261105-183336.log`, `outputs/ab/sonic-ffn-20261105.log`, `outputs/sonic/loop-20261105.log`, `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`, `outputs/sonic/paced-20261106.log` |
