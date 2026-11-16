@@ -11,7 +11,11 @@ AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
 ## Releases
 
-- **[v0.3.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.2)** (latest, 2026-11-13): documents only; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+- **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)** (latest, 2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+  - GR00T N1.7's G1 checkpoint drives a simulated Unitree G1 in real time through Isaac-GR00T's policy-server protocol, against vla.cpp's ROCm and CPU engines behind the same server ([above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
+  - `python/vla_hip_gr00t_server.py --oracle` serves vla.cpp's engine in vla-hip's place; its replies add the server's own time split.
+  - `bench/gr00t_sonic_demo.sh` records the runs and builds the web page; the page is attached to the release.
+- **[v0.3.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.2)** (2026-11-13): documents only; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - The LIBERO-10 side-by-side videos re-recorded on v0.3.1: vla-hip reaches LIBERO's success check 1.5-3.3× sooner than vla.cpp's CPU engine (pi0.5: 14-26 s against 47-71 s).
   - All four models remeasured in one `bench/ab.sh` session (2026-11-12), within run to run of the README's rows.
   - Every runtime switch the code reads is documented ([docs/smolvla.md](docs/smolvla.md#runtime-switches)), and the Chinese GEAR-SONIC page is in step with the English one.
@@ -61,9 +65,32 @@ at 4× speed; the full-speed 1920×1080 videos are attached to the
 
 ![LIBERO-10 task 9: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t9.webp)
 
+## On a humanoid: GR00T N1.7 drives a simulated Unitree G1
+
+GR00T N1.7's GEAR-SONIC checkpoint drives a Unitree G1 in MuJoCo in real
+time: the VLA at 5 Hz through NVIDIA Isaac-GR00T's policy-server protocol,
+GEAR-SONIC's whole-body controller at 50 Hz and the robot at 1 kHz, each
+process on its own cores of the Ryzen AI Max+ 395. Behind the same server
+and the same scripted instructions (stand, squat, lunge, walk and turn
+around), vla-hip answers in 63-64 ms and keeps two thirds of the GPU free at
+46-49 W of package power, vla.cpp's ROCm backend takes 177 ms, 85% of the GPU
+and 80 W, and its CPU engine 379-527 ms, so the robot often acts on a plan
+that has run out. Over every recorded run, vla-hip's G1 fell in 0 of 8,
+vla.cpp ROCm's in 1 of 4 and vla.cpp CPU's in 2 of 4. The same 27.5 s of
+one session:
+
+![GR00T N1.7 driving a simulated G1 at 27.5 s of one session: vla-hip walking, vla.cpp ROCm walking, vla.cpp CPU fallen](docs/img/g1_sonic_engines.jpg)
+
+A web page replays it, English and Chinese: the run in step with the GPU,
+power and each process's CPU, the layered architecture with a timing chart,
+the three engines side by side, the numbers
+([download](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/vla-hip-g1-demo-v0.3.3.zip),
+unzip and open `index.html`). `bench/gr00t_sonic_demo.sh` records it again:
+[docs/gr00t-sonic.md](docs/gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol).
+
 ## Scope
 
-| Item | v0.3.2 |
+| Item | v0.3.3 |
 |------|--------|
 | Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
