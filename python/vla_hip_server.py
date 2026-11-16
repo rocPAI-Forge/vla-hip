@@ -133,8 +133,8 @@ class OracleModel:
         self._lib.vla_free_actions(out)
         s = _Stats()
         self._lib.vla_last_stats(self._m, ctypes.byref(s))
-        self.last_stats.ms_vision, self.last_stats.ms_prefix = s.ms_vision, s.ms_prefill
-        self.last_stats.ms_denoise = s.ms_denoise
+        self.last_stats.ms_total, self.last_stats.ms_vision = s.ms_total, s.ms_vision
+        self.last_stats.ms_prefix, self.last_stats.ms_denoise = s.ms_prefill, s.ms_denoise
         return a.reshape(-1, self.max_action_dim)
 
 

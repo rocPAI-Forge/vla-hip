@@ -3,7 +3,7 @@
 
     python python/vla_hip_gr00t_server.py --gguf gr00t-sonic.gguf \\
         --embodiment-tag unitree_g1_sonic --tokenizer DIR [--port 5555] \\
-        [--use-sim-policy-wrapper] [--seed 0] [--api-token T]
+        [--use-sim-policy-wrapper] [--seed 0] [--api-token T] [--oracle LIBVLA]
 
 A drop-in for Isaac-GR00T's `python -m gr00t.eval.run_gr00t_server` (3df8b38,
 the commit that added the unitree_g1_sonic embodiment): ZeroMQ REP on
@@ -13,7 +13,10 @@ takes Gr00tPolicy's nested observation (video {key: uint8 (B, T, H, W, 3)},
 state {key: float32 (B, T, D)}, language {key: [[str]] per batch item}) or,
 with --use-sim-policy-wrapper, the flat one ('video.key', 'state.key', the
 language key: [str] per item), and answers ({key, or 'action.key': float32
-(B, horizon, D)}, {"vla_hip_ms": [per item]}).
+(B, horizon, D)}, {"vla_hip_ms", "pre_ms", "post_ms": [per item]}): the
+engine's time, and the server's own before (image, prompt, state) and after
+(unnormalizing). --oracle serves vla.cpp's libvla.so (its CPU or ROCm build)
+in vla-hip's place, through python/vla_hip_server.py's OracleModel.
 
 Everything else comes from the GGUF that vla.cpp's converter writes: the
 embodiment's modality config (processor_config_json), its statistics
@@ -82,7 +85,7 @@ def gguf_kv(path, keys):
 class Gr00tPolicy:
     """One embodiment of a GR00T N1.7 GGUF behind Gr00tPolicy.get_action's interface."""
 
-    def __init__(self, gguf, tag, tokenizer, seed=0):
+    def __init__(self, gguf, tag, tokenizer, seed=0, oracle=None):
         kv = gguf_kv(gguf, [A + k for k in (
             "processor_config_json", "statistics_json", "embodiment_id_mapping",
             "image_target_size", "shortest_image_edge", "crop_fraction",
@@ -132,9 +135,13 @@ class Gr00tPolicy:
                      int(kv[A + "n_img_tokens_per_view"]) + [tid("<|vision_end|>")])
 
         os.environ["VLA_GR00T_EMBODIMENT"] = tag
-        import vla_hip
         n = self.t_video * len(self.views)
-        self.model = vla_hip.Model(gguf, max_views=n)
+        if oracle:
+            from vla_hip_server import OracleModel
+            self.model = OracleModel(oracle, gguf, n)
+        else:
+            import vla_hip
+            self.model = vla_hip.Model(gguf, max_views=n)
         self.rng = np.random.default_rng(seed)
         # the first call loads kernels and captures a graph: keep that out of the first request
         self.model.predict([np.zeros((self.side, self.side, 3), np.uint8)] * n, self.tokens("stand", n),
@@ -194,8 +201,9 @@ class Gr00tPolicy:
         n = len(video[self.views[0]])
         out = {k: np.zeros((n, self.horizon, b[0].size), np.float32)
                for k, b in zip(self.action_keys, self.ab)}
-        ms = []
+        ms, pre, post = [], [], []
         for i in range(n):
+            t0 = time.perf_counter()
             imgs = [self.image(np.asarray(video[v][i][t]))
                     for t in range(self.t_video) for v in self.views]
             raw = np.concatenate([np.asarray(state[k][i][-1], np.float64).ravel()
@@ -203,17 +211,22 @@ class Gr00tPolicy:
             noise = (options or {}).get("noise")
             if noise is None:
                 noise = self.rng.standard_normal((CHUNK, MAX_DIM)).astype(np.float32)
-            chunk = self.model.predict(imgs, self.tokens(lang[self.lang_key][i][0], len(imgs)),
-                                       noise, self.state(raw))
+            ids, st = self.tokens(lang[self.lang_key][i][0], len(imgs)), self.state(raw)
+            t1 = time.perf_counter()
+            chunk = self.model.predict(imgs, ids, noise, st)
+            t2 = time.perf_counter()
             ms.append(self.model.last_stats.ms_total)
             off = 0
             for k, (lo, hi) in zip(self.action_keys, self.ab):
                 a = np.clip(chunk[:self.horizon, off:off + lo.size].astype(np.float64), -1.0, 1.0)
                 out[k][i] = (a + 1) / 2 * (hi - lo) + lo
                 off += lo.size
+            pre.append(1e3 * (t1 - t0))
+            post.append(1e3 * (time.perf_counter() - t2))
         if flat:
             out = {f"action.{k}": v for k, v in out.items()}
-        return out, {"vla_hip_ms": ms}
+        # vla_hip_ms is the engine's own time (vla.cpp's with --oracle); the others are this server's
+        return out, {"vla_hip_ms": ms, "pre_ms": pre, "post_ms": post}
 
 
 def serve(policy, host, port, api_token=None, flat=False):
@@ -261,11 +274,13 @@ def main():
     ap.add_argument("--use-sim-policy-wrapper", action="store_true")
     ap.add_argument("--api-token", default=None)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--oracle", metavar="LIBVLA",
+                    help="serve vla.cpp's libvla.so (its CPU or ROCm build) instead, for A/B runs")
     a = ap.parse_args()
     t0 = time.perf_counter()
-    policy = Gr00tPolicy(a.gguf, a.embodiment_tag, a.tokenizer, a.seed)
-    print(f"vla-hip-gr00t-server: {a.gguf} ({a.embodiment_tag}) loaded in "
-          f"{time.perf_counter() - t0:.1f} s", flush=True)
+    policy = Gr00tPolicy(a.gguf, a.embodiment_tag, a.tokenizer, a.seed, a.oracle)
+    print(f"vla-hip-gr00t-server: {a.gguf} ({a.embodiment_tag}{', vla.cpp ' + a.oracle if a.oracle else ''}) "
+          f"loaded in {time.perf_counter() - t0:.1f} s", flush=True)
     serve(policy, a.host, a.port, a.api_token, a.use_sim_policy_wrapper)
 
 
