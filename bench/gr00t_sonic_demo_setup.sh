@@ -101,13 +101,14 @@ if step vlacpp; then
     [ -d "$VLA_CPP/.git" ] || git clone -q https://github.com/VinRobotics/vla.cpp "$VLA_CPP"
     git -C "$VLA_CPP" fetch -q origin 2> /dev/null || true
     git -C "$VLA_CPP" -c advice.detachedHead=false checkout -q "$VLA_CPP_COMMIT"
-    # configuring fetches llama.cpp, whose gguf-py the converter imports
-    cmake -S "$VLA_CPP" -B "$VLA_CPP/build-cpu" -DCMAKE_BUILD_TYPE=Release > "$H/vlacpp-cpu.log" 2>&1 ||
+    # configuring fetches llama.cpp, whose gguf-py the converter imports. VLA_SPM=OFF: SentencePiece
+    # (and the system protobuf it needs) only serves in-GGUF tokenizers; the demo tokenizes in Python
+    cmake -S "$VLA_CPP" -B "$VLA_CPP/build-cpu" -DCMAKE_BUILD_TYPE=Release -DVLA_SPM=OFF > "$H/vlacpp-cpu.log" 2>&1 ||
         die "vla.cpp configure failed, see $H/vlacpp-cpu.log"
     [ -d "$VLA_CPP/build-cpu/_deps/llama-src/gguf-py" ] || die "no gguf-py in vla.cpp's build tree"
     if [ "$WITH_VLACPP" = 1 ]; then
         cmake --build "$VLA_CPP/build-cpu" -j"$(nproc)" >> "$H/vlacpp-cpu.log" 2>&1 || die "vla.cpp CPU build failed, see $H/vlacpp-cpu.log"
-        cmake -S "$VLA_CPP" -B "$VLA_CPP/build-rocm" -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DGPU_TARGETS=gfx1151 \
+        cmake -S "$VLA_CPP" -B "$VLA_CPP/build-rocm" -DCMAKE_BUILD_TYPE=Release -DVLA_SPM=OFF -DGGML_HIP=ON -DGPU_TARGETS=gfx1151 \
             > "$H/vlacpp-rocm.log" 2>&1 && cmake --build "$VLA_CPP/build-rocm" -j"$(nproc)" >> "$H/vlacpp-rocm.log" 2>&1 ||
             die "vla.cpp ROCm build failed, see $H/vlacpp-rocm.log"
         echo "vla.cpp engines: $VLA_CPP/build-cpu/libvla.so, $VLA_CPP/build-rocm/libvla.so"
