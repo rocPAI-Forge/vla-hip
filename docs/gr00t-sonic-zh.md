@@ -671,6 +671,9 @@ $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_de
 
 #### 网页，以及同一闭环里的三个引擎
 
+在一台没有做过本页任何准备的机器上，[g1-demo-zh.md](g1-demo-zh.md) 用一个脚本
+（`bench/gr00t_sonic_demo_setup.sh`）从全新克隆一直走到网页。
+
 ```bash
 PY=$PY bench/gr00t_sonic_demo.sh     # vla-hip、vla.cpp ROCm、vla.cpp CPU；然后生成网页和 zip
 ```

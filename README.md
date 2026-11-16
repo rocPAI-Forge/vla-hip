@@ -85,7 +85,9 @@ A web page replays it, English and Chinese: the run in step with the GPU,
 power and each process's CPU, the layered architecture with a timing chart,
 the three engines side by side, the numbers
 ([download](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/vla-hip-g1-demo-v0.3.3.zip),
-unzip and open `index.html`). `bench/gr00t_sonic_demo.sh` records it again:
+unzip and open `index.html`). To run it on a Strix Halo from scratch (about
+30 minutes, one script): [docs/g1-demo.md](docs/g1-demo.md) (Chinese:
+[docs/g1-demo-zh.md](docs/g1-demo-zh.md)); what it measures:
 [docs/gr00t-sonic.md](docs/gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol).
 
 ## Scope
@@ -235,6 +237,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - Measured gfx1151 ceilings, per-op rooflines of the four models and the GR00T N1.7 and VLA-JEPA ledgers: [docs/roofline.md](docs/roofline.md)
 - VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-475-ms-measured-461-with-int8-dit-28-ms-floor)
 - GR00T N1.7's GEAR-SONIC checkpoint (Unitree G1), on its own: download, conversion, gate, the Isaac-GR00T policy server, a MuJoCo demo of the G1 driven through it, and the tests aligned with the PyTorch ROCm baseline: [docs/gr00t-sonic.md](docs/gr00t-sonic.md) (Chinese: [docs/gr00t-sonic-zh.md](docs/gr00t-sonic-zh.md))
+- The G1 demo set up from scratch on a Strix Halo, one script from a fresh clone to its web page (`bench/gr00t_sonic_demo_setup.sh`): [docs/g1-demo.md](docs/g1-demo.md) (Chinese: [docs/g1-demo-zh.md](docs/g1-demo-zh.md))
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 

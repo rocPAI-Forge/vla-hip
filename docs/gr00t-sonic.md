@@ -751,6 +751,10 @@ walk covers 5-10 m. What shaped the script:
 
 #### The web page, and three engines in the same loop
 
+On a machine with none of this page's setup, [g1-demo.md](g1-demo.md) goes
+from a fresh clone to the page with one script
+(`bench/gr00t_sonic_demo_setup.sh`).
+
 ```bash
 PY=$PY bench/gr00t_sonic_demo.sh     # vla-hip, vla.cpp ROCm, vla.cpp CPU; then the page and its zip
 ```

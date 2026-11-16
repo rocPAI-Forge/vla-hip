@@ -148,6 +148,7 @@ import mujoco
 from OpenGL import GL
 r = mujoco.Renderer(mujoco.MjModel.from_xml_string("<mujoco/>"), 64, 64)
 name = GL.glGetString(GL.GL_RENDERER).decode()
+r.close()
 print("GL_RENDERER:", name)
 assert "llvmpipe" not in name.lower() and "softpipe" not in name.lower()
 EOF
