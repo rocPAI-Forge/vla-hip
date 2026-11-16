@@ -37,14 +37,15 @@ die() { echo "setup: $*" >&2; exit 1; }
 if step check; then
     say "check the machine"
     command -v rocminfo > /dev/null || die "no rocminfo: install ROCm 7.2 (docs/g1-demo.md, step 1)"
-    rocminfo | grep -q gfx1151 || die "no gfx1151 GPU: vla-hip is built and checked for Strix Halo only"
+    # grep -q would stop reading early and, under pipefail, fail the pipe with rocminfo's SIGPIPE
+    [[ $(rocminfo 2> /dev/null) == *gfx1151* ]] || die "no gfx1151 GPU: vla-hip is built and checked for Strix Halo only"
     echo "ROCm $(cat /opt/rocm/.info/version 2> /dev/null || echo '?'), gfx1151 found"
     [ -r /dev/kfd ] && [ -w /dev/kfd ] || die "no access to /dev/kfd: sudo usermod -aG render,video $USER, then log in again"
     ls /dev/dri/renderD* > /dev/null 2>&1 || die "no /dev/dri/renderD*: the closed loop renders on the GPU with EGL"
     for c in git curl cmake make gcc g++ hipcc python3 uv; do
         command -v $c > /dev/null || die "no $c (docs/g1-demo.md, step 1)"
     done
-    ldconfig -p | grep -q 'libEGL.so.1' || die "no libEGL.so.1: sudo apt install libegl1 libegl-mesa0"
+    [[ $(ldconfig -p) == *libEGL.so.1* ]] || die "no libEGL.so.1: sudo apt install libegl1 libegl-mesa0"
     free_gb=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
     [ "$free_gb" -ge 20 ] || die "$H has ${free_gb} GB free; the downloads, the GGUF and the builds take about 20"
     echo "tools, /dev/kfd, /dev/dri, EGL and ${free_gb} GB free in $H: ok"
