@@ -294,10 +294,13 @@ Task 9, the yellow and white mug into the microwave and close it:
 
 ![LIBERO-10 task 9: three models on vla.cpp CPU, vla-hip BF16 and int8, 4x speed](img/libero10_grid_t9.webp)
 
-The full-speed MP4 grids (18-29 MB each) are not in the repo; the commands
-below make them. WebP keeps full size and color at 2.5-3.2 MB per grid, where
-a GIF needs 1280 wide and 8x speed for 4.9 MB (no inter-frame compression,
-256 colors) and is 66 MB at full size and speed.
+The full-speed MP4 grids (18-30 MB each) are not in the repo: they are
+attached to the [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3),
+and the commands below make them. WebP keeps full size and color at 2.0-3.5 MB
+per grid. A GIF has no inter-frame compression and 256 colors at most:
+`img/libero10_grid_t3.gif` (for slides and mail, where WebP may not play) is
+960 wide at 8x speed and 128 colors for 2.2 MB, and `img/libero10_grid_t9_hz.jpg`
+a still of task 9 at 9 s.
 
 Each panel holds its frame for every request's measured time (`--timing`),
 then plays the chunk's actions at 20 Hz: the robot waits for the policy, as

@@ -9,6 +9,15 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
+![LIBERO-10 task 3 on one Ryzen AI Max+ 395: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp's CPU engine, vla-hip BF16 and vla-hip int8, with each engine's policy rate, GPU and CPU](docs/img/libero10_grid_t3.webp)
+
+Three VLA models on one Strix Halo, in LIBERO's closed loop at 4× speed:
+vla.cpp's CPU engine fills all 16 cores at 0.6-1.9 Hz, vla-hip runs on the
+GPU at 7.5-21 Hz and keeps the CPU almost free
+([more below](#on-the-robot-libero-10-against-the-clock); a 2.2 MB
+[GIF](docs/img/libero10_grid_t3.gif) and a
+[still](docs/img/libero10_grid_t9_hz.jpg) for slides).
+
 ## Releases
 
 - **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)** (latest, 2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
@@ -53,15 +62,14 @@ and the engine's CPU over the last 0.5 s: vla.cpp's CPU engine fills all 16
 cores while it infers, vla-hip keeps under one core and runs on the GPU.
 Recorded in real time on v0.3.3 (v0.3.1's engine, 2026-11-17). Shown
 at 4× speed; the full-speed 1920×1080 videos are attached to the
-[v0.3.1 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)
-([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t3_v0.3.1.mp4),
-[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t5_v0.3.1.mp4),
-[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t9_v0.3.1.mp4));
+[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)
+([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t3_v0.3.3.mp4),
+[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t5_v0.3.3.mp4),
+[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t9_v0.3.3.mp4));
 [how these are made](docs/python.md#side-by-side-libero-videos).
 
 **Task 3:** put the black bowl in the bottom drawer of the cabinet and close it
-
-![LIBERO-10 task 3: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp CPU, vla-hip BF16 and vla-hip int8](docs/img/libero10_grid_t3.webp)
+(the video at the [top of this page](#vla-hipc)).
 
 **Task 5:** pick up the book and place it in the back compartment of the caddy
 
