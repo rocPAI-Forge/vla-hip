@@ -3,6 +3,7 @@
 #include "gr00t_internal.h"
 #include "pi05_internal.h"
 #include "smolvla_internal.h"
+#include "turbovla_internal.h"
 
 #include <hip/hip_runtime_api.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@ struct vla_hip {
         smol_model *smol;
         pi05_model *pi05;
         gr00t_model *gr00t;
+        tv_model *tv;
     } u;
 };
 
@@ -50,6 +52,8 @@ vla_hip *vla_hip_load(const char *path, int max_views, const vla_hip_opts *opts)
         ok = m->u.pi05 = pi05_model_load(path, max_views, opts);
     else if (!strcmp(m->arch, "gr00t_n1_7") || !strcmp(m->arch, "vla_jepa"))
         ok = m->u.gr00t = gr00t_model_load(path, max_views, opts);
+    else if (!strcmp(m->arch, "turbovla"))
+        ok = m->u.tv = tv_model_load(path, max_views, opts);
     else
         fprintf(stderr, "vla-hip: unsupported architecture %s\n", m->arch);
     if (!ok) {
@@ -66,6 +70,8 @@ void vla_hip_free(vla_hip *m) {
         smol_model_free(m->u.smol);
     else if (!strcmp(m->arch, "pi05"))
         pi05_model_free(m->u.pi05);
+    else if (!strcmp(m->arch, "turbovla"))
+        tv_model_free(m->u.tv);
     else
         gr00t_model_free(m->u.gr00t);
     free(m);
@@ -76,6 +82,8 @@ void vla_hip_get_dims(const vla_hip *m, vla_hip_dims *d) {
         smol_model_get_dims(m->u.smol, d);
     else if (!strcmp(m->arch, "pi05"))
         pi05_model_get_dims(m->u.pi05, d);
+    else if (!strcmp(m->arch, "turbovla"))
+        tv_model_get_dims(m->u.tv, d);
     else
         gr00t_model_get_dims(m->u.gr00t, d);
 }
@@ -85,6 +93,8 @@ int vla_hip_predict(vla_hip *m, const vla_inputs_host *in, float *actions, vla_h
         return smol_model_predict(m->u.smol, in, actions, st);
     if (!strcmp(m->arch, "pi05"))
         return pi05_model_predict(m->u.pi05, in, actions, st);
+    if (!strcmp(m->arch, "turbovla"))
+        return tv_model_predict(m->u.tv, in, actions, st);
     return gr00t_model_predict(m->u.gr00t, in, actions, st);
 }
 

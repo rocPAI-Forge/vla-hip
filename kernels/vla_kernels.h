@@ -415,6 +415,9 @@ static inline int vk_rope_rows(int r) {
 }
 
 /* Same contract in f32 (no shape limits, no tail reads). */
+/* vk_gemm_f32 on 64 x 64 tiles, the same bits, for grids the 128 x 128 tile leaves short. */
+int vk_gemm_f32_t64(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
+                    float beta, hipStream_t s);
 int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, int ldy, int N, int K, int T,
                 float beta, hipStream_t s);
 
@@ -497,6 +500,33 @@ int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int k_ld, const
 int vk_flash_attn_kvt(const uint16_t *q, int q_ld, const uint16_t *k16, int k_ld,
                       const uint16_t *vt16, int vt_ld, uint16_t *out, int out_ld, int T, int S,
                       float scale, int og, float *ws, size_t ws_floats, hipStream_t s);
+
+/* ---- TurboVLA (vla.cpp src/models/turbovla.cpp) ---- */
+
+/* vk_px_to_chw with (x - mean[c]) / sd[c] (ImageNet statistics) instead of [-1, 1]. */
+void vk_px_to_chw_norm(const uint8_t *rgb, const float *rgbf, const int *is_f32, float *chw,
+                       int side, const float mean[3], const float sd[3], hipStream_t s);
+
+/*
+ * f32 attention for short sequences, any head dim: out[t][h] = softmax(scale *
+ * q_h[t] . k_h + mask[t]) . v_h, Hq == Hkv == H, f32 out. mask (NULL for
+ * none) is additive, row t at mask + t * mask_ld (mask_ld 0: one row for all
+ * queries). The probabilities go through ws (H * T * S floats). -1 when hd +
+ * S or 16 * S floats do not fit in LDS, or ws is short.
+ */
+int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
+                      const float *mask, int mask_ld, float *out, int out_ld, int T, int S, int H,
+                      int hd, float scale, float *ws, size_t ws_floats, hipStream_t s);
+
+/* x = gelu_erf(x) in place, [rows][cols] at row stride ld. */
+void vk_gelu_erf_f32(float *x, int rows, int cols, int ld, hipStream_t s);
+
+/* x = tanh(x) in place. */
+void vk_tanh_f32(float *x, int64_t n, hipStream_t s);
+
+/* y = base + (acc + b) * gamma over [rows][cols] (gamma, b per column); y may alias base. */
+void vk_bias_gate_res(float *y, const float *base, const float *acc, const float *b,
+                      const float *gamma, int rows, int cols, hipStream_t s);
 
 #ifdef __cplusplus
 }

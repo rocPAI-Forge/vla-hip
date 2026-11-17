@@ -1,15 +1,17 @@
 #!/bin/bash
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
-# DiT weights: OUTDIR/<model>_<set>.<0|1>.f32, 52 outputs (SmolVLA 2 sets,
-# pi0.5 8, GR00T N1.7 8, VLA-JEPA 8). With REFDIR it compares each output with
-# the file of the same name there and fails on any difference: the check behind
-# "bitwise unchanged" in the ledgers.
+# DiT weights: OUTDIR/<model>_<set>.<0|1>.f32, 60 outputs (SmolVLA 2 sets,
+# pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8, which has
+# no int8 path). With REFDIR it compares each output with the file of the same
+# name there and fails on any difference: the check behind "bitwise unchanged"
+# in the ledgers. Outputs REFDIR does not have (a model added since) are
+# listed as new and not compared.
 #
 #   BIN=/tmp/before/vla-hip tests/bitwise.sh /tmp/ref   # the build before a change
 #   tests/bitwise.sh /tmp/new /tmp/ref                  # this build, compared
 #
-# Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, as for
-# the gates.
+# Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF,
+# TURBOVLA_GGUF, as for the gates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:?usage: tests/bitwise.sh OUTDIR [REFDIR]}
@@ -19,6 +21,7 @@ S=${VLA_GGUF:-/home/amd/HF-MODELS/smolvla/smolvla-libero.gguf}
 P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
 G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
+TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
 mkdir -p "$OUT"
 
 run() { # GGUF INPUTS NAME
@@ -40,20 +43,25 @@ for d in tests/data/vlajepa_gate/*/; do
     d=${d%/}
     run "$J" "$d" "vlajepa_$(basename "$d")"
 done
+for d in tests/data/turbovla_gate/*/; do
+    d=${d%/}
+    "$BIN" --gguf "$TV" --inputs "$d" --out "$OUT/turbovla_$(basename "$d").0.f32" > /dev/null 2>&1 \
+        || { echo "run failed: turbovla_$(basename "$d")" >&2; exit 1; }
+done
 n=$(find "$OUT" -maxdepth 1 -name '*.f32' | wc -l)
 echo "$n outputs in $OUT"
 [ -z "$REF" ] && exit 0
 
-bad=0
+bad=0 new=0
 for f in "$OUT"/*.f32; do
     b=$(basename "$f")
     if [ ! -f "$REF/$b" ]; then
-        echo "missing in $REF: $b"
-        bad=$((bad + 1))
+        new=$((new + 1))
     elif ! cmp -s "$f" "$REF/$b"; then
         echo "differs: $b"
         bad=$((bad + 1))
     fi
 done
-echo "$((n - bad)) of $n bitwise equal to $REF"
+[ "$new" -gt 0 ] && echo "$new new outputs (not in $REF), not compared"
+echo "$((n - new - bad)) of $((n - new)) bitwise equal to $REF"
 [ "$bad" -eq 0 ]

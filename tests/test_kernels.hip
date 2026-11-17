@@ -1360,6 +1360,70 @@ static void test_px_to_chw(int side) {
         CK(hipFree(p));
 }
 
+/* vk_attn_small_f32 (TurboVLA) against exact softmax attention in double. */
+static void test_attn_small(int T, int S, int H, int hd, int masked, int mask_ld0) {
+    const int w = H * hd;
+    std::vector<float> q((size_t)T * w), k((size_t)S * w), v(k.size()), out(q.size());
+    std::vector<float> mask(masked ? (size_t)(mask_ld0 ? 1 : T) * S : 1, 0.f);
+    for (auto &x : q) x = frand();
+    for (auto &x : k) x = frand();
+    for (auto &x : v) x = frand();
+    if (masked)
+        for (size_t i = 0; i < mask.size(); ++i)
+            mask[i] = (i % S) % 3 == 1 ? -INFINITY : 0.f;
+    float *dq = dev(q), *dk = dev(k), *dv = dev(v), *dm = dev(mask), *dout = dev(out), *dws;
+    CK(hipMalloc(&dws, (size_t)H * T * S * 4));
+    const float scale = 1.0f / sqrtf((float)hd);
+    const int rc = vk_attn_small_f32(dq, w, dk, w, dv, w, masked ? dm : NULL, mask_ld0 ? 0 : S,
+                                     dout, w, T, S, H, hd, scale, dws, (size_t)H * T * S, 0);
+    CK(hipDeviceSynchronize());
+    CK(hipMemcpy(out.data(), dout, out.size() * 4, hipMemcpyDeviceToHost));
+    double mr = 0, scl = 0;
+    std::vector<double> p(S);
+    for (int t = 0; t < T; ++t)
+        for (int h = 0; h < H; ++h) {
+            double mx = -INFINITY, sum = 0;
+            for (int j = 0; j < S; ++j) {
+                double d = 0;
+                for (int e = 0; e < hd; ++e)
+                    d += (double)q[(size_t)t * w + h * hd + e] * k[(size_t)j * w + h * hd + e];
+                p[j] = d * scale + (masked ? mask[(size_t)(mask_ld0 ? 0 : t) * S + j] : 0.f);
+                mx = fmax(mx, p[j]);
+            }
+            for (int j = 0; j < S; ++j)
+                sum += (p[j] = exp(p[j] - mx));
+            for (int e = 0; e < hd; ++e) {
+                double o = 0;
+                for (int j = 0; j < S; ++j)
+                    o += p[j] / sum * v[(size_t)j * w + h * hd + e];
+                scl = fmax(scl, fabs(o));
+                mr = fmax(mr, fabs(o - out[(size_t)t * w + h * hd + e]));
+            }
+        }
+    char what[96];
+    snprintf(what, sizeof what, "attn_small T=%d S=%d H=%d hd=%d%s", T, S, H, hd,
+             masked ? (mask_ld0 ? " keymask" : " mask") : "");
+    report(what, rc ? 1.0 : mr / scl, 1e-5);
+    for (void *x : {(void *)dq, (void *)dk, (void *)dv, (void *)dm, (void *)dout, (void *)dws})
+        CK(hipFree(x));
+}
+
+/* vk_gemm_f32_t64 sums each output as vk_gemm_f32 does: the same bits. */
+static void test_f32_t64(int T, int N, int K) {
+    std::vector<float> w((size_t)N * K), x((size_t)T * K), y((size_t)T * N);
+    for (auto &e : w) e = frand();
+    for (auto &e : x) e = frand();
+    float *dw = dev(w), *dx = dev(x), *a = dev(y), *b = dev(y);
+    vk_gemm_f32(dw, dx, K, a, N, N, K, T, 0.f, 0);
+    const int rc = vk_gemm_f32_t64(dw, dx, K, b, N, N, K, T, 0.f, 0);
+    CK(hipDeviceSynchronize());
+    char what[64];
+    snprintf(what, sizeof what, "gemm_f32_t64 T=%d N=%d K=%d == gemm_f32", T, N, K);
+    report_bitwise(what, ndiff_dev(a, b, y.size()), rc);
+    for (void *e : {(void *)dw, (void *)dx, (void *)a, (void *)b})
+        CK(hipFree(e));
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--bench-bw")) {
         bench_read_bw();
@@ -1653,6 +1717,12 @@ int main(int argc, char **argv) {
     test_attn_kvt_tail(400, 605, 8);  /* pi05 denoise over that prefix (split S) */
     test_px_to_chw(224);
     test_px_to_chw(512);
+    test_attn_small(512, 21, 4, 256, 1, 1); /* TurboVLA fusion: vision queries */
+    test_attn_small(21, 512, 4, 256, 0, 0); /* language queries */
+    test_attn_small(21, 21, 12, 64, 1, 0);  /* BERT, sub-sentence mask */
+    test_attn_small(12, 535, 8, 32, 0, 0);  /* ACT decoder cross-attention */
+    test_f32_t64(512, 256, 1024);
+    test_f32_t64(535, 512, 256);
 
     printf("%s (%d failing)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

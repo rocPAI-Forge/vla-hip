@@ -3377,6 +3377,23 @@ extern "C" int vk_gemm_f32(const float *W, const float *X, int ldx, float *Y, in
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 
+/*
+ * vk_gemm_f32 on 64 x 64 tiles, or 32 x 32 when those still leave CUs idle:
+ * each output still sums k in order, so the bits are the 128 x 128 tile's;
+ * for N of a few hundred over hundreds of rows.
+ */
+extern "C" int vk_gemm_f32_t64(const float *W, const float *X, int ldx, float *Y, int ldy, int N,
+                               int K, int T, float beta, hipStream_t s) {
+    if (((N + 63) / 64) * ((T + 63) / 64) >= 96) {
+        k_gemm_f32<4, 4><<<dim3((N + 63) / 64, (T + 63) / 64), 256, 0, s>>>(W, X, ldx, Y, ldy, N,
+                                                                            K, T, beta);
+    } else {
+        k_gemm_f32<2, 2><<<dim3((N + 31) / 32, (T + 31) / 32), 256, 0, s>>>(W, X, ldx, Y, ldy, N,
+                                                                            K, T, beta);
+    }
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
 extern "C" int vk_gemm_f32_epi(const float *W, const float *X, int ldx, float *Y, int ldy, int N,
                                int K, int T, const float *bias, int epi, float dt, hipStream_t s) {
     if (!f32_rows_ok(K, T))

@@ -1268,3 +1268,160 @@ extern "C" int vk_attn_f32_map(int map, const float *q, int q_ld, const float *k
     return attn_f32(q, q_ld, k, k_ld, v, v_ld, out, out_ld, T, S, Hq, Hkv, head_dim, scale,
                     causal, batch, zq, zk, zo, map, s);
 }
+
+/* ---- TurboVLA (vla.cpp src/models/turbovla.cpp) ---- */
+
+/* k_px_to_chw with (x - mean[c]) / std[c] in place of [-1, 1]. */
+__global__ void k_px_to_chw_norm(const uint8_t *rgb, const float *rgbf, const int *is_f32,
+                                 float *chw, int side, float m0, float m1, float m2, float s0,
+                                 float s1, float s2) {
+    const int64_t n = (int64_t)side * side;
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= 3 * n)
+        return;
+    const int c = (int)(i / n);
+    const int64_t px = i % n;
+    const float x = *is_f32 ? rgbf[px * 3 + c] : (float)rgb[px * 3 + c] / 255.0f;
+    const float mean = c == 0 ? m0 : (c == 1 ? m1 : m2);
+    const float sd = c == 0 ? s0 : (c == 1 ? s1 : s2);
+    chw[i] = (x - mean) / sd;
+}
+
+extern "C" void vk_px_to_chw_norm(const uint8_t *rgb, const float *rgbf, const int *is_f32,
+                                  float *chw, int side, const float mean[3], const float sd[3],
+                                  hipStream_t s) {
+    const int64_t n = 3 * (int64_t)side * side;
+    k_px_to_chw_norm<<<nblk(n, 256), 256, 0, s>>>(rgb, rgbf, is_f32, chw, side, mean[0], mean[1],
+                                                  mean[2], sd[0], sd[1], sd[2]);
+}
+
+/*
+ * Probabilities of one (query row, head): scale * q.k + mask over all S keys
+ * (a wave per key, lanes along the head), the exact softmax, written to
+ * p[(h * T + t) * S + s]. mask row t starts at mask + t * mask_ld.
+ */
+__global__ void k_attn_probs(const float *q, int q_ld, const float *k, int k_ld,
+                             const float *mask, int mask_ld, float *p, int T, int S, int hd,
+                             float scale) {
+    extern __shared__ float sm[];
+    float *qs = sm, *sc = sm + hd;
+    const int t = blockIdx.x, h = blockIdx.y;
+    const int lane = threadIdx.x % VLA_WAVE, w = threadIdx.x / VLA_WAVE;
+    const int nw = blockDim.x / VLA_WAVE;
+    const float *qr = q + (int64_t)t * q_ld + h * hd;
+    for (int d = threadIdx.x; d < hd; d += blockDim.x)
+        qs[d] = qr[d];
+    __syncthreads();
+    float lmax = -INFINITY;
+    for (int j = w; j < S; j += nw) {
+        const float *kr = k + (int64_t)j * k_ld + h * hd;
+        float acc = 0.f;
+        for (int d = lane; d < hd; d += VLA_WAVE)
+            acc = fmaf(qs[d], kr[d], acc);
+        acc = wave_sum(acc);
+        float x = acc * scale;
+        if (mask)
+            x += mask[(int64_t)t * mask_ld + j];
+        if (lane == 0)
+            sc[j] = x;
+        lmax = fmaxf(lmax, x);
+    }
+    const float m = block_max(lmax);
+    float lsum = 0.f;
+    for (int j = threadIdx.x; j < S; j += blockDim.x) {
+        const float e = expf(sc[j] - m);
+        sc[j] = e;
+        lsum += e;
+    }
+    const float inv = 1.0f / block_sum(lsum);
+    float *pr = p + ((int64_t)h * T + t) * S;
+    for (int j = threadIdx.x; j < S; j += blockDim.x)
+        pr[j] = sc[j] * inv;
+}
+
+/*
+ * out[t][h * hd + d] = sum_s p[h][t][s] v[s][h * hd + d]: a block per (64
+ * columns, head, 16 query rows), the rows' probabilities staged in LDS, each
+ * thread one column for 4 rows, keys in order.
+ */
+__global__ void k_attn_pv(const float *p, const float *v, int v_ld, float *out, int out_ld, int T,
+                          int S, int hd) {
+    extern __shared__ float ps[];
+    const int h = blockIdx.y, t0 = blockIdx.z * 16, d = blockIdx.x * 64 + threadIdx.x % 64;
+    const int r0 = threadIdx.x / 64;
+    const int nt = T - t0 < 16 ? T - t0 : 16;
+    for (int i = threadIdx.x; i < nt * S; i += blockDim.x)
+        ps[i] = p[((int64_t)h * T + t0) * S + i];
+    __syncthreads();
+    if (d >= hd)
+        return;
+    float acc[4] = { 0.f, 0.f, 0.f, 0.f };
+    const float *vc = v + h * hd + d;
+    for (int j = 0; j < S; ++j) {
+        const float x = vc[(int64_t)j * v_ld];
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            acc[i] = fmaf(ps[(r0 + 4 * i) * S + j], x, acc[i]);
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int r = r0 + 4 * i;
+        if (r < nt)
+            out[(int64_t)(t0 + r) * out_ld + h * hd + d] = acc[i];
+    }
+}
+
+extern "C" int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld,
+                                 const float *v, int v_ld, const float *mask, int mask_ld,
+                                 float *out, int out_ld, int T, int S, int H, int hd, float scale,
+                                 float *ws, size_t ws_floats, hipStream_t s) {
+    const size_t lds1 = (size_t)(hd + S) * sizeof(float), lds2 = (size_t)16 * S * sizeof(float);
+    if (T < 1 || S < 1 || hd < 1 || lds1 > 60 * 1024 || lds2 > 60 * 1024 ||
+        (size_t)H * T * S > ws_floats)
+        return -1;
+    k_attn_probs<<<dim3(T, H), 256, lds1, s>>>(q, q_ld, k, k_ld, mask, mask_ld, ws, T, S, hd,
+                                               scale);
+    k_attn_pv<<<dim3((hd + 63) / 64, H, (T + 15) / 16), 256, lds2, s>>>(ws, v, v_ld, out, out_ld,
+                                                                        T, S, hd);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+/* x = gelu_erf(x) in place over [rows][cols] at row stride ld. */
+__global__ void k_gelu_erf_f32(float *x, int rows, int cols, int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    float *p = x + (i / cols) * ld + i % cols;
+    *p = gelu_erf(*p);
+}
+
+extern "C" void vk_gelu_erf_f32(float *x, int rows, int cols, int ld, hipStream_t s) {
+    k_gelu_erf_f32<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, rows, cols, ld);
+}
+
+/* x = tanh(x) in place, contiguous. */
+__global__ void k_tanh_f32(float *x, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        x[i] = tanhf(x[i]);
+}
+
+extern "C" void vk_tanh_f32(float *x, int64_t n, hipStream_t s) {
+    k_tanh_f32<<<nblk(n, 256), 256, 0, s>>>(x, n);
+}
+
+/* y = base + (acc + b) * gamma, [rows][cols] contiguous; y may alias base. */
+__global__ void k_bias_gate_res(float *y, const float *base, const float *acc, const float *b,
+                                const float *gamma, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    const int c = (int)(i % cols);
+    y[i] = base[i] + (acc[i] + b[c]) * gamma[c];
+}
+
+extern "C" void vk_bias_gate_res(float *y, const float *base, const float *acc, const float *b,
+                                 const float *gamma, int rows, int cols, hipStream_t s) {
+    k_bias_gate_res<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(y, base, acc, b, gamma, rows,
+                                                                    cols);
+}

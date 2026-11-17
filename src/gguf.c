@@ -65,6 +65,11 @@ static void rd_value(cursor *c, uint32_t type, gguf_kv *kv) {
     if (type == KV_ARR) {
         const uint32_t et = (uint32_t)rd(c, 4);
         const uint64_t n  = rd(c, 8);
+        if (kv && scalar_size(et)) {
+            kv->arr = c->p;
+            kv->arr_type = et;
+            kv->arr_n = n;
+        }
         for (uint64_t i = 0; i < n && !c->bad; ++i)
             rd_value(c, et, NULL);
         return;

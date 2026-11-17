@@ -26,6 +26,9 @@ typedef struct {
     uint64_t  u;       /* integer / bool payloads */
     double    f;       /* float payloads */
     char     *s;       /* string payload */
+    const void *arr;   /* array of scalars: elements in the mmap, NULL otherwise */
+    uint32_t  arr_type;
+    uint64_t  arr_n;
 } gguf_kv;
 
 typedef struct {
