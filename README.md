@@ -45,7 +45,10 @@ the same Ryzen AI Max+ 395. The robot waits for every inference (timed per
 request) and acts at 20 Hz; each clock stops at LIBERO's success check, and
 the last line of a panel says whether the object is still in place 1.5 s
 later. vla-hip gets there 1.5-3.3× sooner (pi0.5: 14-26 s against 47-71 s),
-and int8 finishes within 2 s of BF16. Recorded on v0.3.1 (2026-11-12). Shown
+and int8 finishes within 2 s of BF16. Each panel's corner shows the policy
+rate, 1 / the median inference time so far: pi0.5 0.6 Hz on vla.cpp's CPU
+engine against 7.4 / 8.1 Hz on vla-hip BF16 / int8, SmolVLA 1.9-2.2 against
+20 / 21 Hz, GR00T N1.7 1.8 against 14 / 18 Hz. Recorded on v0.3.1 (2026-11-12). Shown
 at 4× speed; the full-speed 1920×1080 videos are attached to the
 [v0.3.1 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)
 ([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.1/grid_libero10_t3_v0.3.1.mp4),

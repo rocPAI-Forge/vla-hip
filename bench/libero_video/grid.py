@@ -72,6 +72,11 @@ class Panel:
         self.end = t
         self.wait = sum(L for k, L in enumerate(self.lat) if self.S is None or k * n < self.S)
 
+    def done_by(self, tau):
+        """Requests answered by time tau, and the policy rate 1 / median latency over them."""
+        n = sum(1 for s, e, kind, *_ in self.segs if kind == "infer" and e <= tau)
+        return n, (1.0 / float(np.median(self.lat[:n])) if n else None)
+
     def at(self, tau):
         """frame index, phase, (chunk, elapsed, length) of the current request."""
         for s, e, kind, k, f0, f1 in self.segs:
@@ -121,9 +126,9 @@ def main():
            f"({mm.group(0) if mm else first['scene']}): {first['task']} · initial state {a.episode}",
            font=font(23), fill=(240, 240, 240))
     d.text((14, 34), "Rows share the scene and noise seed. The robot waits for each inference (timed per "
-           "request) and acts at 20 Hz. The clock stops at LIBERO's success check (object position "
-           f"inside the goal region); the episode then runs {extra_s:.1f} s on.", font=font(13, "Regular"),
-           fill=(165, 165, 175))
+           "request) and acts at 20 Hz. Hz = policy rate, 1 / median inference time so far. The clock "
+           f"stops at LIBERO's success check; the episode then runs {extra_s:.1f} s on.",
+           font=font(13, "Regular"), fill=(165, 165, 175))
     for j, e in enumerate(engines):
         name, hw, col = ENGINES[e]
         txt = f"{name}  ({hw})"
@@ -141,6 +146,7 @@ def main():
                    f"{p.ep['replay']}-action chunk", font=font(13, "Regular"), fill=(200, 200, 210))
 
     f_timer, f_badge, f_info = font(28, "mono"), font(15), font(13, "Regular")
+    f_hz, f_hzu, f_hzs = font(30), font(15), font(11, "Regular")
     total = max(p.end for p in P.values()) + HOLD_S
     w = imageio.get_writer(a.out, fps=FPS, codec="libx264", quality=8, pixelformat="yuv420p",
                            macro_block_size=8)
@@ -155,6 +161,15 @@ def main():
                 fi, phase, info = p.at(tau)
                 im.paste(Image.fromarray(p.frames[fi]), (x + (PW - IMG_W) // 2, y + LBL + 2))
                 fy, ix = y + LBL + 2 + IMG_H, x + (PW - IMG_W) // 2
+                # the policy rate so far, in the image's bottom right corner (as FlashRT's demos show it)
+                nd, hz = p.done_by(tau)
+                bx0, by0, bx1, by1 = ix + IMG_W - 150, fy - 56, ix + IMG_W - 6, fy - 6
+                im.paste(Image.eval(im.crop((bx0, by0, bx1, by1)), lambda v: v * 35 // 100), (bx0, by0))
+                val = f"{hz:.1f}" if hz else "--"
+                d.text((bx0 + 8, by0 + 2), val, font=f_hz, fill=ENGINES[e][2])
+                d.text((bx0 + 14 + d.textlength(val, font=f_hz), by0 + 16), "Hz", font=f_hzu, fill=(235, 235, 240))
+                d.text((bx0 + 8, by0 + 36), f"{1e3 / hz:.0f} ms median · {nd} decisions" if hz
+                       else "first inference", font=f_hzs, fill=(200, 200, 210))
                 done = p.t_success is not None and tau >= p.t_success
                 shown = p.t_success if done else min(tau, p.end)
                 colr, word = BADGE["success" if done else ("fail" if phase == "end" else phase)]
@@ -183,8 +198,8 @@ def main():
     w.close()
     for (m, e), p in P.items():
         when = f"success at {p.t_success:6.1f} s (step {p.S})" if p.S else "no success"
-        print(f"{m:11s} {e:5s} {when}, waited {p.wait:5.1f} s, median {p.median * 1e3:6.0f} ms, "
-              f"still in after: {p.ep['success_at_end']}")
+        print(f"{m:11s} {e:5s} {when}, waited {p.wait:5.1f} s, median {p.median * 1e3:6.0f} ms "
+              f"({1 / p.median:4.1f} Hz), still in after: {p.ep['success_at_end']}")
 
 
 if __name__ == "__main__":

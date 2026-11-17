@@ -305,7 +305,12 @@ with vla.cpp's synchronous client. The clock stops at LIBERO's success check.
 That check only asks whether the object's position lies inside the goal
 region (no pose, no release, no settling), every step, and the stock env
 ends the episode at the first pass. Here the episode runs 1.5 s on, and the
-panel's last line says whether the check still holds then. A row shares the
+panel's last line says whether the check still holds then. The box in each
+image's corner gives the policy rate, as FlashRT's closed-loop demos do: 1 /
+the median of the inference times answered so far, with that median and the
+number of decisions taken; it changes as the requests come in. The robot
+plays 10 actions per decision (16 for GR00T N1.7), so the decisions a second
+of wall time are fewer than that rate. A row shares the
 scene (task and initial state) and the noise seed; `find_seed.sh` takes the
 first seed where all three engines pass the check (the 1.5 s line is not part
 of its test: on task 5, pi0.5's seed 1 passed but left the goal region in
