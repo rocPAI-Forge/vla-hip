@@ -772,6 +772,20 @@ per engine; the three engines side by side; the numbers. Open `index.html`
 from disk, or serve it with HTTP Range support (Python's `http.server` has
 none, and the videos cannot seek without it).
 
+`bench/gr00t_sonic_grid.py` puts a session's clean videos side by side on
+one clock, each with what its run logged at that moment: the instruction, the
+policy rate (answers in the last 2 s) and the median round trip, the GPU, the
+server's CPU cores and the package power over the last 0.5 s, the plan's age
+(PLAN USED UP on its last token) and FALLEN below 0.30 m. It needs only
+Pillow and ffmpeg; the README's `docs/img/g1_sonic_engines.webp` is the
+v0.3.3 page's session at 2x speed:
+
+```bash
+python3 bench/gr00t_sonic_grid.py g1_grid.mp4 outputs/sonic_demo/hip \
+    outputs/sonic_demo/vlacpp_rocm outputs/sonic_demo/vlacpp_cpu
+SPEED=2 bench/libero_video/preview.sh g1_grid.mp4 docs/img/g1_sonic_engines.webp
+```
+
 During a run the parent process (cores 8-13) samples every 50 ms: the GPU's
 busy percent (amdgpu's `gpu_busy_percent`, a running average); the client's
 time on the GPU's graphics engine (DRM fdinfo; the engine's compute goes
@@ -908,5 +922,6 @@ CPU-heavy job (they share the memory bandwidth). `bench/ab.sh -w` and
 | `tests/run_gate_gr00t_sonic.sh` | the gate: 24 checks against vla.cpp and graph == eager; in `make test` when the GGUF exists |
 | `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
 | `bench/gr00t_sonic_demo.py`, `bench/gr00t_sonic_demo.html`, `bench/gr00t_sonic_demo.sh` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` (with the CPU and GPU sampling), `render`, `web` and its page template |
+| `bench/gr00t_sonic_grid.py` | a session's engines side by side on one clock, each with its logged rate, round trip, GPU, CPU, power, plan age and fall (the README's WebP) |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
 | logs on the measuring machine (not in git) | `outputs/ab/sonic-20261105-183336.log`, `outputs/ab/sonic-ffn-20261105.log`, `outputs/sonic/loop-20261105.log`, `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`, `outputs/sonic/paced-20261106.log` |

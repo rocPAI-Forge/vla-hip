@@ -90,10 +90,14 @@ around), vla-hip answers in 63-64 ms and keeps two thirds of the GPU free at
 46-49 W of package power, vla.cpp's ROCm backend takes 177 ms, 85% of the GPU
 and 80 W, and its CPU engine 379-527 ms, so the robot often acts on a plan
 that has run out. Over every recorded run, vla-hip's G1 fell in 0 of 8,
-vla.cpp ROCm's in 1 of 4 and vla.cpp CPU's in 2 of 4. The same 27.5 s of
-one session:
+vla.cpp ROCm's in 1 of 4 and vla.cpp CPU's in 2 of 4. One session, the
+three engines on one clock at 2x speed: each panel shows the policy rate and
+round trip, the GPU, the engine's CPU cores and the package power, and how
+old the controller's plan is
+([full speed](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/g1_sonic_engines_v0.3.3.mp4),
+[still](docs/img/g1_sonic_engines.jpg) at 27.5 s for slides):
 
-![GR00T N1.7 driving a simulated G1 at 27.5 s of one session: vla-hip walking, vla.cpp ROCm walking, vla.cpp CPU fallen](docs/img/g1_sonic_engines.jpg)
+![GR00T N1.7 driving a simulated G1, one session: vla-hip at 5 Hz and 63 ms on a third of the GPU, vla.cpp ROCm at 5 Hz and 178 ms on 88% of it, vla.cpp CPU at 1-1.5 Hz on a plan up to 780 ms old, fallen at 25 s](docs/img/g1_sonic_engines.webp)
 
 A web page replays it, English and Chinese: the run in step with the GPU,
 power and each process's CPU, the layered architecture with a timing chart,

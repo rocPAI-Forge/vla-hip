@@ -688,6 +688,18 @@ PY=$PY bench/gr00t_sonic_demo.sh     # vla-hip、vla.cpp ROCm、vla.cpp CPU；�
 `index.html`，或者用支持 HTTP Range 请求的服务器提供（Python 的 `http.server` 不支持，
 视频就无法拖动）。
 
+`bench/gr00t_sonic_grid.py` 把一次会话的几段干净视频按同一时钟并排放在一起，每格画上
+该次运行在那一刻记录的数据：指令、策略频率（最近 2 s 内的应答数）和往返时间中位数、
+最近 0.5 s 的 GPU 占用、服务端 CPU 核数和封装功率、动作计划的“年龄”（用到最后一个
+token 时显示 PLAN USED UP），骨盆低于 0.30 m 时显示 FALLEN。它只需要 Pillow 和
+ffmpeg；README 里的 `docs/img/g1_sonic_engines.webp` 就是 v0.3.3 网页那次会话的 2 倍速版本：
+
+```bash
+python3 bench/gr00t_sonic_grid.py g1_grid.mp4 outputs/sonic_demo/hip \
+    outputs/sonic_demo/vlacpp_rocm outputs/sonic_demo/vlacpp_cpu
+SPEED=2 bench/libero_video/preview.sh g1_grid.mp4 docs/img/g1_sonic_engines.webp
+```
+
 运行期间，主进程（核 8-13）每 50 ms 采样一次：GPU 占用率（amdgpu 的
 `gpu_busy_percent`，是一个滑动平均值）；客户端在 GPU 图形引擎上的时间（DRM fdinfo；
 引擎的计算任务经由 KFD 提交，fdinfo 不统计，所以推理占比用总占用减去渲染得到）；封装功率
@@ -803,5 +815,6 @@ PY=$PY bench/gr00t_sonic_demo.sh          # 三个引擎、网页和它的 zip
 | `tests/run_gate_gr00t_sonic.sh` | 门控：对照 vla.cpp 的 24 项检查和 graph 与 eager 一致性检查；GGUF 存在时由 `make test` 运行 |
 | `python/vla_hip_gr00t_server.py`、`tests/test_gr00t_server.py` | 基于 vla-hip 的 Isaac-GR00T 策略服务端协议，以及它与 `bench/gr00t_sonic.py` 的对照测试 |
 | `bench/gr00t_sonic_demo.py`、`bench/gr00t_sonic_demo.html`、`bench/gr00t_sonic_demo.sh` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run`（含 CPU 与 GPU 采样）、`render`、`web` 及其网页模板 |
+| `bench/gr00t_sonic_grid.py` | 一次会话的各引擎按同一时钟并排，每格画上记录的频率、往返时间、GPU、CPU、功率、计划年龄和摔倒（README 里的 WebP） |
 | `src/gr00t.c` | GR00T N1.7 和 VLA-JEPA 的 `VLA_HIP_STEPS`；`VLA_HIP_GR00T_I8_FFN`；最近 8 种输入形状各一个 graph |
 | 测量机器上的日志（不在 git 中） | `outputs/ab/sonic-20261105-183336.log`、`outputs/ab/sonic-ffn-20261105.log`、`outputs/sonic/loop-20261105.log`、`outputs/sonic/loop-ffn-20261105.log`、`outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`、`outputs/sonic/paced-20261106.log` |
