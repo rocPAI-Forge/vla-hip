@@ -344,8 +344,59 @@ def build_turbovla(m, a):
     return ops, f'turbovla views={V} vit_tokens={T} fused_tokens={M} horizon={hz}'
 
 
+def build_vla_adapter(m, a):
+    """VLA-Adapter as vla-hip runs it: DINOv2 and SigLIP per view and the
+    projector (vision), Qwen2.5-0.5B over BOS, vision, prompt, 64 action
+    queries and the stop token ("prefix"), 24 Bridge-Attention blocks over the
+    8-step chunk ("denoise"; one pass, no flow steps)."""
+    g = lambda k, d=None: m.get('vla_adapter.' + k, d)
+    dh, dl, dhe, di = g('vit.dino.hidden'), g('vit.dino.layers'), g('vit.dino.heads'), g('vit.dino.inter')
+    sh, sl, she, si = g('vit.sig.hidden'), g('vit.sig.layers'), g('vit.sig.heads'), g('vit.sig.inter')
+    side, patch, np_ = g('vit.image_size'), g('vit.patch_size'), g('vit.n_patches')
+    vdim, pm = g('vit.vdim'), g('vit.proj_mid')
+    H, L, hq, hkv, hd, I = g('lm.hidden'), g('lm.layers'), g('lm.q_heads'), g('lm.kv_heads'), \
+        g('lm.head_dim'), g('lm.inter')
+    ch, ntok, nb, hh = g('action.chunk'), g('action.num_tokens'), g('action.head_blocks'), g('action.head_heads')
+    V, lang = a.views, a.lang or 48
+    pd = 3 * patch * patch
+    Td, Ts = np_ + 5, np_
+    vs = V * np_
+    T = 1 + vs + (lang - 1) + ntok + 1
+    nk = ch + ntok + 1 + vs
+    f = dict(wbytes=4, xbytes=4, fp32=True)
+    ops = [
+        gemm('vision', 'dino_patch', 1, vs, dh, pd, **f),
+        gemm('vision', 'dino_qkv', dl, V * Td, 3 * dh, dh),
+        attn('vision', 'dino_attn', dl, Td, Td, dh // dhe, dhe * V, dhe * V, fp32=True),
+        gemm('vision', 'dino_o', dl, V * Td, dh, dh),
+        gemm('vision', 'dino_fc1', dl, V * Td, di, dh),
+        gemm('vision', 'dino_fc2', dl, V * Td, dh, di),
+        gemm('vision', 'sig_patch', 1, vs, sh, pd, **f),
+        gemm('vision', 'sig_qkv', sl, V * Ts, 3 * sh, sh),
+        attn('vision', 'sig_attn', sl, Ts, Ts, sh // she, she * V, she * V),
+        gemm('vision', 'sig_o', sl, V * Ts, sh, sh),
+        gemm('vision', 'sig_fc1', sl, V * Ts, (si + 127) // 128 * 128, sh),
+        gemm('vision', 'sig_fc2', sl, V * Ts, sh, (si + 127) // 128 * 128),
+        gemm('vision', 'proj_fc1', 1, vs, pm, vdim),
+        gemm('vision', 'proj_fc2', 1, vs, H, pm),
+        gemm('vision', 'proj_fc3', 1, vs, H, H),
+        gemm('prefix', 'lm_qkv', L, T, (hq + 2 * hkv) * hd, H),
+        attn('prefix', 'lm_attn', L, T, T, hd, hq, hkv, fp32=True),
+        gemm('prefix', 'lm_o', L, T, H, hq * hd),
+        gemm('prefix', 'lm_gate_up', L, T, 2 * I, H),
+        gemm('prefix', 'lm_down', L, T, H, I),
+        gemm('denoise', 'head_hx', nb, ch, 3 * H, H),
+        gemm('denoise', 'head_adapter', nb, ntok + 1, 2 * H, H),
+        gemm('denoise', 'head_task', nb, vs, 2 * H, H),
+        attn('denoise', 'head_attn', nb, ch, nk, H // hh, hh, hh, fp32=True),
+        gemm('denoise', 'head_o', nb, ch, H, H),
+        gemm('denoise', 'head_ffn', nb, ch, H, H),
+    ]
+    return ops, f'vla_adapter views={V} lang={lang} T={T} chunk={ch} keys={nk}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
-            'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla}
+            'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter}
 
 
 # --------------------------------------------------------------------------- model

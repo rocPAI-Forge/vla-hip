@@ -11,21 +11,21 @@
 #
 #   bench/vlacpp.sh [-r ROUNDS] [-i IDLE] [-s SETS] [-e ENGINES] [-o LOG]
 #
-# Defaults: 3 rounds, 15 s idle, sets smolvla,pi05,gr00t,vlajepa,turbovla, engines cpu,rocm, log in
+# Defaults: 3 rounds, 15 s idle, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter, engines cpu,rocm, log in
 # outputs/ab/vlacpp-<time>.log (bench/perf_history.py record adds it to docs/perf/history.csv).
 # Sets: smolvla (1 and 2 cameras), pi05 (10 steps x 50 actions at 50 tokens), gr00t and
-# vlajepa (2 views and 1 view), turbovla (2 views). Engines:
+# vlajepa and vla_adapter (2 views and 1 view), turbovla (2 views). Engines:
 #   cpu    ./vla-oracle (make vla-oracle, against VLA_CPP_BUILD)
 #   rocm   ./vla-oracle-rocm (make vla-oracle-rocm, against VLA_CPP_ROCM_BUILD: vla.cpp built
 #          with -DGGML_HIP=ON -DGPU_TARGETS=<arch>, see vla.cpp's docs/backend/rocm.md)
 #   split  SmolVLA's CPU prefix / denoise split, which vla.cpp does not time: SPLIT_ORACLE, a
 #          vla-oracle linked against a vla.cpp CPU build with tools/vla.cpp-timing-split.patch,
 #          run with VLA_TIMING_SPLIT=1 (same actions; the cpu engine keeps the end-to-end time)
-# Model files: VLA_GGUF, PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, TURBOVLA_GGUF, as for the gates; VLA_CPP_DIR
+# Model files: VLA_GGUF, PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF, TURBOVLA_GGUF, VLA_ADAPTER_GGUF, as for the gates; VLA_CPP_DIR
 # names the vla.cpp tree whose commit the log records.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 SETS=smolvla,pi05,gr00t,vlajepa,turbovla ENGINES=cpu,rocm LOG=
+R=3 IDLE=15 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter ENGINES=cpu,rocm LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 while getopts "r:i:s:e:o:h" o; do
     case $o in
@@ -44,6 +44,7 @@ P=${PI05_GGUF:-/home/amd/HF-MODELS/pi05/pi05-libero.gguf}
 G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
+VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
 VLA_CPP_DIR=${VLA_CPP_DIR:-/home/amd/Repo/vla.cpp}
 LOG=${LOG:-outputs/ab/vlacpp-$(date +%Y%m%d-%H%M%S).log}
 mkdir -p "$(dirname "$LOG")"
@@ -68,6 +69,8 @@ cases=(
     "vlajepa_2v|vlajepa|$J|tests/data/vlajepa_gate/front|cpu,rocm|--cols 7 --real 6"
     "vlajepa_1v|vlajepa|$J|tests/data/vlajepa_gate/oneview|cpu,rocm|--cols 7 --real 6"
     "turbovla_2v|turbovla|$TV|tests/data/turbovla_gate/front|cpu,rocm|--cols 7 --real 6"
+    "vla_adapter_2v|vla_adapter|$VA|tests/data/vla_adapter_gate/front|cpu,rocm|--cols 7 --real 7"
+    "vla_adapter_1v|vla_adapter|$VA|tests/data/vla_adapter_gate/oneview|cpu,rocm|--cols 7 --real 7"
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }

@@ -13,7 +13,7 @@
 #
 #   bench/ab.sh [-r ROUNDS] [-i IDLE] [-w WAIT] [-s SETS] [-o LOG] BIN [BIN2]
 #
-# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,
+# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,
 # log in outputs/ab/<time>.log. Sets, comma-separated:
 #   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
 #   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
@@ -26,18 +26,19 @@
 #                2 steps; phases
 #   vlajepa      the same for VLA-JEPA
 #   turbovla     TurboVLA, 2 views (it has no int8 path); phases
+#   vla_adapter  VLA-Adapter, 2 views and 1 view (no int8 path); phases
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
 # files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, GR00T_SONIC_GGUF,
-# VLA_JEPA_GGUF, TURBOVLA_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
+# VLA_JEPA_GGUF, TURBOVLA_GGUF, VLA_ADAPTER_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
 # 48 tokens and the gr00t-sonic set rerun the work of a measurement elsewhere
 # (FlashRT, NVIDIA, VLA-HWBench, the PyTorch ROCm baseline):
 # docs/pi05-comparison.md, "Matching the work", says which and what still
 # differs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla LOG=
+R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 while getopts "r:i:w:s:o:h" o; do
     case $o in
@@ -59,6 +60,7 @@ G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
 GS=${GR00T_SONIC_GGUF:-${SONIC_CKPT:-/home/amd/HF-MODELS/gr00t-sonic}/gr00t-sonic.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
+VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
 IN=${AB_INPUTS:-.cache/ab_inputs}
 LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
 mkdir -p "$(dirname "$LOG")"
@@ -161,6 +163,9 @@ cases=(
     "vlajepa_1v_phase|vlajepa|$J|$JO||p"
     "turbovla_2v|turbovla|$TV|tests/data/turbovla_gate/front||g"
     "turbovla_2v_phase|turbovla|$TV|tests/data/turbovla_gate/front||p"
+    "vla_adapter_2v|vla_adapter|$VA|tests/data/vla_adapter_gate/front||g"
+    "vla_adapter_1v|vla_adapter|$VA|tests/data/vla_adapter_gate/oneview||g"
+    "vla_adapter_2v_phase|vla_adapter|$VA|tests/data/vla_adapter_gate/front||p"
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }

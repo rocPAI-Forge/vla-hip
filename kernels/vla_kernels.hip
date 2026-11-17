@@ -1425,3 +1425,47 @@ extern "C" void vk_bias_gate_res(float *y, const float *base, const float *acc, 
     k_bias_gate_res<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(y, base, acc, b, gamma, rows,
                                                                     cols);
 }
+
+/* ---- VLA-Adapter (vla.cpp src/models/vla_adapter.cpp) ---- */
+
+/*
+ * VLA-Adapter's head RoPE (vla.cpp's rope_pairwise): a half-split frequency
+ * table with an interleaved rotation, rot[2i] = -x[2i+1], rot[2i+1] = x[2i],
+ * dst = (x * cs + rot * sn) * scale per head of hd, cs / sn [T][hd] by row.
+ */
+__global__ void k_rope_pairwise(const float *src, int src_ld, float *dst, int dst_ld,
+                                const float *cs, const float *sn, int T, int H, int hd,
+                                float scale) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)T * H * hd)
+        return;
+    const int m = (int)(i % hd);
+    const int h = (int)((i / hd) % H);
+    const int t = (int)(i / ((int64_t)hd * H));
+    const float *x = src + (int64_t)t * src_ld + h * hd;
+    const float rot = (m & 1) ? x[m - 1] : -x[m + 1];
+    const float y = __fadd_rn(__fmul_rn(x[m], cs[(int64_t)t * hd + m]),
+                              __fmul_rn(rot, sn[(int64_t)t * hd + m]));
+    dst[(int64_t)t * dst_ld + h * hd + m] = scale == 1.0f ? y : y * scale;
+}
+
+extern "C" void vk_rope_pairwise(const float *src, int src_ld, float *dst, int dst_ld,
+                                 const float *cs, const float *sn, int T, int H, int hd,
+                                 float scale, hipStream_t s) {
+    const int64_t n = (int64_t)T * H * hd;
+    k_rope_pairwise<<<nblk(n, 256), 256, 0, s>>>(src, src_ld, dst, dst_ld, cs, sn, T, H, hd,
+                                                 scale);
+}
+
+/* x = max(x, 0) in place over [rows][cols] at row stride ld. */
+__global__ void k_relu_f32(float *x, int rows, int cols, int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    float *p = x + (i / cols) * ld + i % cols;
+    *p = fmaxf(*p, 0.0f);
+}
+
+extern "C" void vk_relu_f32(float *x, int rows, int cols, int ld, hipStream_t s) {
+    k_relu_f32<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, rows, cols, ld);
+}

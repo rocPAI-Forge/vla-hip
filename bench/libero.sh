@@ -6,7 +6,7 @@
 # eval/run_libero.sh: tasks 0-9 x 20 episodes, env seed 42, BF16 weights, and
 # its per-model replay (actions executed per predicted chunk): 16 for GR00T
 # N1.7, 10 for SmolVLA and pi0.5, 7 (the whole chunk) for VLA-JEPA, 12 (the
-# whole chunk) for TurboVLA.
+# whole chunk) for TurboVLA, 8 (the whole chunk) for VLA-Adapter.
 #
 #   bench/libero.sh [TAG]                       GR00T N1.7 (GGUF, STATS below)
 #   VLA_HIP_EXPERT_I8=1 bench/libero.sh i8      int8 expert / DiT weights
@@ -14,9 +14,10 @@
 #   ARCH=pi05 GGUF=pi05-libero.gguf TOKENIZER=<paligemma dir> STATS=<stats.json> bench/libero.sh
 #   ARCH=vla_jepa LIBERO_PY=<python with transformers >= 5.4, below> bench/libero.sh
 #   ARCH=turbovla bench/libero.sh                (no noise: one run per suite)
+#   ARCH=vla_adapter bench/libero.sh             (no noise; LIBERO-Object only)
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
-# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla), GGUF, STATS, SUITE (libero_object),
+# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter), GGUF, STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
 # of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
@@ -51,6 +52,9 @@
 #
 # TurboVLA's client tokenizes with bert-base-uncased and, without STATS,
 # downloads the release's libero_all4_stats.json from H-EmbodVis/TurboVLA.
+# VLA-Adapter's client tokenizes with VLA-Adapter/LIBERO-Object-Pro and reads
+# its dataset_statistics.json (the state's q01 / q99) from there; vrfai
+# converts only that LIBERO-Object checkpoint.
 #
 # VLA-JEPA's STATS is the directory holding lerobot/VLA-JEPA-LIBERO's two
 # policy_{pre,post}processor safetensors (default: the GGUF's directory):
@@ -88,7 +92,12 @@ case "$ARCH" in
         STATS=${STATS-}
         TOKENIZER=${TOKENIZER-}
         REPLAY=${REPLAY:-12} ;;
-    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa or turbovla (got $ARCH)" >&2; exit 1 ;;
+    vla_adapter)
+        GGUF=${GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
+        STATS=${STATS-}
+        TOKENIZER=${TOKENIZER-}
+        REPLAY=${REPLAY:-8} ;;
+    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla or vla_adapter (got $ARCH)" >&2; exit 1 ;;
 esac
 SUITE=${SUITE:-libero_object}
 N=${N_EPISODES:-20}

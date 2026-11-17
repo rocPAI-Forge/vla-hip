@@ -528,6 +528,19 @@ void vk_tanh_f32(float *x, int64_t n, hipStream_t s);
 void vk_bias_gate_res(float *y, const float *base, const float *acc, const float *b,
                       const float *gamma, int rows, int cols, hipStream_t s);
 
+/* ---- VLA-Adapter (vla.cpp src/models/vla_adapter.cpp) ---- */
+
+/*
+ * The head's RoPE (vla.cpp's rope_pairwise): half-split frequency table,
+ * interleaved rotation (rot[2i] = -x[2i+1], rot[2i+1] = x[2i]); dst = (x * cs
+ * + rot * sn) * scale for H heads of hd per row, cs / sn [T][hd].
+ */
+void vk_rope_pairwise(const float *src, int src_ld, float *dst, int dst_ld, const float *cs,
+                      const float *sn, int T, int H, int hd, float scale, hipStream_t s);
+
+/* x = max(x, 0) in place, [rows][cols] at row stride ld. */
+void vk_relu_f32(float *x, int rows, int cols, int ld, hipStream_t s);
+
 #ifdef __cplusplus
 }
 #endif
