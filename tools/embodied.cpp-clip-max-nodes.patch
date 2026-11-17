@@ -1,0 +1,22 @@
+--- a/tools/mtmd/clip.h	2026-11-17 21:16:25.979966211 +0800
++++ b/tools/mtmd/clip.h	2026-11-17 21:16:25.970178723 +0800
+@@ -40,6 +40,7 @@
+     bool warmup;
+     ggml_backend_sched_eval_callback cb_eval;
+     void * cb_eval_user_data;
++    int max_nodes; // graph node budget; <= 0 keeps the default
+ };
+ 
+ struct clip_init_result {
+--- a/tools/mtmd/clip.cpp	2026-11-17 21:16:25.980085443 +0800
++++ b/tools/mtmd/clip.cpp	2026-11-17 21:16:25.970204902 +0800
+@@ -165,6 +165,9 @@
+     bool use_bf16_runtime = false;
+     clip_ctx(clip_context_params & ctx_params) {
+         flash_attn_type = ctx_params.flash_attn_type;
++        if (ctx_params.max_nodes > 0) {
++            max_nodes = ctx_params.max_nodes;
++        }
+         backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+         if (!backend_cpu) {
+             throw std::runtime_error("failed to initialize CPU backend");

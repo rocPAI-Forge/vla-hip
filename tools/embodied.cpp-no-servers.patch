@@ -1,0 +1,31 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ae01ee1..202ee26 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -247,6 +247,8 @@ if(GGML_CUDA)
+     endif()
+ endif()
+ 
++option(EMBODIED_BUILD_SERVERS "Build the ZeroMQ / Protobuf servers" ON)
++if(EMBODIED_BUILD_SERVERS)
+ find_program(EMBODIED_SYSTEM_PROTOC protoc
+     PATHS /usr/bin /bin
+     NO_DEFAULT_PATH
+@@ -333,6 +335,8 @@ if(MODEL_BUILD_VLA_PI05 OR MODEL_BUILD_VLA_HY_VLA OR MODEL_BUILD_VLA_GROOT_N1 OR
+     add_vla_server_target(vla-server)
+ endif()
+ 
++endif()  # EMBODIED_BUILD_SERVERS
++
+ if(MODEL_BUILD_VLA_XR0)
+     add_executable(xr0-parity tools/xr0_parity.cpp)
+     target_include_directories(xr0-parity PRIVATE
+@@ -351,7 +355,7 @@ if(MODEL_BUILD_VLA_XVLA)
+     target_link_libraries(xvla-parity PRIVATE vla_core)
+ endif()
+ 
+-if(MODEL_BUILD_WAM_LINGBOT_VA)
++if(MODEL_BUILD_WAM_LINGBOT_VA AND EMBODIED_BUILD_SERVERS)
+     set(LINGBOT_PROTO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/serving/lingbot.proto)
+     set(LINGBOT_PROTO_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/proto-gen/serving)
+     file(MAKE_DIRECTORY ${LINGBOT_PROTO_GEN_DIR})
