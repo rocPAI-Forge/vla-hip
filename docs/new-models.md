@@ -3,7 +3,7 @@
 Chinese: [new-models-zh.md](new-models-zh.md). Written 2026-11-17, before any
 of the work; each section is updated when its model lands.
 
-Four models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
+Five models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
 at a time, the one with the least new work first. Each is vla-hip's own HIP
 graph on the existing kernels; the engines named below are where the numbers
 are checked, not code to port. Each model reaches the bar the current four
@@ -14,10 +14,14 @@ meet before the next one starts (the checklist at the end).
 | 1 | TurboVLA | `vrfai/turbovla-libero-gguf`, 0.86 GB f32 (about 215M parameters), one checkpoint for all four suites | DINOv3 ViT-B/16 over 2 views, BERT-base over the instruction, 6 bi-attention fusion layers each with a text enhancer, a 3-layer ACT decoder with 12 learned queries; one forward pass, no denoising | DINOv3 (RoPE, registers), BERT (post-LN), the bi-attention fusion | vla.cpp `src/models/turbovla.cpp` |
 | 2 | VLA-Adapter | `vrfai/vla-adapter-libero-gguf`, 2.78 GB, LIBERO-Object only | DINOv2 + SigLIP towers at 224 px, Qwen2.5-0.5B (24 layers, 896 wide, 14 q / 2 kv heads) with 64 action queries, a 24-block bridge-attention head, an 8-step chunk; one pass | DINOv2 (LayerScale, CLS and 4 registers), the bridge attention and its tanh gate | vla.cpp `src/models/vla_adapter.cpp`, `src/modules/dual_tower.h` |
 | 3 | Xiaomi-Robotics-0 (XR0) | `XiaomiRobotics/Xiaomi-Robotics-0-LIBERO`, 9.45 GB BF16 (about 4.7B), one checkpoint for all four suites | Qwen3-VL-4B: GR00T N1.7's vision tower unchanged (24 layers, 1024 wide, deepstack 5 / 11 / 17, merger out 2560), 36 LM layers (2560 wide, 32 q / 8 kv heads x 128, interleaved MRoPE 24/20/20, theta 5e6); a 16-layer DiT (1024 wide) over [sink, state, 30 actions] that cross-attends to the K/V of LM layers 20-35; 5 Euler steps t = 0 -> 1 | Little: the tower, the LM and the DiT pieces are GR00T N1.7's and VLA-JEPA's at other sizes; the per-layer K/V cross-attention is pi0.5's pattern | Embodied.cpp `models/xr0.cpp`, anchored once to the upstream PyTorch |
-| 4 | X-VLA | `2toINF/X-VLA-Libero`, 3.52 GB f32 (about 0.9B), one checkpoint | Florence-2 DaViT (4 stages, depths 1/1/9/1, dims 256-2048, window 12; strided convs, depthwise 3x3 convs, window attention alternating with channel attention), a 12-layer BART encoder (post-LN), a 24-block soft-prompted transformer (1024 wide) with domain-aware linears, 10 flow steps, a 30 x 20 chunk in ee6d | All of DaViT (conv stages, depthwise convs, window and channel attention), BART; on the client, ee6d actions with LIBERO's absolute controller | Embodied.cpp `models/xvla.cpp`, anchored once to the upstream PyTorch |
+| 4 | Xiaomi-Robotics-1 (XR1) | `XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa` (also `-RoboCasa365`, `-VLABench`), 10.1 GB BF16 (about 5B); no LIBERO checkpoint | XR0's Qwen3-VL-4B unchanged; the DiT 36 layers (1024 wide), layer i reading LM layer i's K/V (a Mixture-of-Transformers); 5 Euler steps; 60-dim state and actions (mobile manipulation); 3 views at 256 px | Next to nothing after XR0: the DiT depth and its K/V start come from the config | Upstream PyTorch (`XR1.py`, transformers 4.57.1); Embodied.cpp's XR0 path if it runs the checkpoint |
+| 5 | X-VLA | `2toINF/X-VLA-Libero`, 3.52 GB f32 (about 0.9B), one checkpoint | Florence-2 DaViT (4 stages, depths 1/1/9/1, dims 256-2048, window 12; strided convs, depthwise 3x3 convs, window attention alternating with channel attention), a 12-layer BART encoder (post-LN), a 24-block soft-prompted transformer (1024 wide) with domain-aware linears, 10 flow steps, a 30 x 20 chunk in ee6d | All of DaViT (conv stages, depthwise convs, window and channel attention), BART; on the client, ee6d actions with LIBERO's absolute controller | Embodied.cpp `models/xvla.cpp`, anchored once to the upstream PyTorch |
 
 XR0 comes before X-VLA although it is five times larger: it needs little new
 code, X-VLA needs a new vision tower and a new action space on the client.
+XR1 follows XR0 directly: XR0 proves the Qwen3-VL-4B and DiT path against
+LIBERO and a C++ reference, and XR1 then needs a new benchmark and protocol
+more than new kernels.
 
 ## References and weights
 
@@ -44,6 +48,15 @@ oracle.
 - AGENTS.md: the scope lists each with its reference, and "Reporting a
   model" says that Embodied.cpp's engines stand in where vla.cpp has none.
 - If vla.cpp adds one of them, its reference moves to vla.cpp.
+
+**XR1:** neither vla.cpp nor Embodied.cpp lists it. Embodied.cpp's XR0
+converter takes the DiT's K/V start as the LM depth less the DiT depth (0 for
+XR1) and the action and state widths from the config, so its XR0 path may
+convert and run XR1's checkpoint as it is; one conversion will tell. If it
+does, it is the gate's reference as for XR0; if not, the reference is
+Xiaomi's PyTorch (`xr1/mibot/models/VLA/XR1.py` with transformers 4.57.1) on
+the CPU, and the weights come from Embodied.cpp's XR0 converter extended for
+whatever differs.
 
 ## 1. TurboVLA
 
@@ -98,7 +111,26 @@ oracle.
   `python/vla_hip_server.py` after Embodied.cpp's
   `eval/client/run_sim_client_direct.py`.
 
-## 4. X-VLA
+## 4. Xiaomi-Robotics-1
+
+- **Graph:** XR0's, with the DiT 36 layers deep and layer i attending to
+  [LM layer i's K/V, its own K/V] (the K/V start 0 instead of 20), 60-dim
+  state and action projections, 3 views (192 image tokens). Every LM layer's
+  K/V stays resident for the 5 steps.
+- **Expectation, from the bytes read:** the LM's weights (about 8 GB BF16)
+  once per prediction, the DiT's (about 1.15 GB) once per step: about 80-100
+  ms BF16, 65-80 ms with the DiT in int8, a policy near 10 Hz.
+- **Closed loop:** no LIBERO checkpoint. RoboCasa v0.2 (24 kitchen tasks,
+  robosuite and MuJoCo, about 10 GB of assets; Xiaomi's checkpoint and
+  client, published 74.5%) takes LIBERO's place in the README rows;
+  RoboCasa365 and VLABench later if wanted.
+- **Protocol:** a server for Xiaomi's length-prefixed socket protocol
+  (`deploy/server.py`), so their own client and processor drive vla-hip
+  unchanged, as Isaac-GR00T's protocol does for GR00T N1.7's G1.
+- **Tokenizer:** XR0's chat template with three images; the action and state
+  normalization from the checkpoint's processor.
+
+## 5. X-VLA
 
 - **DaViT:** strided convs (k7 s4, then k3 s2 three times; im2col and GEMM),
   a depthwise 3x3 conv before every attention and FFN, window attention
@@ -146,7 +178,10 @@ From AGENTS.md, as for the current four:
 - VLA-Adapter has one suite's checkpoint on vrfai.
 - XR0 and X-VLA rest on a younger reference; their clients need new
   preprocessing (XR0's chat template, X-VLA's ee6d and absolute control).
+- XR1 may have no C++ reference at all, only Xiaomi's PyTorch, and its
+  closed loop is a new benchmark (RoboCasa) with its own harness.
 - LIBERO at four suites x 200 episodes x 2 seeds x 2 precisions is hours per
-  model; XR0 the longest.
-- Licenses: TurboVLA's weights carry DINOv3's license; XR0's and X-VLA's to
-  be read before their weights are named in the docs.
+  model; XR0 the longest. RoboCasa for XR1 likewise.
+- Licenses: TurboVLA's weights carry DINOv3's license; XR1's code and
+  RoboCasa365 checkpoint are Apache-2.0; XR0's, X-VLA's and the other XR1
+  checkpoints' to be read before their weights are named in the docs.

@@ -2,7 +2,7 @@
 
 英文版：[new-models.md](new-models.md)。写于 2026-11-17，尚未动手；每个模型完成时更新对应一节。
 
-在现有四个模型（SmolVLA、pi0.5、GR00T N1.7、VLA-JEPA）之外再加四个，一次做一个，新工作量最少的先做。每个都是
+在现有四个模型（SmolVLA、pi0.5、GR00T N1.7、VLA-JEPA）之外再加五个，一次做一个，新工作量最少的先做。每个都是
 vla-hip 自己的 HIP 计算图，建在现有内核上；下面列出的引擎只用来核对数值，不是要移植的代码。一个模型达到现有四个模型的
 标准（见文末清单）之后，才开始下一个。
 
@@ -11,9 +11,12 @@ vla-hip 自己的 HIP 计算图，建在现有内核上；下面列出的引擎�
 | 1 | TurboVLA | `vrfai/turbovla-libero-gguf`，0.86 GB f32（约 2.15 亿参数），四个 suite 共用一个 checkpoint | 两路视角各过 DINOv3 ViT-B/16，指令过 BERT-base，6 层双向注意力融合（每层带文本增强），3 层 ACT 解码器（12 个可学习 query）；单次前向，没有去噪 | DINOv3（RoPE、register token）、BERT（post-LN）、双向注意力融合 | vla.cpp `src/models/turbovla.cpp` |
 | 2 | VLA-Adapter | `vrfai/vla-adapter-libero-gguf`，2.78 GB，只有 LIBERO-Object | 224 px 的 DINOv2 + SigLIP 双视觉塔，Qwen2.5-0.5B（24 层、896 宽、14 q / 2 kv 头）带 64 个动作 query，24 块 bridge-attention 动作头，8 步动作块；单次前向 | DINOv2（LayerScale、CLS 和 4 个 register）、bridge attention 及其 tanh 门控 | vla.cpp `src/models/vla_adapter.cpp`、`src/modules/dual_tower.h` |
 | 3 | Xiaomi-Robotics-0（XR0） | `XiaomiRobotics/Xiaomi-Robotics-0-LIBERO`，9.45 GB BF16（约 47 亿参数），四个 suite 共用一个 checkpoint | Qwen3-VL-4B：视觉塔与 GR00T N1.7 完全相同（24 层、1024 宽、deepstack 5 / 11 / 17，merger 输出 2560），36 层 LM（2560 宽、32 q / 8 kv 头 x 128、交错 MRoPE 24/20/20、theta 5e6）；16 层 DiT（1024 宽）作用在 [sink、状态、30 个动作] 上，对 LM 第 20-35 层的 K/V 做交叉注意力；5 步 Euler，t 从 0 到 1 | 很少：视觉塔、LM 和 DiT 的部件都是 GR00T N1.7 / VLA-JEPA 的，只是尺寸不同；按层 K/V 交叉注意力是 pi0.5 的模式 | Embodied.cpp `models/xr0.cpp`，并用上游 PyTorch 校准一次 |
-| 4 | X-VLA | `2toINF/X-VLA-Libero`，3.52 GB f32（约 9 亿参数），一个 checkpoint | Florence-2 DaViT（4 个 stage，深度 1/1/9/1，宽 256-2048，窗口 12；步进卷积、3x3 深度卷积、窗口注意力与通道注意力交替），12 层 BART 编码器（post-LN），24 块 soft-prompt transformer（1024 宽，按领域选择的线性层），10 步 flow，30 x 20 的 ee6d 动作块 | 整个 DaViT（卷积 stage、深度卷积、窗口和通道注意力）、BART；客户端要支持 ee6d 动作和 LIBERO 的绝对位置控制器 | Embodied.cpp `models/xvla.cpp`，并用上游 PyTorch 校准一次 |
+| 4 | Xiaomi-Robotics-1（XR1） | `XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa`（另有 `-RoboCasa365`、`-VLABench`），10.1 GB BF16（约 50 亿参数）；没有 LIBERO 的 checkpoint | Qwen3-VL-4B 与 XR0 完全相同；DiT 36 层（1024 宽），第 i 层读 LM 第 i 层的 K/V（Mixture-of-Transformers）；5 步 Euler；状态和动作 60 维（移动操作）；3 路视角 256 px | 做完 XR0 后几乎没有：DiT 层数和它从第几层读 K/V 都来自 config | 上游 PyTorch（`XR1.py`，transformers 4.57.1）；如果 Embodied.cpp 的 XR0 路径能跑这个 checkpoint，也用它 |
+| 5 | X-VLA | `2toINF/X-VLA-Libero`，3.52 GB f32（约 9 亿参数），一个 checkpoint | Florence-2 DaViT（4 个 stage，深度 1/1/9/1，宽 256-2048，窗口 12；步进卷积、3x3 深度卷积、窗口注意力与通道注意力交替），12 层 BART 编码器（post-LN），24 块 soft-prompt transformer（1024 宽，按领域选择的线性层），10 步 flow，30 x 20 的 ee6d 动作块 | 整个 DaViT（卷积 stage、深度卷积、窗口和通道注意力）、BART；客户端要支持 ee6d 动作和 LIBERO 的绝对位置控制器 | Embodied.cpp `models/xvla.cpp`，并用上游 PyTorch 校准一次 |
 
 XR0 虽然比 X-VLA 大五倍，仍排在前面：它几乎不需要新代码，而 X-VLA 要新写视觉塔，客户端还要支持新的动作空间。
+XR1 紧跟 XR0：XR0 先用 LIBERO 和 C++ 参照把 Qwen3-VL-4B 加 DiT 这条路径验证完，XR1 需要的主要是新的评测环境和协议，
+而不是新内核。
 
 ## 参照和权重
 
@@ -32,6 +35,11 @@ XR0 虽然比 X-VLA 大五倍，仍排在前面：它几乎不需要新代码，
   Cosmos3 和 LingBot；这两个模型是否用到待确认）。
 - AGENTS.md：scope 里写明这两个模型及其参照；“Reporting a model”一节说明 vla.cpp 没有的模型由 Embodied.cpp 的引擎代替。
 - 以后 vla.cpp 加了其中某个模型，它的参照就改回 vla.cpp。
+
+**XR1：** vla.cpp 和 Embodied.cpp 都没有列出它。Embodied.cpp 的 XR0 转换脚本把 DiT 读 K/V 的起始层算成 LM 层数减 DiT
+层数（XR1 为 0），动作和状态维度也从 config 读，所以它的 XR0 路径可能原样就能转换并运行 XR1 的 checkpoint；转换一次就
+知道。能的话，它就像对 XR0 一样作为 gate 的参照；不能的话，参照改用小米的 PyTorch（`xr1/mibot/models/VLA/XR1.py`，
+transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚本，针对不同之处做扩展。
 
 ## 1. TurboVLA
 
@@ -70,7 +78,19 @@ XR0 虽然比 X-VLA 大五倍，仍排在前面：它几乎不需要新代码，
 - **LIBERO：** 原始分辨率 256 px，相对控制，30 步动作块执行 10 步。vla.cpp 的客户端不认识 XR0；预处理参照 Embodied.cpp
   的 `eval/client/run_sim_client_direct.py`，加到 `python/vla_hip_server.py` 里。
 
-## 4. X-VLA
+## 4. Xiaomi-Robotics-1
+
+- **计算图：** 沿用 XR0 的，DiT 改为 36 层，第 i 层对 [LM 第 i 层的 K/V、自身的 K/V] 做注意力（起始层 0 而不是 20），
+  状态和动作投影改为 60 维，3 路视角（192 个图像 token）。LM 每一层的 K/V 在 5 步之间常驻显存。
+- **按读取字节数估算：** 每次预测读一遍 LM 权重（BF16 约 8 GB），每步读一遍 DiT 权重（约 1.15 GB）：BF16 约 80-100 ms，
+  DiT 用 int8 约 65-80 ms，策略频率 10 Hz 左右。
+- **闭环评测：** 没有 LIBERO 的 checkpoint。README 里用 RoboCasa v0.2 代替 LIBERO（24 个厨房任务，robosuite 和 MuJoCo，
+  资源约 10 GB；用小米的 checkpoint 和客户端，官方公布 74.5%）；需要的话之后再加 RoboCasa365 和 VLABench。
+- **协议：** 服务端实现小米带长度前缀的 socket 协议（`deploy/server.py`），让它们自己的客户端和 processor 不改一行就能
+  驱动 vla-hip，就像 Isaac-GR00T 协议之于 GR00T N1.7 的 G1 演示。
+- **分词：** XR0 的对话模板，三张图；动作和状态的归一化用 checkpoint 的 processor。
+
+## 5. X-VLA
 
 - **DaViT：** 步进卷积（k7 s4，然后三次 k3 s2；im2col 加 GEMM），每个注意力和 FFN 之前一个 3x3 深度卷积，窗口注意力
   （窗口 12，各窗口作为 batch）与通道注意力交替：都是新内核。
@@ -100,5 +120,7 @@ XR0 虽然比 X-VLA 大五倍，仍排在前面：它几乎不需要新代码，
 - TurboVLA 很小，主机端工作和 kernel 启动可能占大头；延迟按端到端测，包括分词。
 - VLA-Adapter 在 vrfai 上只有一个 suite 的 checkpoint。
 - XR0 和 X-VLA 的参照引擎较新；它们的客户端需要新的预处理（XR0 的对话模板，X-VLA 的 ee6d 和绝对控制）。
-- 每个模型的 LIBERO（四个 suite x 200 回合 x 2 个种子 x 2 种精度）要几个小时；XR0 最久。
-- 许可证：TurboVLA 的权重带 DINOv3 许可证；XR0 和 X-VLA 的许可证要先读，再在文档里写明它们的权重。
+- XR1 可能根本没有 C++ 参照，只有小米的 PyTorch；它的闭环是新的评测环境（RoboCasa），要单独搭。
+- 每个模型的 LIBERO（四个 suite x 200 回合 x 2 个种子 x 2 种精度）要几个小时；XR0 最久。XR1 的 RoboCasa 同样。
+- 许可证：TurboVLA 的权重带 DINOv3 许可证；XR1 的代码和 RoboCasa365 checkpoint 是 Apache-2.0；XR0、X-VLA 和 XR1 其他
+  checkpoint 的许可证要先读，再在文档里写明它们的权重。
