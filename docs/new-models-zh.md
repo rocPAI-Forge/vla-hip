@@ -1,0 +1,104 @@
+# 新模型规划
+
+英文版：[new-models.md](new-models.md)。写于 2026-11-17，尚未动手；每个模型完成时更新对应一节。
+
+在现有四个模型（SmolVLA、pi0.5、GR00T N1.7、VLA-JEPA）之外再加四个，一次做一个，新工作量最少的先做。每个都是
+vla-hip 自己的 HIP 计算图，建在现有内核上；下面列出的引擎只用来核对数值，不是要移植的代码。一个模型达到现有四个模型的
+标准（见文末清单）之后，才开始下一个。
+
+| # | 模型 | 权重 | 结构 | vla-hip 需要新做的 | 参照 |
+|---|------|------|------|-------------------|------|
+| 1 | TurboVLA | `vrfai/turbovla-libero-gguf`，0.86 GB f32（约 2.15 亿参数），四个 suite 共用一个 checkpoint | 两路视角各过 DINOv3 ViT-B/16，指令过 BERT-base，6 层双向注意力融合（每层带文本增强），3 层 ACT 解码器（12 个可学习 query）；单次前向，没有去噪 | DINOv3（RoPE、register token）、BERT（post-LN）、双向注意力融合 | vla.cpp `src/models/turbovla.cpp` |
+| 2 | VLA-Adapter | `vrfai/vla-adapter-libero-gguf`，2.78 GB，只有 LIBERO-Object | 224 px 的 DINOv2 + SigLIP 双视觉塔，Qwen2.5-0.5B（24 层、896 宽、14 q / 2 kv 头）带 64 个动作 query，24 块 bridge-attention 动作头，8 步动作块；单次前向 | DINOv2（LayerScale、CLS 和 4 个 register）、bridge attention 及其 tanh 门控 | vla.cpp `src/models/vla_adapter.cpp`、`src/modules/dual_tower.h` |
+| 3 | Xiaomi-Robotics-0（XR0） | `XiaomiRobotics/Xiaomi-Robotics-0-LIBERO`，9.45 GB BF16（约 47 亿参数），四个 suite 共用一个 checkpoint | Qwen3-VL-4B：视觉塔与 GR00T N1.7 完全相同（24 层、1024 宽、deepstack 5 / 11 / 17，merger 输出 2560），36 层 LM（2560 宽、32 q / 8 kv 头 x 128、交错 MRoPE 24/20/20、theta 5e6）；16 层 DiT（1024 宽）作用在 [sink、状态、30 个动作] 上，对 LM 第 20-35 层的 K/V 做交叉注意力；5 步 Euler，t 从 0 到 1 | 很少：视觉塔、LM 和 DiT 的部件都是 GR00T N1.7 / VLA-JEPA 的，只是尺寸不同；按层 K/V 交叉注意力是 pi0.5 的模式 | Embodied.cpp `models/xr0.cpp`，并用上游 PyTorch 校准一次 |
+| 4 | X-VLA | `2toINF/X-VLA-Libero`，3.52 GB f32（约 9 亿参数），一个 checkpoint | Florence-2 DaViT（4 个 stage，深度 1/1/9/1，宽 256-2048，窗口 12；步进卷积、3x3 深度卷积、窗口注意力与通道注意力交替），12 层 BART 编码器（post-LN），24 块 soft-prompt transformer（1024 宽，按领域选择的线性层），10 步 flow，30 x 20 的 ee6d 动作块 | 整个 DaViT（卷积 stage、深度卷积、窗口和通道注意力）、BART；客户端要支持 ee6d 动作和 LIBERO 的绝对位置控制器 | Embodied.cpp `models/xvla.cpp`，并用上游 PyTorch 校准一次 |
+
+XR0 虽然比 X-VLA 大五倍，仍排在前面：它几乎不需要新代码，而 X-VLA 要新写视觉塔，客户端还要支持新的动作空间。
+
+## 参照和权重
+
+**TurboVLA、VLA-Adapter：** 和现有四个模型一样。vla.cpp 的 CPU 引擎（`vla-oracle`）是 gate 的参照，它的 ROCm 构建
+是延迟对比里的 GPU 一列；GGUF 用 vrfai 的。`tools/oracle.c` 已经走 vla.cpp 的 C API，所以只需要加输入集和架构分发，
+不需要新的 oracle。
+
+**XR0、X-VLA：** vla.cpp 不支持。建议：
+
+- 权重：用 Embodied.cpp 的转换脚本（`scripts/convert_xr0_to_gguf.py`、`scripts/convert_xvla_to_gguf.py`），固定在
+  `156bed1`（2026-10-17），从固定版本的上游 Hugging Face 快照转换，原样使用：不另起格式。
+- gate 参照：Embodied.cpp 的 CPU 路径跑同样的输入（它的 `tools/xr0_parity.cpp`、`tools/xvla_parity.cpp`），并用上游
+  PyTorch 核对一次（它的 `scripts/parity_xr0_reference.py`、`scripts/parity_xvla_reference.py`），让参照本身和原版挂钩。
+  gate 仍然是余弦相似度和 `max|delta|`。
+- 延迟对比：Embodied.cpp 的 CPU 引擎；如果它能用 ggml 的 HIP 后端构建，再加一列 GPU（它的自定义内核是 CUDA，只属于
+  Cosmos3 和 LingBot；这两个模型是否用到待确认）。
+- AGENTS.md：scope 里写明这两个模型及其参照；“Reporting a model”一节说明 vla.cpp 没有的模型由 Embodied.cpp 的引擎代替。
+- 以后 vla.cpp 加了其中某个模型，它的参照就改回 vla.cpp。
+
+## 1. TurboVLA
+
+- **计算图：** BERT 只在指令变化时重算（像 pi0.5 的前缀一样缓存），然后每个视角过 DINOv3、融合、ACT 解码器：每次预测
+  一张图，用 HIP graph 捕获。
+- **分词：** WordPiece，词表在 GGUF 里，用 C 实现，CLI 和服务端不需要额外的东西。
+- **精度：** GGUF 是 f32。默认像其他模型一样用 BF16 权重，对照 f32 的 CPU 参照检查；哪一部分需要 f32 才能过 gate，
+  就用现有的 `vk_gemm_f32`。
+- **预期：** GEMM 只有 768 宽、几百个 token，延迟主要来自 kernel 启动和小 kernel；HIP graph 和融合 epilogue 是主要手段。
+  vla.cpp 在 RTX 3090 上用 f16 权重是 5.8 ms，在 RX 9060 XT 上是 31.8 ms。目标：10 ms 以内，即策略频率 100 Hz 以上。
+- **int8：** 2.15 亿参数大概不值得；看 roofline 再定。
+- **LIBERO：** 两个视角 256 px，每次执行 12 步，四个 suite。
+
+## 2. VLA-Adapter
+
+- **视觉塔：** 224 px 的 SigLIP-so400m/14 就是 pi0.5 的视觉塔；DINOv2-L/14 是新的（CLS 和 4 个 register token 在各层
+  之后丢弃，带 LayerScale）。
+- **LM：** Qwen2.5-0.5B，因果注意力、GQA、NeoX RoPE：内核都有。
+- **动作头：** 24 块 bridge attention（8 头 x 112），读取 LM 每一层的状态：动作 query 之间的自注意力，以及对任务和视觉
+  状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
+- **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。
+- **LIBERO：** vrfai 只有 LIBERO-Object 的 checkpoint，所以 gate 和闭环测试都在 Object 上；其他 suite 等有 checkpoint
+  转换后再测。
+
+## 3. Xiaomi-Robotics-0
+
+- **视觉塔：** GR00T N1.7 的（`src/gr00t.c`），merger 改成 2560 宽。
+- **LM：** Qwen3-VL 的 LM 路径改成 36 层、2560 宽、32 q / 8 kv 头；deepstack 在第 0-2 层之后注入。第 20-35 层的 K/V
+  常驻显存，供 DiT 使用。
+- **DiT：** 16 层、1024 宽，sink、状态和 30 个动作 token 之间的因果自注意力，对 LM K/V 的交叉注意力，adaLN 来自一张表
+  加时间步嵌入；5 步 Euler。每一步都复用前缀，和其他模型一样。
+- **分词：** Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个），用 Python
+  实现，放在 pi0.5 的分词器旁边。
+- **显存：** BF16 9.45 GB，128 GB 内存不成问题。
+- **int8：** DiT 的 GEMM 做 W8A16，和 GR00T N1.7 一样；gate 允许的话 LM 也做。
+- **LIBERO：** 原始分辨率 256 px，相对控制，30 步动作块执行 10 步。vla.cpp 的客户端不认识 XR0；预处理参照 Embodied.cpp
+  的 `eval/client/run_sim_client_direct.py`，加到 `python/vla_hip_server.py` 里。
+
+## 4. X-VLA
+
+- **DaViT：** 步进卷积（k7 s4，然后三次 k3 s2；im2col 加 GEMM），每个注意力和 FFN 之前一个 3x3 深度卷积，窗口注意力
+  （窗口 12，各窗口作为 batch）与通道注意力交替：都是新内核。
+- **BART：** 12 层 post-LN，100 个 token（第一个视角的 50 个图像 token 加 50 个文本 token）；LayerNorm 和精确 GELU 已有。
+- **动作 transformer：** 24 块 pre-LN，tanh GELU，按领域选择的线性层（每种机器人一段权重），10 步 flow；夹爪通道在输入
+  时置零，输出时过 sigmoid。
+- **精度：** checkpoint 是 f32；Embodied.cpp 的记录里 X-VLA 全 BF16 有一个未解决的数值问题，所以部分计算可能要保留 f32。
+- **客户端：** ee6d 动作（每行 10 个值：位置、6D 旋转、夹爪），配合 LIBERO 的绝对位置控制器，每次执行完整个 30 步动作块。
+
+## 每个模型的清单
+
+按 AGENTS.md，和现有四个模型相同：
+
+- `engine.c` 按 GGUF 的 `general.architecture` 分发；`vla_hip_*` API 和 CLI 不变。
+- `make test` 里有它的 gate 脚本：最多 8 组输入，BF16 和 int8（有 int8 的话），graph 与 eager 逐位相同，对参照 CPU 引擎
+  的余弦相似度和 `max|delta|`。
+- 它的输入集加入 `tests/bitwise.sh`（逐位检查会超过 52 个输出）、`bench/ab.sh`（并在 `bench/perf_history.py` 的 `CASES`
+  里加一行）、`bench/vlacpp.sh`（或 Embodied.cpp 的对应脚本），`bench/roofline/roofline.py` 里加 `build_<arch>()`。
+- 性能账本一节：对参照的 CPU 和 GPU 引擎的延迟，按视觉 / 前缀 / 动作拆分，以及参照 GPU 引擎相对它自己 CPU 引擎的偏差。
+- README 的行和 LIBERO 闭环：四个 suite 各 200 回合，BF16 和 int8 各两个噪声种子，参照引擎经同一个服务端（`--oracle`），
+  有公开数字的也列上；以及录制请求上的噪声底。
+- Python 服务端（vla.cpp 协议）支持它。
+- 每个模型一个 minor 版本（先是 v0.4.0），之前模型的输出逐位不变。
+
+## 风险
+
+- TurboVLA 很小，主机端工作和 kernel 启动可能占大头；延迟按端到端测，包括分词。
+- VLA-Adapter 在 vrfai 上只有一个 suite 的 checkpoint。
+- XR0 和 X-VLA 的参照引擎较新；它们的客户端需要新的预处理（XR0 的对话模板，X-VLA 的 ee6d 和绝对控制）。
+- 每个模型的 LIBERO（四个 suite x 200 回合 x 2 个种子 x 2 种精度）要几个小时；XR0 最久。
+- 许可证：TurboVLA 的权重带 DINOv3 许可证；XR0 和 X-VLA 的许可证要先读，再在文档里写明它们的权重。

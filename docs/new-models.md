@@ -1,0 +1,152 @@
+# New models: plan
+
+Chinese: [new-models-zh.md](new-models-zh.md). Written 2026-11-17, before any
+of the work; each section is updated when its model lands.
+
+Four models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
+at a time, the one with the least new work first. Each is vla-hip's own HIP
+graph on the existing kernels; the engines named below are where the numbers
+are checked, not code to port. Each model reaches the bar the current four
+meet before the next one starts (the checklist at the end).
+
+| # | Model | Weights | Structure | New to vla-hip | Reference |
+|---|-------|---------|-----------|----------------|-----------|
+| 1 | TurboVLA | `vrfai/turbovla-libero-gguf`, 0.86 GB f32 (about 215M parameters), one checkpoint for all four suites | DINOv3 ViT-B/16 over 2 views, BERT-base over the instruction, 6 bi-attention fusion layers each with a text enhancer, a 3-layer ACT decoder with 12 learned queries; one forward pass, no denoising | DINOv3 (RoPE, registers), BERT (post-LN), the bi-attention fusion | vla.cpp `src/models/turbovla.cpp` |
+| 2 | VLA-Adapter | `vrfai/vla-adapter-libero-gguf`, 2.78 GB, LIBERO-Object only | DINOv2 + SigLIP towers at 224 px, Qwen2.5-0.5B (24 layers, 896 wide, 14 q / 2 kv heads) with 64 action queries, a 24-block bridge-attention head, an 8-step chunk; one pass | DINOv2 (LayerScale, CLS and 4 registers), the bridge attention and its tanh gate | vla.cpp `src/models/vla_adapter.cpp`, `src/modules/dual_tower.h` |
+| 3 | Xiaomi-Robotics-0 (XR0) | `XiaomiRobotics/Xiaomi-Robotics-0-LIBERO`, 9.45 GB BF16 (about 4.7B), one checkpoint for all four suites | Qwen3-VL-4B: GR00T N1.7's vision tower unchanged (24 layers, 1024 wide, deepstack 5 / 11 / 17, merger out 2560), 36 LM layers (2560 wide, 32 q / 8 kv heads x 128, interleaved MRoPE 24/20/20, theta 5e6); a 16-layer DiT (1024 wide) over [sink, state, 30 actions] that cross-attends to the K/V of LM layers 20-35; 5 Euler steps t = 0 -> 1 | Little: the tower, the LM and the DiT pieces are GR00T N1.7's and VLA-JEPA's at other sizes; the per-layer K/V cross-attention is pi0.5's pattern | Embodied.cpp `models/xr0.cpp`, anchored once to the upstream PyTorch |
+| 4 | X-VLA | `2toINF/X-VLA-Libero`, 3.52 GB f32 (about 0.9B), one checkpoint | Florence-2 DaViT (4 stages, depths 1/1/9/1, dims 256-2048, window 12; strided convs, depthwise 3x3 convs, window attention alternating with channel attention), a 12-layer BART encoder (post-LN), a 24-block soft-prompted transformer (1024 wide) with domain-aware linears, 10 flow steps, a 30 x 20 chunk in ee6d | All of DaViT (conv stages, depthwise convs, window and channel attention), BART; on the client, ee6d actions with LIBERO's absolute controller | Embodied.cpp `models/xvla.cpp`, anchored once to the upstream PyTorch |
+
+XR0 comes before X-VLA although it is five times larger: it needs little new
+code, X-VLA needs a new vision tower and a new action space on the client.
+
+## References and weights
+
+**TurboVLA, VLA-Adapter:** as for the current four. vla.cpp's CPU engine
+(`vla-oracle`) is the gate's reference and its ROCm build the GPU column of
+the latency row; the GGUFs are vrfai's. `tools/oracle.c` already goes through
+vla.cpp's C API, so they need input sets and the arch dispatch, not a new
+oracle.
+
+**XR0, X-VLA:** vla.cpp does not run them. Proposed:
+
+- Weights: Embodied.cpp's converters (`scripts/convert_xr0_to_gguf.py`,
+  `scripts/convert_xvla_to_gguf.py`) at a pinned commit (`156bed1`, 2026-10-17)
+  from a pinned revision of each upstream Hugging Face snapshot, consumed as
+  they write them: no format of our own.
+- Gate reference: Embodied.cpp's CPU path on the same inputs (its
+  `tools/xr0_parity.cpp`, `tools/xvla_parity.cpp`), checked once against the
+  upstream PyTorch (its `scripts/parity_xr0_reference.py`,
+  `scripts/parity_xvla_reference.py`), so that the reference is itself tied
+  to the original. The gate stays cosine and `max|delta|`, as for the others.
+- Latency row: Embodied.cpp's CPU engine, and a ggml HIP build of it if it
+  builds (its custom kernels are CUDA and belong to Cosmos3 and LingBot; to
+  be checked for these two).
+- AGENTS.md: the scope lists each with its reference, and "Reporting a
+  model" says that Embodied.cpp's engines stand in where vla.cpp has none.
+- If vla.cpp adds one of them, its reference moves to vla.cpp.
+
+## 1. TurboVLA
+
+- **Graph:** BERT reruns only when the instruction changes (cached, as
+  pi0.5's prefix is), then DINOv3 for each view, the fusion, the ACT decoder:
+  one graph per prediction, captured as a HIP graph.
+- **Tokenizer:** WordPiece with the vocabulary in the GGUF, in C, so the CLI
+  and the servers need nothing new.
+- **Precision:** the GGUF is f32. Default BF16 weights like the other
+  models, checked against the f32 CPU reference; `vk_gemm_f32` is there if a
+  part needs f32 to pass.
+- **Expectation:** GEMMs 768 wide over a few hundred tokens, so launches and
+  small kernels dominate; the HIP graph and fused epilogues are the levers.
+  vla.cpp takes 5.8 ms on an RTX 3090 with f16 weights, 31.8 ms on an RX 9060
+  XT. Target: under 10 ms, a policy rate above 100 Hz.
+- **int8:** probably not worth it at 215M parameters; decided from the
+  roofline.
+- **LIBERO:** 2 views at 256 px, replay 12, all four suites.
+
+## 2. VLA-Adapter
+
+- **Towers:** SigLIP-so400m/14 at 224 px is pi0.5's tower; DINOv2-L/14 is
+  new (CLS and 4 register tokens dropped after the blocks, LayerScale).
+- **LM:** Qwen2.5-0.5B, causal, GQA, NeoX RoPE: the kernels exist.
+- **Head:** 24 bridge-attention blocks (8 heads x 112) that read each LM
+  layer's states: self-attention over the action queries, attention to the
+  task and vision states scaled by tanh of a learned gate; new composition,
+  existing GEMMs and attention.
+- **int8:** LM and head GEMMs W8A16, as for the action experts.
+- **LIBERO:** vrfai has only the LIBERO-Object checkpoint, so the gate and
+  the closed loop run on Object; the other suites if checkpoints are
+  converted.
+
+## 3. Xiaomi-Robotics-0
+
+- **Tower:** GR00T N1.7's (`src/gr00t.c`), the merger 2560 wide.
+- **LM:** the Qwen3-VL LM path at 36 layers, 2560 wide, 32 q / 8 kv heads;
+  deepstack injected after layers 0-2. The K/V of layers 20-35 stay resident
+  for the DiT.
+- **DiT:** 16 layers, 1024 wide, causal self-attention over sink, state and
+  30 action tokens, cross-attention to the LM K/V, adaLN from a table plus a
+  timestep embedding; 5 Euler steps. Every step reuses the prefix, as for
+  the other models.
+- **Tokenizer:** the Qwen chat template with one `<|image_pad|>` per merged
+  2x2 patch (LIBERO's 256 px: 64 per view), in Python next to pi0.5's
+  tokenizer.
+- **Memory:** 9.45 GB BF16, no concern on 128 GB.
+- **int8:** DiT GEMMs W8A16 as for GR00T N1.7; the LM too if the gate
+  allows it.
+- **LIBERO:** native 256 px, relative control, replay 10 of the 30-step
+  chunk. vla.cpp's client does not know XR0; its preprocessing goes into
+  `python/vla_hip_server.py` after Embodied.cpp's
+  `eval/client/run_sim_client_direct.py`.
+
+## 4. X-VLA
+
+- **DaViT:** strided convs (k7 s4, then k3 s2 three times; im2col and GEMM),
+  a depthwise 3x3 conv before every attention and FFN, window attention
+  (window 12, windows as batch) alternating with channel attention: new
+  kernels.
+- **BART:** 12 post-LN layers over 100 tokens (50 image tokens of the first
+  view and 50 text tokens); LayerNorm and exact GELU exist.
+- **Action transformer:** 24 pre-LN blocks, tanh GELU, domain-aware linears
+  (one slice of the weights per embodiment), 10 flow steps; the gripper
+  channels zeroed in the input and passed through a sigmoid at the end.
+- **Precision:** the checkpoint is f32; Embodied.cpp keeps an open X-VLA
+  BF16 numerical failure in its ledger, so parts may have to stay f32.
+- **Client:** ee6d actions (10 values per row: position, 6D rotation,
+  gripper) with LIBERO's absolute controller, replay of the whole 30-step
+  chunk.
+
+## Checklist for each model
+
+From AGENTS.md, as for the current four:
+
+- `engine.c` dispatches on the GGUF's `general.architecture`; the
+  `vla_hip_*` API and the CLI unchanged.
+- A gate script in `make test`: up to 8 input sets, BF16 and int8 where
+  int8 exists, graph == eager bitwise, cosine and `max|delta|` against the
+  reference CPU engine.
+- Its input sets in `tests/bitwise.sh` (the bitwise check grows past 52
+  outputs), `bench/ab.sh` with a row in `CASES` of `bench/perf_history.py`,
+  `bench/vlacpp.sh` (or its Embodied.cpp counterpart), a `build_<arch>()` in
+  `bench/roofline/roofline.py`.
+- A ledger section: latency against the reference's CPU and GPU engines with
+  the vision / prefix / action split, the reference GPU engine's distance
+  from its CPU engine.
+- README rows and LIBERO closed loop: four suites x 200 episodes, BF16 and
+  int8 over two noise seeds, the reference engine through the same server
+  (`--oracle`), published numbers where they exist; the noise floor on
+  recorded requests.
+- The Python servers (vla.cpp protocol) serve it.
+- A minor release for each (v0.4.0 first), with the earlier models' outputs
+  bit for bit.
+
+## Risks
+
+- TurboVLA is small enough that host-side work and launches can dominate;
+  its latency is measured end to end, tokenization included.
+- VLA-Adapter has one suite's checkpoint on vrfai.
+- XR0 and X-VLA rest on a younger reference; their clients need new
+  preprocessing (XR0's chat template, X-VLA's ee6d and absolute control).
+- LIBERO at four suites x 200 episodes x 2 seeds x 2 precisions is hours per
+  model; XR0 the longest.
+- Licenses: TurboVLA's weights carry DINOv3's license; XR0's and X-VLA's to
+  be read before their weights are named in the docs.
