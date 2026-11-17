@@ -107,7 +107,7 @@ def main():
            "the same Isaac-GR00T policy server, same scripted instructions", font=font(23), fill=(240, 240, 240))
     d.text((14, 34), "VLA asked at 5 Hz at most, whole-body controller 50 Hz, robot 1 kHz (MuJoCo). Hz = answers "
            "in the last 2 s; GPU busy, the engine's CPU cores and package power over the last 0.5 s; plan age = "
-           f"how far into its 800 ms chunk the controller is. Each run alone on the Ryzen AI Max+ 395.",
+           "how far into its 800 ms chunk the controller is. Each run alone on the Ryzen AI Max+ 395.",
            font=font(13, "Regular"), fill=(165, 165, 175))
     for j, r in enumerate(R):
         x, col = j * cw, COLORS.get(r.label, fg)
