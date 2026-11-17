@@ -43,7 +43,7 @@ CSV = ROOT / "docs/perf/history.csv"
 MD = ROOT / "docs/perf/history.md"
 FIELDS = ["date", "engine", "commit", "version", "model", "case", "cameras", "tokens", "steps",
           "actions", "precision", "metric", "value", "unit", "method", "rocm", "source"]
-MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA"]
+MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA", "TurboVLA"]
 
 # case: model, cameras, token ids fed to vla-hip, flow steps, actions
 CASES = {
@@ -64,6 +64,7 @@ CASES = {
     "gr00t_1v": ("GR00T N1.7", 1, 82, 4, 40),
     "vlajepa_2v": ("VLA-JEPA", 2, 226, 4, 7),
     "vlajepa_1v": ("VLA-JEPA", 1, 160, 4, 7),
+    "turbovla_2v": ("TurboVLA", 2, 8, 1, 12),
 }
 
 

@@ -5,16 +5,18 @@
 # normalization and action unnormalization. Defaults follow vla.cpp's
 # eval/run_libero.sh: tasks 0-9 x 20 episodes, env seed 42, BF16 weights, and
 # its per-model replay (actions executed per predicted chunk): 16 for GR00T
-# N1.7, 10 for SmolVLA and pi0.5, 7 (the whole chunk) for VLA-JEPA.
+# N1.7, 10 for SmolVLA and pi0.5, 7 (the whole chunk) for VLA-JEPA, 12 (the
+# whole chunk) for TurboVLA.
 #
 #   bench/libero.sh [TAG]                       GR00T N1.7 (GGUF, STATS below)
 #   VLA_HIP_EXPERT_I8=1 bench/libero.sh i8      int8 expert / DiT weights
 #   ARCH=smolvla GGUF=smolvla-libero.gguf bench/libero.sh
 #   ARCH=pi05 GGUF=pi05-libero.gguf TOKENIZER=<paligemma dir> STATS=<stats.json> bench/libero.sh
 #   ARCH=vla_jepa LIBERO_PY=<python with transformers >= 5.4, below> bench/libero.sh
+#   ARCH=turbovla bench/libero.sh                (no noise: one run per suite)
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
-# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa), GGUF, STATS, SUITE (libero_object),
+# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla), GGUF, STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
 # of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
@@ -47,7 +49,10 @@
 #       --index-url https://download.pytorch.org/whl/cpu
 #   ARCH=vla_jepa LIBERO_PY=<jepa venv>/bin/python bench/libero.sh
 #
-# Its STATS is the directory holding lerobot/VLA-JEPA-LIBERO's two
+# TurboVLA's client tokenizes with bert-base-uncased and, without STATS,
+# downloads the release's libero_all4_stats.json from H-EmbodVis/TurboVLA.
+#
+# VLA-JEPA's STATS is the directory holding lerobot/VLA-JEPA-LIBERO's two
 # policy_{pre,post}processor safetensors (default: the GGUF's directory):
 #
 #   for f in policy_preprocessor_step_3_normalizer_processor.safetensors \
@@ -78,7 +83,12 @@ case "$ARCH" in
         STATS=${STATS-$(dirname "$GGUF")}
         TOKENIZER=${TOKENIZER-}
         REPLAY=${REPLAY:-7} ;;
-    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05 or vla_jepa (got $ARCH)" >&2; exit 1 ;;
+    turbovla)
+        GGUF=${GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
+        STATS=${STATS-}
+        TOKENIZER=${TOKENIZER-}
+        REPLAY=${REPLAY:-12} ;;
+    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa or turbovla (got $ARCH)" >&2; exit 1 ;;
 esac
 SUITE=${SUITE:-libero_object}
 N=${N_EPISODES:-20}

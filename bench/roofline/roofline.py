@@ -73,23 +73,24 @@ class Op:
     bytes: float        # minimum DRAM/MALL traffic per execution
     shape: tuple = ()   # (T, N, K) for GEMMs
     weight_bytes: float = 0.0
+    fp32: bool = False  # f32 FMA instead of WMMA
 
     @property
     def ai(self):
         return self.flops / self.bytes if self.bytes else float('inf')
 
 
-def gemm(phase, name, count, T, N, K, wbytes=2, xbytes=2, ybytes=4):
+def gemm(phase, name, count, T, N, K, wbytes=2, xbytes=2, ybytes=4, fp32=False):
     """Y[T][N] = X[T][K] . W[N][K]^T. Bytes = W + X + Y once (ideal reuse)."""
     w = N * K * wbytes
     return Op(phase, name, count, 2.0 * T * N * K, w + T * K * xbytes + T * N * ybytes,
-              (T, N, K), w)
+              (T, N, K), w, fp32)
 
 
-def attn(phase, name, count, Tq, S, D, Hq, Hkv, qbytes=4, kvbytes=4, obytes=2):
+def attn(phase, name, count, Tq, S, D, Hq, Hkv, qbytes=4, kvbytes=4, obytes=2, fp32=False):
     """softmax(Q K^T) V over S keys; Q/K/V/O read or written once."""
     return Op(phase, name, count, 4.0 * Tq * S * D * Hq,
-              Tq * Hq * D * (qbytes + obytes) + 2 * S * Hkv * D * kvbytes)
+              Tq * Hq * D * (qbytes + obytes) + 2 * S * Hkv * D * kvbytes, fp32=fp32)
 
 
 def build_pi05(m, a):
@@ -293,8 +294,58 @@ def build_vla_jepa(m, a):
     return ops, f'vla_jepa views={V} lang={lang} T={T} horizon={ah} future={nf} steps={steps}'
 
 
+def build_turbovla(m, a):
+    """TurboVLA as vla-hip runs it: DINOv3 ViT-B/16 per view on the BF16 WMMA
+    GEMMs (vision), the six fusion layers and their text enhancers in f32
+    ("prefix"), the ACT decoder in f32 ("denoise"). BERT runs only when the
+    instruction changes and is left out."""
+    g = lambda k, d=None: m.get('turbovla.' + k, d)
+    vd, vl, vh = g('vit_dim'), g('vit_layers'), g('vit_heads')
+    side, patch, nreg = g('image_size'), g('patch_size'), g('num_register_tokens')
+    H, fl, fh, fhd = g('hidden'), g('num_fusion_layers'), g('fusion_heads'), g('fusion_head_dim')
+    eh, dl, dh, hz = g('text_enhancer_heads'), g('num_action_decoder_layers'), g('action_heads'), \
+        g('action_horizon')
+    lt, ns = g('max_text_length'), g('num_state_tokens')
+    V = a.views
+    P = (side // patch) ** 2
+    T = 1 + nreg + P
+    vt, vs = V * T, V * P
+    FD, M = fh * fhd, V * P + lt + ns
+    f = dict(wbytes=4, xbytes=4, fp32=True)
+    ops = [
+        gemm('vision', 'patch_embed', 1, vs, vd, 3 * patch * patch, **f),
+        gemm('vision', 'vit_qkv', vl, vt, 3 * vd, vd),
+        attn('vision', 'vit_attn', vl, T, T, vd // vh, vh * V, vh * V, fp32=True),
+        gemm('vision', 'vit_o', vl, vt, vd, vd),
+        gemm('vision', 'vit_fc1', vl, vt, 4 * vd, vd),
+        gemm('vision', 'vit_fc2', vl, vt, vd, 4 * vd),
+        gemm('vision', 'proj_fc1', 1, vs, 1024, vd, **f),
+        gemm('vision', 'proj_skip', 1, vs, H, vd, **f),
+        gemm('vision', 'proj_fc2', 1, vs, H, 1024, **f),
+        gemm('prefix', 'fus_v', fl, vs, 2 * FD, H, **f),
+        gemm('prefix', 'fus_l', fl, lt, 2 * FD, H, **f),
+        attn('prefix', 'fus_attn_v', fl, vs, lt, fhd, fh, fh, fp32=True),
+        attn('prefix', 'fus_attn_l', fl, lt, vs, fhd, fh, fh, fp32=True),
+        gemm('prefix', 'fus_out_v', fl, vs, H, FD, **f),
+        gemm('prefix', 'fus_out_l', fl, lt, H, FD, **f),
+        gemm('prefix', 'enh_qkv', fl, lt, 3 * H, H, **f),
+        attn('prefix', 'enh_attn', fl, lt, lt, H // eh, eh, eh, fp32=True),
+        gemm('prefix', 'enh_o', fl, lt, H, H, **f),
+        gemm('prefix', 'enh_fc1', fl, lt, 4 * H, H, **f),
+        gemm('prefix', 'enh_fc2', fl, lt, H, 4 * H, **f),
+        gemm('denoise', 'dec_self_qkv', dl, hz, 3 * H, H, **f),
+        gemm('denoise', 'dec_cross_q', dl, hz, H, H, **f),
+        gemm('denoise', 'dec_cross_kv', dl, M, 2 * H, H, **f),
+        attn('denoise', 'dec_attn_cross', dl, hz, M, H // dh, dh, dh, fp32=True),
+        gemm('denoise', 'dec_o', 2 * dl, hz, H, H, **f),
+        gemm('denoise', 'dec_fc1', dl, hz, 8 * H, H, **f),
+        gemm('denoise', 'dec_fc2', dl, hz, H, 8 * H, **f),
+    ]
+    return ops, f'turbovla views={V} vit_tokens={T} fused_tokens={M} horizon={hz}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
-            'vla_jepa': build_vla_jepa}
+            'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla}
 
 
 # --------------------------------------------------------------------------- model
@@ -303,7 +354,7 @@ def roof_time(op, hw):
     """Lower bound in seconds: compute at WMMA peak vs bytes at DRAM read
     bandwidth (per-op weights are streamed once per execution; the denoise
     expert's 600 MB per step does not fit the 32 MB MALL)."""
-    peak = hw['wmma_bf16_f32acc'] * 1e12
+    peak = hw['fma_f32' if op.fp32 else 'wmma_bf16_f32acc'] * 1e12
     bw = hw['read_bw_1GB'] * 1e9
     return max(op.flops / peak, op.bytes / bw)
 
@@ -430,7 +481,8 @@ def main():
     cache = {}
     for op in ops:
         t = roof_time(op, hw) * op.count
-        bound = 'mem' if op.ai < peak * 1e3 / bw else 'comp'
+        op_peak = hw['fma_f32'] if op.fp32 else peak
+        bound = 'mem' if op.ai < op_peak * 1e3 / bw else 'comp'
         shp = 'x'.join(map(str, op.shape)) if op.shape else ''
         line = (f'{op.phase:8} {op.name:14} {op.count:5d} {shp:>20} {op.flops * op.count / 1e9:8.1f} '
                 f'{op.bytes * op.count / 1e6:8.1f} {op.ai:6.0f} {bound:>5} {t * 1e3:9.2f}')
