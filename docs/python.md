@@ -299,8 +299,8 @@ attached to the [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/relea
 and the commands below make them. WebP keeps full size and color at 2.0-3.5 MB
 per grid. A GIF has no inter-frame compression and 256 colors at most:
 `img/libero10_grid_t3.gif` (for slides and mail, where WebP may not play) is
-960 wide at 8x speed and 128 colors for 2.2 MB, and `img/libero10_grid_t9_hz.jpg`
-a still of task 9 at 9 s.
+960 wide at 8x speed and 128 colors for 2.2 MB, and `img/libero10_grid_t3_hz.jpg`
+a still of task 3 at 10 s, when vla.cpp's CPU engine fills the cores in all three rows.
 
 Each panel holds its frame for every request's measured time (`--timing`),
 then plays the chunk's actions at 20 Hz: the robot waits for the policy, as

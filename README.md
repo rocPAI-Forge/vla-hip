@@ -16,7 +16,7 @@ vla.cpp's CPU engine fills all 16 cores at 0.6-1.9 Hz, vla-hip runs on the
 GPU at 7.5-21 Hz and keeps the CPU almost free
 ([more below](#on-the-robot-libero-10-against-the-clock); a 2.2 MB
 [GIF](docs/img/libero10_grid_t3.gif) and a
-[still](docs/img/libero10_grid_t9_hz.jpg) for slides).
+[still](docs/img/libero10_grid_t3_hz.jpg) for slides).
 
 ## Releases
 
