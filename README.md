@@ -20,7 +20,10 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 
 ## Releases
 
-- **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)** (latest, 2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+- **[v0.3.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.4)** (latest, 2026-11-17): documents, demos and bench scripts; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+  - The G1 demo set up from scratch on a Strix Halo with one script, checked from a fresh clone ([docs/g1-demo.md](docs/g1-demo.md)), and its three engines side by side on one clock (`bench/gr00t_sonic_grid.py`, [above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
+  - The LIBERO-10 side-by-side videos re-recorded in real time, each panel with its policy rate, GPU and the engine's CPU cores; task 3 at the top of this page.
+- **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)** (2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - GR00T N1.7's G1 checkpoint drives a simulated Unitree G1 in real time through Isaac-GR00T's policy-server protocol, against vla.cpp's ROCm and CPU engines behind the same server ([above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
   - `python/vla_hip_gr00t_server.py --oracle` serves vla.cpp's engine in vla-hip's place; its replies add the server's own time split.
   - `bench/gr00t_sonic_demo.sh` records the runs and builds the web page; the page is attached to the release.
