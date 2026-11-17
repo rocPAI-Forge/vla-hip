@@ -33,6 +33,7 @@ ENGINES = {"cpu": ("vla.cpp CPU", "16 CPU threads", (230, 145, 56)),
 SUITE = {"libero_10": "LIBERO-10", "libero_spatial": "LIBERO-Spatial", "libero_goal": "LIBERO-Goal",
          "libero_object": "LIBERO-Object"}
 W, HEAD, COLH, LEFT = 1920, 58, 30, 72
+CORES = 16  # the CPU bar's full scale: the Ryzen AI Max+ 395's 16 cores (vla.cpp's CPU engine runs 16 threads)
 PH, LBL, IMG_W, IMG_H = 330, 20, 512, 256  # panel height, label line, the 512x256 views
 FONTS = {"Bold": "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
          "Regular": "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -71,6 +72,35 @@ class Panel:
             t += m * STEP_S
         self.end = t
         self.wait = sum(L for k, L in enumerate(self.lat) if self.S is None or k * n < self.S)
+        # with a real-time recording (record_episode.py --realtime): each segment's wall-clock window,
+        # from the steps' monotonic times, and the CPU / GPU samples of sample_usage.py
+        self.real, self.use = None, None
+        if (d / "clock.json").exists() and (d / "usage.jsonl").exists():
+            clk = json.loads((d / "clock.json").read_text())["steps"]
+            u = [json.loads(line) for line in open(d / "usage.jsonl")]
+            self.use = (np.array([x["t"] for x in u]), np.array([x["gpu"] or 0.0 for x in u]),
+                        np.array([x["cores"]["server"] for x in u]))
+            self.real = []
+            for k in range(self.nreq):
+                i = k * n
+                t0, t1 = clk[min(i, len(clk) - 1)]
+                nxt = clk[(k + 1) * n][0] if (k + 1) * n < len(clk) else clk[-1][1] + STEP_S
+                self.real += [(t0, t1), (t1, nxt)]
+
+    def usage(self, tau, window=0.5):
+        """GPU busy % and the engine's CPU cores, averaged over the last WINDOW s of wall time at tau."""
+        if self.real is None:
+            return None
+        rt = self.real[-1][1]
+        for (s, e, *_), (r0, r1) in zip(self.segs, self.real):
+            if tau < e:
+                rt = r0 + (r1 - r0) * max(0.0, tau - s) / max(e - s, 1e-9)
+                break
+        t, gpu, cores = self.use
+        m = (t > rt - window) & (t <= rt)
+        if not m.any():
+            m = np.abs(t - rt) == np.abs(t - rt).min()
+        return float(gpu[m].mean()), float(cores[m].mean())
 
     def done_by(self, tau):
         """Requests answered by time tau, and the policy rate 1 / median latency over them."""
@@ -126,8 +156,9 @@ def main():
            f"({mm.group(0) if mm else first['scene']}): {first['task']} · initial state {a.episode}",
            font=font(23), fill=(240, 240, 240))
     d.text((14, 34), "Rows share the scene and noise seed. The robot waits for each inference (timed per "
-           "request) and acts at 20 Hz. Hz = policy rate, 1 / median inference time so far. The clock "
-           f"stops at LIBERO's success check; the episode then runs {extra_s:.1f} s on.",
+           "request) and acts at 20 Hz. Hz = policy rate, 1 / median inference time so far; GPU busy and "
+           f"the engine's CPU over the last 0.5 s. The clock stops at LIBERO's success check, then runs "
+           f"{extra_s:.1f} s on.",
            font=font(13, "Regular"), fill=(165, 165, 175))
     for j, e in enumerate(engines):
         name, hw, col = ENGINES[e]
@@ -170,6 +201,19 @@ def main():
                 d.text((bx0 + 14 + d.textlength(val, font=f_hz), by0 + 16), "Hz", font=f_hzu, fill=(235, 235, 240))
                 d.text((bx0 + 8, by0 + 36), f"{1e3 / hz:.0f} ms median · {nd} decisions" if hz
                        else "first inference", font=f_hzs, fill=(200, 200, 210))
+                use = p.usage(tau)
+                if use:  # the GPU and the engine's CPU, bottom left
+                    gpu, cores = use
+                    ux0, uy0, ux1, uy1 = ix + 6, fy - 56, ix + 196, fy - 6
+                    im.paste(Image.eval(im.crop((ux0, uy0, ux1, uy1)), lambda v: v * 35 // 100), (ux0, uy0))
+                    for row, (lab, frac, txt, colb) in enumerate((
+                            ("GPU", gpu / 100, f"{gpu:.0f}%", (90, 170, 255)),
+                            ("CPU", cores / CORES, f"{cores:.1f} cores", (255, 170, 80)))):
+                        yy = uy0 + 7 + row * 22
+                        d.text((ux0 + 7, yy - 2), lab, font=f_hzu, fill=(235, 235, 240))
+                        d.rectangle([ux0 + 44, yy + 3, ux0 + 114, yy + 13], fill=(70, 70, 80))
+                        d.rectangle([ux0 + 44, yy + 3, ux0 + 44 + int(70 * min(1.0, frac)), yy + 13], fill=colb)
+                        d.text((ux0 + 120, yy), txt, font=f_hzs, fill=(235, 235, 240))
                 done = p.t_success is not None and tau >= p.t_success
                 shown = p.t_success if done else min(tau, p.end)
                 colr, word = BADGE["success" if done else ("fail" if phase == "end" else phase)]

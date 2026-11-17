@@ -7,11 +7,13 @@
 #     MODEL   pi05 | smolvla | gr00t_n1_7        ENGINE  cpu (vla.cpp) | bf16 | int8
 #
 # Output: $OUT_ROOT/<model>_t<task>_e<episode>_s<seed>_<engine>/ with episode_000000.mp4
-# (agent view | wrist view, one frame per env step), timing.jsonl, episode.json and
-# the server / client logs. Run one at a time on an idle machine: the timings go
-# into the videos.
+# (agent view | wrist view, one frame per env step), timing.jsonl, episode.json, clock.json
+# (each step's monotonic time), usage.jsonl (bench/libero_video/sample_usage.py: the GPU and
+# the server's and the client's CPU every 50 ms) and the server / client logs. With REALTIME=1
+# (the default) each action takes 1/20 s of wall time, so the samples follow the robot's pace.
+# Run one at a time on an idle machine: the timings go into the videos.
 #
-# Env: SUITE (libero_10), SEED (0), EXTRA (30), PORT (5690), OUT_ROOT
+# Env: SUITE (libero_10), SEED (0), EXTRA (30), PORT (5690), REALTIME (1), OUT_ROOT
 # (outputs/libero_video/runs), VLA_CPP (../vla.cpp), LIBERO_PY (as bench/libero.sh),
 # PY (.venv/bin/python), ORACLE ($VLA_CPP/build-cpu/libvla.so); models: PI05_GGUF,
 # PI05_TOKENIZER, PI05_STATS, VLA_GGUF (SmolVLA), GR00T_GGUF (the suite's checkpoint),
@@ -45,7 +47,7 @@ case $ENGINE in
     *) echo "ENGINE must be cpu, bf16 or int8" >&2; exit 1 ;;
 esac
 mkdir -p "$OUT"
-rm -f "$OUT/timing.jsonl" "$OUT/episode.json" "$OUT/episode_000000.mp4"
+rm -f "$OUT/timing.jsonl" "$OUT/episode.json" "$OUT/episode_000000.mp4" "$OUT/clock.json" "$OUT/usage.jsonl"
 VLA_HIP_EXPERT_I8=$i8 "$PY" python/vla_hip_server.py --gguf "$GGUF" --addr "tcp://*:$PORT" \
     "${sargs[@]}" > "$OUT/server.log" 2>&1 &
 SP=$!
@@ -58,10 +60,15 @@ done
 cargs=()
 [ -n "$TOK" ] && cargs+=(--tokenizer "$TOK")
 [ -n "$STATS" ] && cargs+=(--stats-json "$STATS")
+[ "${REALTIME:-1}" = 1 ] && cargs+=(--realtime)
 env MUJOCO_GL="${MUJOCO_GL:-egl}" PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}" TOKENIZERS_PARALLELISM=false \
     OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
     "$LIBERO_PY" bench/libero_video/record_episode.py --arch "$MODEL" --vla-addr "tcp://localhost:$PORT" \
     --vla-cpp "$VLA_CPP" --task "$SUITE" --task-id "$TASK" --episode-index "$EP" \
     --n-action-steps "$REPLAY" --output-dir "$OUT" --extra-steps "$EXTRA" "${cargs[@]}" \
-    > "$OUT/client.log" 2>&1
+    > "$OUT/client.log" 2>&1 &
+CP=$!
+# the engine's and the client's CPU, and the GPU, for the grid's panels
+python3 bench/libero_video/sample_usage.py "$OUT/usage.jsonl" server=$SP client=$CP 2> /dev/null &
+wait $CP
 tail -n 1 "$OUT/client.log"

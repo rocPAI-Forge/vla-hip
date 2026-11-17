@@ -310,7 +310,14 @@ image's corner gives the policy rate, as FlashRT's closed-loop demos do: 1 /
 the median of the inference times answered so far, with that median and the
 number of decisions taken; it changes as the requests come in. The robot
 plays 10 actions per decision (16 for GR00T N1.7), so the decisions a second
-of wall time are fewer than that rate. A row shares the
+of wall time are fewer than that rate. The box in the other corner gives the
+GPU's busy percent and the engine's CPU in cores, averaged over the last
+0.5 s of wall time: `run_scene.sh` records the episode in real time
+(`record_episode.py --realtime`: each action takes 1/20 s), with
+`sample_usage.py` beside it every 50 ms (amdgpu's `gpu_busy_percent`, and
+the server's run time from `/proc/PID/task/*/schedstat`), and `grid.py`
+lines the samples up with each segment through the steps' monotonic times
+(`clock.json`). A row shares the
 scene (task and initial state) and the noise seed; `find_seed.sh` takes the
 first seed where all three engines pass the check (the 1.5 s line is not part
 of its test: on task 5, pi0.5's seed 1 passed but left the goal region in
@@ -334,19 +341,22 @@ stock client walks them in order and skips one after every success,
 because `LiberoEnv` resets itself inside `step()` then
 ([roofline.md](roofline.md#libero-closed-loop)).
 
-Time to LIBERO's success check, in seconds, on task 3 / 5 / 9 (2026-11-12,
-v0.3.1; the black bowl into the bottom drawer and close it, initial state 12;
-the book into the caddy's back compartment, 0; the yellow and white mug into
-the microwave and close it, 14; noise seeds pi0.5 3 / 4 / 1, SmolVLA and
-GR00T N1.7 0 on all three):
+Time to LIBERO's success check, in seconds, on task 3 / 5 / 9 (2026-11-17, in
+real time, v0.3.3 with v0.3.1's engine; the black bowl into the bottom drawer
+and close it, initial state 12; the book into the caddy's back compartment,
+0; the yellow and white mug into the microwave and close it, 14; noise seeds
+pi0.5 3 / 4 / 1, SmolVLA and GR00T N1.7 0 on all three):
 
 | model | vla.cpp CPU (16 threads) | vla-hip BF16 | vla-hip int8 | request per chunk (CPU / BF16 / int8) |
 |-------|-------------------------:|-------------:|-------------:|---------------------------------------|
-| pi0.5 | 70.7 / 47.1 / 70.3 | 25.8 / 14.1 / 21.3 | 23.9 / 13.7 / 20.8 | 1.63-1.65 s / 135 ms / 124 ms |
-| SmolVLA | 22.0 / 18.8 / 29.1 | 12.3 / 10.8 / 16.3 | 12.3 / 11.2 / 16.1 | 0.45-0.54 s / 50 ms / 47 ms |
-| GR00T N1.7 | 18.9 / 16.0 / 21.6 | 12.4 / 10.1 / 13.9 | 11.9 / 9.7 / 13.3 | 0.55 s / 71 ms / 56 ms |
+| pi0.5 | 69.3 / 46.3 / 69.0 | 25.8 / 14.3 / 21.3 | 23.9 / 13.6 / 20.7 | 1.58-1.60 s / 134 ms / 122 ms |
+| SmolVLA | 23.7 / 20.5 / 28.9 | 12.3 / 10.8 / 16.3 | 12.3 / 11.2 / 16.2 | 0.53-0.54 s / 50-51 ms / 48-49 ms |
+| GR00T N1.7 | 18.7 / 15.9 / 21.5 | 12.4 / 10.1 / 13.9 | 11.8 / 9.7 / 13.3 | 0.54-0.55 s / 71 ms / 55-56 ms |
 
 The rest of each time is the actions at 20 Hz, so vla-hip reaches success
-1.5-3.3× sooner than vla.cpp's CPU engine, and BF16 and int8 differ by under
+1.5-3.2× sooner than vla.cpp's CPU engine, and BF16 and int8 differ by under
 2 s (their trajectories differ slightly). In all nine panels the object is
-still in place 1.5 s after the check.
+still in place 1.5 s after the check. Every scene passes the check at the
+same step as in the recording of 2026-11-12 (not in real time, 0.3-1.5 s
+apart in vla.cpp's CPU times): with the synchronous client, the noise seed
+and the observations fix the trajectory, and the pace does not change them.

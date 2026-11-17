@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -31,6 +32,8 @@ ap.add_argument("--stats-json")
 ap.add_argument("--extra-steps", type=int, default=30, help="steps past the success check (20 Hz)")
 ap.add_argument("--seed", type=int, default=42, help="LIBERO env seed, as the stock client")
 ap.add_argument("--fps", type=int, default=30)
+ap.add_argument("--realtime", action="store_true",
+                help="hold each action for 1/20 s of wall time, so the episode runs at LIBERO's control rate")
 a = ap.parse_args()
 
 sys.path.insert(0, str(Path(a.vla_cpp) / "eval"))
@@ -85,13 +88,22 @@ inner = env.unwrapped
 inner.step = types.MethodType(step, inner)
 client.reset()
 obs, _ = env.reset()
-steps = 0
+steps, clock = 0, []
 while True:
-    obs, _, term, trunc, _ = env.step(client.get_action(obs))
+    t0 = time.monotonic()
+    action = client.get_action(obs)  # a request every n_action_steps steps, from the chunk otherwise
+    t1 = time.monotonic()
+    obs, _, term, trunc, _ = env.step(action)
+    clock.append((round(t0, 4), round(t1, 4)))
     steps += 1
     if term or trunc:
         break
+    if a.realtime:
+        time.sleep(max(0.0, t1 + 0.05 - time.monotonic()))
 env.close()
+# time.monotonic() of each step's get_action call and its answer: grid.py lines the samples of
+# bench/libero_video/sample_usage.py up with the video's timeline through them
+(out / "clock.json").write_text(json.dumps({"realtime": a.realtime, "steps": clock}))
 res = {"suite": a.task, "task_id": a.task_id, "episode_index": a.episode_index, "task": inner.task_description,
        "scene": inner.task, "success_step": state["success_step"], "steps": steps,
        "success_at_end": state["success"], "extra_steps": a.extra_steps, "replay": a.n_action_steps}
