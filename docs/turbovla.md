@@ -68,16 +68,18 @@ runs once: two noise seeds do not apply. The vla.cpp CPU engine runs through
 the same server (`--oracle`), with `CLIENT_THREADS=2`. Each suite is 10 tasks
 x 20 episodes.
 
-| suite | vla-hip BF16 | vla.cpp CPU, same harness | vla.cpp published |
-|-------|-------------:|--------------------------:|------------------:|
+| suite | vla-hip BF16 | vla.cpp CPU, same harness | vla.cpp published (RTX 3090) |
+|-------|-------------:|--------------------------:|-----------------------------:|
 | libero_spatial | 196/200 (98.0%) | 198/200 (99.0%) | — |
-| libero_object | 200/200 (100.0%) | 200/200 (100.0%) | — |
+| libero_object | 200/200 (100.0%) | 200/200 (100.0%) | 200/200 (100.0%) |
 | libero_goal | 197/200 (98.5%) | 195/200 (97.5%) | — |
 | libero_10 | 185/200 (92.5%) | 188/200 (94.0%) | — |
 
-The model card (`H-EmbodVis/TurboVLA`, the GGUF's README) gives no LIBERO
-numbers, so there is no published column. The one checkpoint is trained on all
-four suites, so each suite's row comes from the same weights.
+The published column is vla.cpp's LIBERO-Object run (`docs/benchmark/libero.md`
+in vla.cpp, 2026-09-30, RTX 3090, replay 12); vla.cpp published no other
+TurboVLA suite. The model card (`H-EmbodVis/TurboVLA`, the GGUF's README) gives
+no LIBERO numbers. The one checkpoint is trained on all four suites, so each
+suite's row comes from the same weights.
 
 Logs: `outputs/libero/run_turbovla.log`, per-suite directories
 `outputs/libero/turbovla_<suite>_bf16/` and `..._oracle/`.
