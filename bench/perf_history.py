@@ -167,8 +167,11 @@ def record_vlacpp(a, text, head, date, idle, rocm):
             metrics = {"mean": "mean"}
             how = f"vla-oracle --bench 5, CPU engine, {threads or '?'} threads"
         else:
-            split = all("prefill" in r and "denoise" in r for r in rs)
-            metrics = {"mean": "mean", "vision": "vision",
+            # vla.cpp prints vision=0.00 and no phases for a model whose phases it does not time
+            # (TurboVLA): such a run gives its mean only, not a zero vision time
+            timed = any(r.get("vision", 0.0) > 0 for r in rs)
+            split = timed and all("prefill" in r and "denoise" in r for r in rs)
+            metrics = {"mean": "mean"} if not timed else {"mean": "mean", "vision": "vision",
                        **({"prefix": "prefill", "denoise": "denoise"} if split else {"prefix+denoise": "inference"})}
             how = (f"vla-oracle --bench 5, CPU engine, {threads or '?'} threads" if eng == "cpu" else
                    "vla-oracle --bench 20, ROCm/HIP backend")

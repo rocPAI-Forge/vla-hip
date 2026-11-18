@@ -26,6 +26,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-11 | `v0.2.5-10-g966ecd6` | 7.2.1 | 3 | `outputs/ab/o-down-rf5-20261111.log` |
 | 2026-11-11 | `v0.2.5-11-g5f58d5f` | 7.2.1 | 3 | `outputs/ab/vit-1view-4x1-20261111.log` |
 | 2026-11-12 | `v0.3.1-3-gbbca9b4` | 7.2.1 | 3 | `outputs/ab/v0.3.1-20261112.log` |
+| 2026-11-18 | `v0.3.4-7-g08b5c83` | 7.2.1 | 3 | `outputs/ab/20261118-192241.log` |
 
 ## SmolVLA
 
@@ -195,3 +196,22 @@ Phases, 2026-11-12 v0.3.1-3-gbbca9b4 (eager, events at the phase boundaries):
 | 2 views, 226 tokens, 4 steps x 7 | bf16 | 12.74 | 27.27 | 6.42 |
 | 2 views, 226 tokens, 4 steps x 7 | int8 | 12.73 | 27.27 | 5.08 |
 | 1 view, 160 tokens, 4 steps x 7 | bf16 | 8.30 | 19.79 | 6.39 |
+
+## TurboVLA
+
+| workload | precision | 2026-11-18 v0.3.4-7-g08b5c83 | change |
+|----------|-----------|------:|-------:|
+| 2 views, 8 tokens, 1 steps x 12 | bf16 | 10.80 |  |
+
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
+
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 2 views, 8 tokens, 1 steps x 12 | CPU | mean | 123.0 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
+| 2 views, 8 tokens, 1 steps x 12 | ROCm | mean | 33.9 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
+
+Phases, 2026-11-18 v0.3.4-7-g08b5c83 (eager, events at the phase boundaries):
+
+| workload | precision | vision | prefix | denoise |
+|----------|-----------|-------:|-------:|--------:|
+| 2 views, 8 tokens, 1 steps x 12 | bf16 | 6.11 | 3.63 | 0.71 |
