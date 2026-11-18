@@ -61,8 +61,21 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - **动作头：** 24 块 bridge attention（8 头 x 112），读取 LM 每一层的状态：动作 query 之间的自注意力，以及对任务和视觉
   状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
 - **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。
-- **LIBERO：** vrfai 只有 LIBERO-Object 的 checkpoint，所以 gate 和闭环测试都在 Object 上；其他 suite 等有 checkpoint
-  转换后再测。
+- **LIBERO：** vrfai 只有 LIBERO-Object 的 checkpoint，所以 gate 和闭环测试都在 Object 上。Spatial、Goal、LIBERO-10 暂不
+  评测（见下）。
+
+### 未评测的 LIBERO suite
+
+引擎本身不限定 suite，限制在 checkpoint。`vrfai/vla-adapter-libero-gguf` 的 GGUF 只由 LIBERO-Object 的微调转换而来，
+所以 Spatial、Goal、LIBERO-10 没有可运行的权重。这三行因此不放进 README 的表，也不引用它们的闭环数字。
+
+- **缺的是什么：** 每个 suite 转换好的 GGUF，不是代码。引擎从 GGUF 的 `vla_adapter.statistics_json` 读取统计量，而每个
+  suite 的 q01 / q99 统计属于它自己的微调。
+- **怎么补上：** 用 vla.cpp 的 `scripts/convert_vla_adapter_to_gguf.py` 转换每个上游微调目录（safetensors 加动作头和
+  proprio 的 .pt 文件），然后用 `ARCH=vla_adapter SUITE=<suite> GGUF=<文件>` 跑 `bench/libero.sh`。客户端的分词器和
+  prompt 模板各 suite 通用（vla.cpp 的 `eval/client/vla_cpp_client.py` 里的 `VLA_ADAPTER_PROMPT_TPL`）。
+- **这里没做的：** 转换和三个 suite 的运行不在这次发布里。转换出的 GGUF 在引用任何 LIBERO 数字之前，要先确认统计量被正确
+  解析（`VLA_ADAPTER_UNNORM_KEY` 选择键）。
 
 ## 3. Xiaomi-Robotics-0
 
@@ -113,7 +126,12 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - README 的行和 LIBERO 闭环：四个 suite 各 200 回合，BF16 和 int8 各两个噪声种子，参照引擎经同一个服务端（`--oracle`），
   有公开数字的也列上；以及录制请求上的噪声底。
 - Python 服务端（vla.cpp 协议）支持它。
-- 每个模型一个 minor 版本（先是 v0.4.0），之前模型的输出逐位不变。
+
+## 版本
+
+这一批模型全部放进同一个 minor 版本 **v0.4.0**。一个模型要进入这个版本，先过它自己的 gate，有闭环评测的也要跑完；到发版时还没验证完的，留到后面的版本。v0.3.4 的输出在这一系列的每个 tag 上都逐位不变。
+
+集成过程用预发布 tag 推进：`v0.4.0-rc1`、`v0.4.0-rc2`，依次类推。每个 rc 都是一个新 tag（已发布的 tag 不移动），在上一个 rc 之上加入一个验证过的模型，说明里写明这次加入了哪个模型、过了哪些检查。AGENTS.md 里的发版检查（干净构建、`make test`、对上一个 tag 跑 `tests/bitwise.sh`、一次记入 `docs/perf/history.csv` 的 `bench/ab.sh`）留给最终的 v0.4.0；rc 在该模型的 gate 进入分支后打。
 
 ## 风险
 

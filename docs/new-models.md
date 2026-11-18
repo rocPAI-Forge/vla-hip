@@ -87,8 +87,30 @@ whatever differs.
   existing GEMMs and attention.
 - **int8:** LM and head GEMMs W8A16, as for the action experts.
 - **LIBERO:** vrfai has only the LIBERO-Object checkpoint, so the gate and
-  the closed loop run on Object; the other suites if checkpoints are
-  converted.
+  the closed loop run on Object. Spatial, Goal and LIBERO-10 are not
+  evaluated (see below).
+
+### LIBERO suites not evaluated
+
+The engine does not limit the suite: the checkpoint does. The GGUF on
+`vrfai/vla-adapter-libero-gguf` was converted from the LIBERO-Object
+finetune only, so there are no weights to run on Spatial, Goal or LIBERO-10.
+Those three rows are therefore not in the README table and no closed-loop
+numbers are quoted for them.
+
+- **What is missing:** the converted GGUF per suite, not code. The engine
+  reads `vla_adapter.statistics_json` from the GGUF, and each suite's
+  q01 / q99 statistics belong to its own finetune.
+- **How to add them:** convert each upstream finetune directory (safetensors
+  plus the action-head and proprio sidecars) with vla.cpp's
+  `scripts/convert_vla_adapter_to_gguf.py`, then run `bench/libero.sh` with
+  `ARCH=vla_adapter SUITE=<suite> GGUF=<file>`. The client's tokenizer and
+  prompt template are the same for all suites (`VLA_ADAPTER_PROMPT_TPL` in
+  vla.cpp's `eval/client/vla_cpp_client.py`).
+- **Not done here:** the conversion and the three suite runs are not part of
+  this release. Before any LIBERO number from a converted GGUF is quoted, check
+  that the suite's statistics were parsed and selected (`VLA_ADAPTER_UNNORM_KEY`
+  picks the key).
 
 ## 3. Xiaomi-Robotics-0
 
@@ -168,8 +190,21 @@ From AGENTS.md, as for the current four:
   (`--oracle`), published numbers where they exist; the noise floor on
   recorded requests.
 - The Python servers (vla.cpp protocol) serve it.
-- A minor release for each (v0.4.0 first), with the earlier models' outputs
-  bit for bit.
+
+## Version
+
+The whole batch ships in one minor release, **v0.4.0**. A model joins that
+release only after its gate passes and, where a closed loop exists, that
+loop has been run. Models not verified by then wait for a later release.
+v0.3.4's outputs stay bit for bit through every tag in the series.
+
+Integration advances on pre-release tags, `v0.4.0-rc1`, `v0.4.0-rc2`, and
+so on. Each rc is a new tag (a published tag is never moved) and adds one
+verified model on top of the previous rc. The rc notes say which model
+landed and which checks it passed. The release checks in AGENTS.md — clean
+build, `make test`, `tests/bitwise.sh` against the previous tag, and an
+`bench/ab.sh` session recorded in `docs/perf/history.csv` — run for the
+final v0.4.0; an rc is cut from the branch once that model's gate is in.
 
 ## Risks
 
