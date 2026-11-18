@@ -70,7 +70,13 @@ the same server (`--oracle`), with `CLIENT_THREADS=2`. 10 tasks x 20 episodes.
 | suite | vla-hip BF16 | vla.cpp CPU, same harness | vla.cpp published (RTX 3090) |
 |-------|-------------:|--------------------------:|-----------------------------:|
 | libero_object | 195/200 (97.5%) | 196/200 (98.0%) | 191/200 (95.5%) |
-| libero_spatial, goal, 10 | not evaluated (no checkpoint on vrfai) | | |
+| libero_spatial, goal, 10 | converted locally; closed loop not quoted yet | | |
+
+vrfai publishes only the Object GGUF. The other three were converted from the
+upstream Pro finetunes on 2026-11-18 (see
+[docs/new-models.md](new-models.md#the-other-libero-suites)). A forward of each
+on the existing front set matches vla.cpp's CPU engine inside the gate bar.
+Their closed-loop rows go in this table when `bench/libero.sh` has finished.
 
 The published number is vla.cpp's LIBERO-Object run
 (`docs/benchmark/libero.md` in vla.cpp, 2026-09-30, RTX 3090, replay 8).

@@ -86,31 +86,35 @@ whatever differs.
   task and vision states scaled by tanh of a learned gate; new composition,
   existing GEMMs and attention.
 - **int8:** LM and head GEMMs W8A16, as for the action experts.
-- **LIBERO:** vrfai has only the LIBERO-Object checkpoint, so the gate and
-  the closed loop run on Object. Spatial, Goal and LIBERO-10 are not
-  evaluated (see below).
+- **LIBERO:** vrfai publishes only the LIBERO-Object GGUF. Spatial, Goal and
+  LIBERO-10 were converted locally from the upstream Pro finetunes (see below).
+  Their closed-loop numbers are quoted only after `bench/libero.sh` finishes.
 
-### LIBERO suites not evaluated
+### The other LIBERO suites
 
-The engine does not limit the suite: the checkpoint does. The GGUF on
-`vrfai/vla-adapter-libero-gguf` was converted from the LIBERO-Object
-finetune only, so there are no weights to run on Spatial, Goal or LIBERO-10.
-Those three rows are therefore not in the README table and no closed-loop
-numbers are quoted for them.
+The engine does not limit the suite. `vrfai/vla-adapter-libero-gguf` was
+converted from the LIBERO-Object finetune only. Spatial, Goal and LIBERO-10
+come from `VLA-Adapter/LIBERO-Spatial-Pro`, `LIBERO-Goal-Pro` and
+`LIBERO-Long-Pro`, converted with vla.cpp's
+`scripts/convert_vla_adapter_to_gguf.py` (2026-11-18) to
+`vla-adapter-libero-spatial.gguf`, `vla-adapter-libero-goal.gguf` and
+`vla-adapter-libero-long.gguf`. Each file's `vla_adapter.statistics_json`
+holds one key (`libero_spatial_no_noops`, `libero_goal_no_noops`,
+`libero_10_no_noops`), so the engine's default (the first key) selects it
+and `VLA_ADAPTER_UNNORM_KEY` is not set.
 
-- **What is missing:** the converted GGUF per suite, not code. The engine
-  reads `vla_adapter.statistics_json` from the GGUF, and each suite's
-  q01 / q99 statistics belong to its own finetune.
-- **How to add them:** convert each upstream finetune directory (safetensors
-  plus the action-head and proprio sidecars) with vla.cpp's
-  `scripts/convert_vla_adapter_to_gguf.py`, then run `bench/libero.sh` with
-  `ARCH=vla_adapter SUITE=<suite> GGUF=<file>`. The client's tokenizer and
-  prompt template are the same for all suites (`VLA_ADAPTER_PROMPT_TPL` in
-  vla.cpp's `eval/client/vla_cpp_client.py`).
-- **Not done here:** the conversion and the three suite runs are not part of
-  this release. Before any LIBERO number from a converted GGUF is quoted, check
-  that the suite's statistics were parsed and selected (`VLA_ADAPTER_UNNORM_KEY`
-  picks the key).
+The client's proprio normalizer is separate from the GGUF: it reads
+`--stats-json`, the suite's `dataset_statistics.json`. `bench/libero.sh` is
+run with `STATS` pointing at that file. The tokenizer and prompt template stay the Object checkpoint's
+(`VLA_ADAPTER_PROMPT_TPL` in vla.cpp's `eval/client/vla_cpp_client.py`)
+for every suite.
+
+A forward on the existing front set (the Object prompt, not a suite image)
+against vla.cpp's CPU engine: Spatial cos 0.999988, `max|delta|` 9.3e-3;
+Goal cos 0.999994, `max|delta|` 4.9e-3; Long cos 0.999989, `max|delta|`
+1.8e-3. All inside the gate bar. That checks the converted weights and the
+statistics parse. It is not a per-suite gate, and no closed-loop number is
+quoted until the suite run is in.
 
 ## 3. Xiaomi-Robotics-0
 

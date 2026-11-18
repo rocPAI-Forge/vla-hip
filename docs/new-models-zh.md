@@ -61,21 +61,24 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - **动作头：** 24 块 bridge attention（8 头 x 112），读取 LM 每一层的状态：动作 query 之间的自注意力，以及对任务和视觉
   状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
 - **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。
-- **LIBERO：** vrfai 只有 LIBERO-Object 的 checkpoint，所以 gate 和闭环测试都在 Object 上。Spatial、Goal、LIBERO-10 暂不
-  评测（见下）。
+- **LIBERO：** vrfai 只发布了 LIBERO-Object 的 GGUF。Spatial、Goal、LIBERO-10 由上游 Pro 微调在本地转换（见下）。
+  闭环数字等 `bench/libero.sh` 跑完再引用。
 
-### 未评测的 LIBERO suite
+### 另外三个 LIBERO suite
 
-引擎本身不限定 suite，限制在 checkpoint。`vrfai/vla-adapter-libero-gguf` 的 GGUF 只由 LIBERO-Object 的微调转换而来，
-所以 Spatial、Goal、LIBERO-10 没有可运行的权重。这三行因此不放进 README 的表，也不引用它们的闭环数字。
+引擎不限定 suite。`vrfai/vla-adapter-libero-gguf` 只由 LIBERO-Object 的微调转换而来。Spatial、Goal、LIBERO-10 来自
+`VLA-Adapter/LIBERO-Spatial-Pro`、`LIBERO-Goal-Pro`、`LIBERO-Long-Pro`，2026-11-18 用 vla.cpp 的
+`scripts/convert_vla_adapter_to_gguf.py` 转成 `vla-adapter-libero-spatial.gguf`、`vla-adapter-libero-goal.gguf`、
+`vla-adapter-libero-long.gguf`。每个文件的 `vla_adapter.statistics_json` 只有一个键（`libero_spatial_no_noops`、
+`libero_goal_no_noops`、`libero_10_no_noops`），引擎默认取第一个键，不设置 `VLA_ADAPTER_UNNORM_KEY`。
 
-- **缺的是什么：** 每个 suite 转换好的 GGUF，不是代码。引擎从 GGUF 的 `vla_adapter.statistics_json` 读取统计量，而每个
-  suite 的 q01 / q99 统计属于它自己的微调。
-- **怎么补上：** 用 vla.cpp 的 `scripts/convert_vla_adapter_to_gguf.py` 转换每个上游微调目录（safetensors 加动作头和
-  proprio 的 .pt 文件），然后用 `ARCH=vla_adapter SUITE=<suite> GGUF=<文件>` 跑 `bench/libero.sh`。客户端的分词器和
-  prompt 模板各 suite 通用（vla.cpp 的 `eval/client/vla_cpp_client.py` 里的 `VLA_ADAPTER_PROMPT_TPL`）。
-- **这里没做的：** 转换和三个 suite 的运行不在这次发布里。转换出的 GGUF 在引用任何 LIBERO 数字之前，要先确认统计量被正确
-  解析（`VLA_ADAPTER_UNNORM_KEY` 选择键）。
+客户端的本体感觉归一化和 GGUF 是分开的：它读 `--stats-json`，也就是该 suite 的 `dataset_statistics.json`。
+`bench/libero.sh` 用 `STATS` 指向这个文件。分词器和 prompt 模板各 suite 都用 Object checkpoint 的（vla.cpp
+`eval/client/vla_cpp_client.py` 里的 `VLA_ADAPTER_PROMPT_TPL`）。
+
+用现有的 front 输入集（Object 的 prompt，不是该 suite 的图像）对 vla.cpp 的 CPU 引擎做一次前向：Spatial 余弦
+0.999988、`max|delta|` 9.3e-3；Goal 余弦 0.999994、`max|delta|` 4.9e-3；Long 余弦 0.999989、`max|delta|` 1.8e-3。
+都在 gate 界限内。这只检查转换后的权重和统计量解析，不是按 suite 的 gate。闭环数字等该 suite 跑完再引用。
 
 ## 3. Xiaomi-Robotics-0
 
