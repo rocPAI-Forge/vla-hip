@@ -130,7 +130,10 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 ## Status
 
 SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
-the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
+the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk).
+TurboVLA and VLA-Adapter pass their gates too (`model/turbovla` branch, the
+v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
+[docs/vla-adapter.md](docs/vla-adapter.md)):
 
 | model | cameras | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |-------|--------:|------------:|-------------:|-------------:|-------------:|----------------------------:|---------------------:|
@@ -139,6 +142,14 @@ the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk):
 | pi0.5 | 2 | 1585.6 ms | 375.9 ms | 130.0 ms | 117.3 ms | 12.2x / 13.5x | 2.9x / 3.2x |
 | GR00T N1.7 | 2 | 547.9 ms | 210.1 ms | 69.0 ms | 53.5 ms | 7.9x / 10.2x | 3.0x / 3.9x |
 | VLA-JEPA | 2 | 544.4 ms | 164.5 ms | 47.5 ms | 46.1 ms | 11.5x / 11.8x | 3.5x / 3.6x |
+| TurboVLA | 2 | 123.0 ms | 33.9 ms | 10.8 ms | n/a | 11.4x / n/a | 3.1x / n/a |
+| VLA-Adapter | 1 | 480.7 ms | 83.7 ms | 39.5 ms | n/a | 12.2x / n/a | 2.1x / n/a |
+| VLA-Adapter | 2 | 935.9 ms | 153.8 ms | 64.2 ms | n/a | 14.6x / n/a | 2.4x / n/a |
+
+TurboVLA and VLA-Adapter have no int8 path. Their vla.cpp columns and vla-hip
+times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
+`bench/ab.sh` on `08b5c83`, medians of 3 runs). vla.cpp times TurboVLA's
+phases not at all, and LM and head together for VLA-Adapter.
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
 for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. vla.cpp
@@ -214,8 +225,13 @@ vla-hip 2 noise seeds × 200 episodes per suite, vla.cpp's CPU engine through
 the same server on this machine (1 seed for pi0.5 and SmolVLA, and for
 VLA-JEPA outside libero_object), vla.cpp's published run one run of 200 on an
 RTX 3090 (all four suites for GR00T N1.7, libero_object only for the
-others); GR00T N1.7 runs each suite on its own vrfai checkpoint, VLA-JEPA all
-four on one):
+others); GR00T N1.7 runs each suite on its own vrfai checkpoint, VLA-JEPA and
+TurboVLA all four on one. TurboVLA and VLA-Adapter take no noise input, so
+each has one run per suite, not two seeds. VLA-Adapter has only its
+LIBERO-Object checkpoint on vrfai; its other suites are not evaluated, with the
+reason in [docs/new-models.md](docs/new-models.md#libero-suites-not-evaluated).
+The TurboVLA and VLA-Adapter rows come from `bench/libero.sh` runs on 2026-11-17
+and 18; for both, vla.cpp published only its LIBERO-Object run):
 
 | model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
 |-------|-------|-------------:|-------------:|--------------------------:|------------------:|
@@ -235,6 +251,11 @@ four on one):
 | VLA-JEPA | libero_spatial | 98.25% | 99.25% | 99.0% | |
 | VLA-JEPA | libero_goal | 99.25% | 99.0% | 98.0% | |
 | VLA-JEPA | libero_10 | 95.0% | 95.75% | 93.5% | |
+| TurboVLA | libero_object | 100.0% | n/a | 100.0% | 100.0% |
+| TurboVLA | libero_spatial | 98.0% | n/a | 99.0% | |
+| TurboVLA | libero_goal | 98.5% | n/a | 97.5% | |
+| TurboVLA | libero_10 | 92.5% | n/a | 94.0% | |
+| VLA-Adapter | libero_object | 97.5% | n/a | 98.0% | 95.5% |
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,
@@ -250,6 +271,8 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - v0.2.x speed-up plan, one model per patch release, with estimated targets and progress (in Chinese): [docs/perf/targets-v0.2.x.md](docs/perf/targets-v0.2.x.md)
 - SmolVLA per-phase breakdown (vision / prefix / denoise, GPU vs CPU): [docs/smolvla.md](docs/smolvla.md#phase-breakdown)
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
+- TurboVLA ledger (latency against vla.cpp, roofline, gate, LIBERO, noise floor): [docs/turbovla.md](docs/turbovla.md)
+- VLA-Adapter ledger (the same, on LIBERO-Object): [docs/vla-adapter.md](docs/vla-adapter.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Runtime switches, the environment variables of every model (int8 weights, tile and attention overrides, bench-only step and chunk counts): [docs/smolvla.md](docs/smolvla.md#runtime-switches)
