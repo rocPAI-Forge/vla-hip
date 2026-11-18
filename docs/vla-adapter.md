@@ -70,19 +70,23 @@ the same server (`--oracle`), with `CLIENT_THREADS=2`. 10 tasks x 20 episodes.
 | suite | vla-hip BF16 | vla.cpp CPU, same harness | vla.cpp published (RTX 3090) |
 |-------|-------------:|--------------------------:|-----------------------------:|
 | libero_object | 195/200 (97.5%) | 196/200 (98.0%) | 191/200 (95.5%) |
-| libero_spatial, goal, 10 | converted locally; closed loop not quoted yet | | |
+| libero_spatial | 196/200 (98.0%) | 196/200 (98.0%) | |
+| libero_goal | 195/200 (97.5%) | 195/200 (97.5%) | |
+| libero_10 | 191/200 (95.5%) | 183/200 (91.5%) | |
 
 vrfai publishes only the Object GGUF. The other three were converted from the
 upstream Pro finetunes on 2026-11-18 (see
-[docs/new-models.md](new-models.md#the-other-libero-suites)). A forward of each
+[docs/new-models.md](new-models.md#the-other-libero-suites)) and run on
+2026-11-18/19 (`outputs/libero/run_vla_adapter_suites.log`). A forward of each
 on the existing front set matches vla.cpp's CPU engine inside the gate bar.
-Their closed-loop rows go in this table when `bench/libero.sh` has finished.
+vla.cpp published only its LIBERO-Object run for this model.
 
 The published number is vla.cpp's LIBERO-Object run
 (`docs/benchmark/libero.md` in vla.cpp, 2026-09-30, RTX 3090, replay 8).
 
-Logs: `outputs/libero/run_vla_adapter.log`, directories
-`outputs/libero/vla_adapter_libero_object_bf16/` and `..._oracle/`.
+Logs: `outputs/libero/run_vla_adapter.log` (Object) and
+`outputs/libero/run_vla_adapter_suites.log` (Spatial, Goal, LIBERO-10). Per-suite
+directories `outputs/libero/vla_adapter_<suite>_bf16/` and `..._oracle/`.
 
 ## Noise floor on recorded requests
 

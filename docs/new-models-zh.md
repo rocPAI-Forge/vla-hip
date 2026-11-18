@@ -62,7 +62,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
   状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
 - **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。
 - **LIBERO：** vrfai 只发布了 LIBERO-Object 的 GGUF。Spatial、Goal、LIBERO-10 由上游 Pro 微调在本地转换（见下）。
-  闭环数字等 `bench/libero.sh` 跑完再引用。
+  闭环结果（2026-11-18/19）在 [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop)。
 
 ### 另外三个 LIBERO suite
 
@@ -78,7 +78,8 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 用现有的 front 输入集（Object 的 prompt，不是该 suite 的图像）对 vla.cpp 的 CPU 引擎做一次前向：Spatial 余弦
 0.999988、`max|delta|` 9.3e-3；Goal 余弦 0.999994、`max|delta|` 4.9e-3；Long 余弦 0.999989、`max|delta|` 1.8e-3。
-都在 gate 界限内。这只检查转换后的权重和统计量解析，不是按 suite 的 gate。闭环数字等该 suite 跑完再引用。
+都在 gate 界限内。这只检查转换后的权重和统计量解析，不是按 suite 的 gate。闭环每个 suite 跑一次：Spatial 两个引擎都是
+196/200，Goal 都是 195/200，LIBERO-10 是 vla-hip 191/200、vla.cpp CPU 183/200。vla.cpp 没有发表这三个 suite 的数字。
 
 ## 3. Xiaomi-Robotics-0
 

@@ -88,7 +88,7 @@ whatever differs.
 - **int8:** LM and head GEMMs W8A16, as for the action experts.
 - **LIBERO:** vrfai publishes only the LIBERO-Object GGUF. Spatial, Goal and
   LIBERO-10 were converted locally from the upstream Pro finetunes (see below).
-  Their closed-loop numbers are quoted only after `bench/libero.sh` finishes.
+  The closed loop (2026-11-18/19) is in [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop).
 
 ### The other LIBERO suites
 
@@ -113,8 +113,10 @@ A forward on the existing front set (the Object prompt, not a suite image)
 against vla.cpp's CPU engine: Spatial cos 0.999988, `max|delta|` 9.3e-3;
 Goal cos 0.999994, `max|delta|` 4.9e-3; Long cos 0.999989, `max|delta|`
 1.8e-3. All inside the gate bar. That checks the converted weights and the
-statistics parse. It is not a per-suite gate, and no closed-loop number is
-quoted until the suite run is in.
+statistics parse. It is not a per-suite gate. The closed loop, one run per
+suite: Spatial 196/200 on both engines, Goal 195/200 on both, LIBERO-10
+191/200 (vla-hip) and 183/200 (vla.cpp CPU). vla.cpp published no number for
+these three suites.
 
 ## 3. Xiaomi-Robotics-0
 

@@ -227,11 +227,12 @@ VLA-JEPA outside libero_object), vla.cpp's published run one run of 200 on an
 RTX 3090 (all four suites for GR00T N1.7, libero_object only for the
 others); GR00T N1.7 runs each suite on its own vrfai checkpoint, VLA-JEPA and
 TurboVLA all four on one. TurboVLA and VLA-Adapter take no noise input, so
-each has one run per suite, not two seeds. VLA-Adapter has only its
-LIBERO-Object checkpoint on vrfai; its other suites are not evaluated, with the
-reason in [docs/new-models.md](docs/new-models.md#libero-suites-not-evaluated).
-The TurboVLA and VLA-Adapter rows come from `bench/libero.sh` runs on 2026-11-17
-and 18; for both, vla.cpp published only its LIBERO-Object run):
+each has one run per suite, not two seeds. VLA-Adapter's Spatial, Goal and
+LIBERO-10 weights are the upstream Pro finetunes converted locally
+([docs/new-models.md](docs/new-models.md#the-other-libero-suites)); vrfai
+publishes only Object. The TurboVLA and VLA-Adapter rows come from
+`bench/libero.sh` runs on 2026-11-17 to 19; for both, vla.cpp published only
+its LIBERO-Object run):
 
 | model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
 |-------|-------|-------------:|-------------:|--------------------------:|------------------:|
@@ -256,6 +257,9 @@ and 18; for both, vla.cpp published only its LIBERO-Object run):
 | TurboVLA | libero_goal | 98.5% | n/a | 97.5% | |
 | TurboVLA | libero_10 | 92.5% | n/a | 94.0% | |
 | VLA-Adapter | libero_object | 97.5% | n/a | 98.0% | 95.5% |
+| VLA-Adapter | libero_spatial | 98.0% | n/a | 98.0% | |
+| VLA-Adapter | libero_goal | 97.5% | n/a | 97.5% | |
+| VLA-Adapter | libero_10 | 95.5% | n/a | 91.5% | |
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,
