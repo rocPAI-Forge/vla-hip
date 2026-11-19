@@ -120,24 +120,30 @@ these three suites.
 
 ## 3. Xiaomi-Robotics-0
 
-- **Tower:** GR00T N1.7's (`src/gr00t.c`), the merger 2560 wide.
-- **LM:** the Qwen3-VL LM path at 36 layers, 2560 wide, 32 q / 8 kv heads;
-  deepstack injected after layers 0-2. The K/V of layers 20-35 stay resident
-  for the DiT.
-- **DiT:** 16 layers, 1024 wide, causal self-attention over sink, state and
-  30 action tokens, cross-attention to the LM K/V, adaLN from a table plus a
-  timestep embedding; 5 Euler steps. Every step reuses the prefix, as for
-  the other models.
+The engine is `src/xr0.c`. It loads `xr0.gguf` and `xr0-mmproj.gguf` beside
+it (`VLA_XR0_MMPROJ` overrides the mmproj). The vision tower is the Qwen3-VL
+tower GR00T N1.7 runs, with the mmproj's F16 convs folded into the patch
+GEMM and tanh-approximate GELU in the mergers (clip's `FFN_GELU`). The LM is
+36 Qwen3-VL layers; deepstack is added after layers 0-2; the post-RoPE K and
+raw V of layers 20-35 stay resident. The DiT is not GR00T's: 16 layers, 1024
+wide, queries `[sink, state, 30 actions]`, one attention over `[LM K/V |
+self K/V]` (the prefix is fully visible, the 32 queries are causal), adaLN
+from each layer's table plus a timestep embedding, tanh-approximate GELU in
+the projectors, 5 Euler steps from t = 0, then `mean + std * a`.
+
+`tests/run_gate_xr0.sh` scores one synthetic set (2 views, 256 px) against
+Embodied.cpp's CPU `xr0-parity`. On 2026-11-19, BF16 is cosine 0.9999986 and
+max|delta| 2.1e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
+0.9999923 and 5.0e-3. Graph and eager match bitwise in both. LIBERO is not
+run: vla.cpp's client does not know XR0, so the preprocessing still has to
+land in `python/vla_hip_server.py`.
+
 - **Tokenizer:** the Qwen chat template with one `<|image_pad|>` per merged
   2x2 patch (LIBERO's 256 px: 64 per view), in Python next to pi0.5's
   tokenizer.
-- **Memory:** 9.45 GB BF16, no concern on 128 GB.
-- **int8:** DiT GEMMs W8A16 as for GR00T N1.7; the LM too if the gate
-  allows it.
+- **int8:** the DiT GEMMs only, W8A16. The LM stays BF16.
 - **LIBERO:** native 256 px, relative control, replay 10 of the 30-step
-  chunk. vla.cpp's client does not know XR0; its preprocessing goes into
-  `python/vla_hip_server.py` after Embodied.cpp's
-  `eval/client/run_sim_client_direct.py`.
+  chunk.
 
 ## 4. Xiaomi-Robotics-1
 
@@ -204,13 +210,15 @@ release only after its gate passes and, where a closed loop exists, that
 loop has been run. Models not verified by then wait for a later release.
 v0.3.4's outputs stay bit for bit through every tag in the series.
 
-Integration advances on pre-release tags, `v0.4.0-rc1`, `v0.4.0-rc2`, and
-so on. Each rc is a new tag (a published tag is never moved) and adds one
-verified model on top of the previous rc. The rc notes say which model
-landed and which checks it passed. The release checks in AGENTS.md — clean
-build, `make test`, `tests/bitwise.sh` against the previous tag, and an
-`bench/ab.sh` session recorded in `docs/perf/history.csv` — run for the
-final v0.4.0; an rc is cut from the branch once that model's gate is in.
+Integration stays on one pre-release tag, `v0.4.0-rc1`, until the models
+in this batch are in. rc1 is not one model: TurboVLA, VLA-Adapter, and the
+models that follow them (XR0's engine is on this line) land on the same tag. A published tag is
+never moved, so rc1 is cut once, when that set is ready to checkpoint, and
+the notes list every model in it and the checks each one passed. A later
+rc is only a follow-up checkpoint after that tag exists. The release checks
+in AGENTS.md — clean build, `make test`, `tests/bitwise.sh` against the
+previous tag, and a `bench/ab.sh` session recorded in `docs/perf/history.csv`
+— run for the final v0.4.0.
 
 ## Risks
 

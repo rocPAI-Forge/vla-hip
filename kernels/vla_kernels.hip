@@ -1399,6 +1399,62 @@ extern "C" void vk_gelu_erf_f32(float *x, int rows, int cols, int ld, hipStream_
     k_gelu_erf_f32<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, rows, cols, ld);
 }
 
+/* x = gelu_tanh(x) in place over [rows][cols] at row stride ld. */
+__global__ void k_gelu_tanh_f32(float *x, int rows, int cols, int ld) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)rows * cols)
+        return;
+    float *p = x + (i / cols) * ld + i % cols;
+    *p = gelu_tanh(*p);
+}
+
+extern "C" void vk_gelu_tanh_f32(float *x, int rows, int cols, int ld, hipStream_t s) {
+    k_gelu_tanh_f32<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, rows, cols, ld);
+}
+
+__global__ void k_mul_cols(float *x, const float *s, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        x[i] *= s[i % cols];
+}
+
+extern "C" void vk_mul_cols(float *x, const float *scale, int rows, int cols, hipStream_t stream) {
+    k_mul_cols<<<nblk((int64_t)rows * cols, 256), 256, 0, stream>>>(x, scale, rows, cols);
+}
+
+__global__ void k_affine_cols(float *x, const float *s, const float *b, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        x[i] = x[i] * s[i % cols] + b[i % cols];
+}
+
+extern "C" void vk_affine_cols(float *x, const float *scale, const float *b, int rows, int cols,
+                               hipStream_t stream) {
+    k_affine_cols<<<nblk((int64_t)rows * cols, 256), 256, 0, stream>>>(x, scale, b, rows, cols);
+}
+
+__global__ void k_res_gate(float *x, const float *y, const float *g, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        x[i] += y[i] * g[i % cols];
+}
+
+extern "C" void vk_res_gate(float *x, const float *y, const float *g, int rows, int cols,
+                            hipStream_t s) {
+    k_res_gate<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, y, g, rows, cols);
+}
+
+__global__ void k_modulate(float *x, const float *scale, const float *shift, int rows, int cols) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (int64_t)rows * cols)
+        x[i] = x[i] * (1.0f + scale[i % cols]) + shift[i % cols];
+}
+
+extern "C" void vk_modulate(float *x, const float *scale, const float *shift, int rows, int cols,
+                            hipStream_t s) {
+    k_modulate<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, scale, shift, rows, cols);
+}
+
 /* x = tanh(x) in place, contiguous. */
 __global__ void k_tanh_f32(float *x, int64_t n) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;

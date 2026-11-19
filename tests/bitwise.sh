@@ -2,7 +2,8 @@
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
 # DiT weights: OUTDIR/<model>_<set>.<0|1>.f32 (SmolVLA 2 sets,
 # pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8 and
-# VLA-Adapter 8, which have no int8 path): 68 outputs. With REFDIR it compares each output with the file of the same
+# VLA-Adapter 8, which have no int8 path; XR0 1, BF16 and int8): 70 outputs.
+# With REFDIR it compares each output with the file of the same
 # name there and fails on any difference: the check behind "bitwise unchanged"
 # in the ledgers. Outputs REFDIR does not have (a model added since) are
 # listed as new and not compared.
@@ -11,7 +12,7 @@
 #   tests/bitwise.sh /tmp/new /tmp/ref                  # this build, compared
 #
 # Model files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, VLA_JEPA_GGUF,
-# TURBOVLA_GGUF, VLA_ADAPTER_GGUF, as for the gates.
+# TURBOVLA_GGUF, VLA_ADAPTER_GGUF, XR0_GGUF, as for the gates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:?usage: tests/bitwise.sh OUTDIR [REFDIR]}
@@ -23,6 +24,7 @@ G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
 VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
+X0=${XR0_GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
 mkdir -p "$OUT"
 
 run() { # GGUF INPUTS NAME
@@ -50,6 +52,7 @@ run1() { # GGUF INPUTS NAME (no int8 path)
 }
 for d in tests/data/turbovla_gate/*/; do d=${d%/}; run1 "$TV" "$d" "turbovla_$(basename "$d")"; done
 for d in tests/data/vla_adapter_gate/*/; do d=${d%/}; run1 "$VA" "$d" "vla_adapter_$(basename "$d")"; done
+for d in tests/data/xr0_gate/*/; do d=${d%/}; run "$X0" "$d" "xr0_$(basename "$d")"; done
 n=$(find "$OUT" -maxdepth 1 -name '*.f32' | wc -l)
 echo "$n outputs in $OUT"
 [ -z "$REF" ] && exit 0

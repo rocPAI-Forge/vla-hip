@@ -83,17 +83,13 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 ## 3. Xiaomi-Robotics-0
 
-- **视觉塔：** GR00T N1.7 的（`src/gr00t.c`），merger 改成 2560 宽。
-- **LM：** Qwen3-VL 的 LM 路径改成 36 层、2560 宽、32 q / 8 kv 头；deepstack 在第 0-2 层之后注入。第 20-35 层的 K/V
-  常驻显存，供 DiT 使用。
-- **DiT：** 16 层、1024 宽，sink、状态和 30 个动作 token 之间的因果自注意力，对 LM K/V 的交叉注意力，adaLN 来自一张表
-  加时间步嵌入；5 步 Euler。每一步都复用前缀，和其他模型一样。
-- **分词：** Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个），用 Python
-  实现，放在 pi0.5 的分词器旁边。
-- **显存：** BF16 9.45 GB，128 GB 内存不成问题。
-- **int8：** DiT 的 GEMM 做 W8A16，和 GR00T N1.7 一样；gate 允许的话 LM 也做。
-- **LIBERO：** 原始分辨率 256 px，相对控制，30 步动作块执行 10 步。vla.cpp 的客户端不认识 XR0；预处理参照 Embodied.cpp
-  的 `eval/client/run_sim_client_direct.py`，加到 `python/vla_hip_server.py` 里。
+引擎在 `src/xr0.c`。它读 `xr0.gguf`，以及旁边的 `xr0-mmproj.gguf`（可用 `VLA_XR0_MMPROJ` 指定）。视觉塔是 GR00T N1.7 那套 Qwen3-VL，mmproj 里的两路 F16 卷积折进 patch GEMM，merger 用 tanh 近似的 GELU（clip 的 `FFN_GELU`）。LM 是 36 层 Qwen3-VL；deepstack 加在第 0-2 层之后；第 20-35 层 RoPE 之后的 K 和原始 V 留在显存里。DiT 不是 GR00T 的：16 层、1024 宽，query 是 `[sink, 状态, 30 个动作]`，一次注意力看 `[LM 的 K/V | 自己的 K/V]`（前缀全可见，32 个 query 因果），adaLN 是每层一张表加上时间步嵌入，投影用 tanh 近似的 GELU，5 步 Euler 从 t = 0 开始，最后 `mean + std * a`。
+
+`tests/run_gate_xr0.sh` 用一组合成输入（2 个视角，256 px）对 Embodied.cpp 的 CPU `xr0-parity`。2026-11-19：BF16 在全部 32 维上 cosine 0.9999986、max|delta| 2.1e-3；int8 DiT（`VLA_HIP_EXPERT_I8=1`）是 0.9999923 和 5.0e-3。两种精度下 graph 和 eager 逐位相同。LIBERO 还没跑：vla.cpp 的客户端不认识 XR0，预处理还要加进 `python/vla_hip_server.py`。
+
+- **分词：** Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个），用 Python 实现，放在 pi0.5 的分词器旁边。
+- **int8：** 只量化 DiT 的 GEMM，W8A16。LM 保持 BF16。
+- **LIBERO：** 原始分辨率 256 px，相对控制，30 步动作块执行 10 步。
 
 ## 4. Xiaomi-Robotics-1
 
@@ -135,7 +131,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 这一批模型全部放进同一个 minor 版本 **v0.4.0**。一个模型要进入这个版本，先过它自己的 gate，有闭环评测的也要跑完；到发版时还没验证完的，留到后面的版本。v0.3.4 的输出在这一系列的每个 tag 上都逐位不变。
 
-集成过程用预发布 tag 推进：`v0.4.0-rc1`、`v0.4.0-rc2`，依次类推。每个 rc 都是一个新 tag（已发布的 tag 不移动），在上一个 rc 之上加入一个验证过的模型，说明里写明这次加入了哪个模型、过了哪些检查。AGENTS.md 里的发版检查（干净构建、`make test`、对上一个 tag 跑 `tests/bitwise.sh`、一次记入 `docs/perf/history.csv` 的 `bench/ab.sh`）留给最终的 v0.4.0；rc 在该模型的 gate 进入分支后打。
+集成停在同一个预发布 tag `v0.4.0-rc1` 上，直到这一批模型都进来。rc1 不按模型拆开：TurboVLA、VLA-Adapter，以及后面接着做的模型（XR0 的引擎已经在这条线上）都进这一个 tag。已发布的 tag 不移动，所以 rc1 只在这批模型可以做检查点时打一次，说明里列出其中每个模型和各自过了的检查。之后若还要再打检查点，才用下一个 rc。AGENTS.md 里的发版检查（干净构建、`make test`、对上一个 tag 跑 `tests/bitwise.sh`、一次记入 `docs/perf/history.csv` 的 `bench/ab.sh`）留给最终的 v0.4.0。
 
 ## 风险
 

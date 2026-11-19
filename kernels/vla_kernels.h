@@ -521,6 +521,23 @@ int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld, const 
 /* x = gelu_erf(x) in place, [rows][cols] at row stride ld. */
 void vk_gelu_erf_f32(float *x, int rows, int cols, int ld, hipStream_t s);
 
+/* x = gelu_tanh(x) in place (0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3)))). */
+void vk_gelu_tanh_f32(float *x, int rows, int cols, int ld, hipStream_t s);
+
+/* x[r,c] *= scale[c], contiguous. */
+void vk_mul_cols(float *x, const float *scale, int rows, int cols, hipStream_t stream);
+
+/* x[r,c] = x[r,c] * scale[c] + b[c], contiguous. */
+void vk_affine_cols(float *x, const float *scale, const float *b, int rows, int cols,
+                    hipStream_t stream);
+
+/* x[r,c] += y[r,c] * g[c]; g is one vector shared by every row. y may alias x. */
+void vk_res_gate(float *x, const float *y, const float *g, int rows, int cols, hipStream_t s);
+
+/* x[r,c] = x[r,c] * (1 + scale[c]) + shift[c], in place. */
+void vk_modulate(float *x, const float *scale, const float *shift, int rows, int cols,
+                 hipStream_t s);
+
 /* x = tanh(x) in place. */
 void vk_tanh_f32(float *x, int64_t n, hipStream_t s);
 

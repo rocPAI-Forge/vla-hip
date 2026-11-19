@@ -4,20 +4,25 @@ HIP inference engine for Vision-Language-Action policies on AMD GPUs.
 Sibling of h3-hip.c and FoundationStereo-hip.c: one tree, ROCm-only.
 
 Correctness oracle and GGUF packaging live in
-[VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). Do not vendor
-ggml or chase a multi-backend runtime here.
+[VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). Where vla.cpp
+has no model, Embodied.cpp is the reference and its converter writes the
+GGUF. Do not vendor ggml or chase a multi-backend runtime here.
 
 ## Scope
 
 - **Models:** SmolVLA, pi0.5 (`pi05` GGUF arch), GR00T N1.7 (`gr00t_n1_7`,
-  `vrfai/gr00tn1d7-libero-gguf`; oracle `src/models/gr00tn1d7.cpp`) and
+  `vrfai/gr00tn1d7-libero-gguf`; oracle `src/models/gr00tn1d7.cpp`),
   VLA-JEPA (`vla_jepa`, `vrfai/vla-jepa-libero`; oracle
-  `src/models/vla_jepa.cpp`; runs on GR00T N1.7's path in `src/gr00t.c`). Same
+  `src/models/vla_jepa.cpp`; runs on GR00T N1.7's path in `src/gr00t.c`),
+  TurboVLA, VLA-Adapter, and Xiaomi-Robotics-0 (`xr0`, `src/xr0.c`; where
+  vla.cpp has no oracle, Embodied.cpp's `xr0-parity` is the reference). Same
   `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
-- **Weights:** consume vla.cpp / `vrfai` GGUF; do not invent a parallel format.
+- **Weights:** consume vla.cpp / `vrfai` GGUF, or, where vla.cpp has none, the
+  GGUF Embodied.cpp's converter writes. Do not invent a parallel format.
 - **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the
-  same image, text, state, and seed.
+  same image, text, state, and seed. XR0 is scored the same way against
+  Embodied.cpp's `xr0-parity`.
 - **WAM:** second graph family later. Do not share kernels with VLA.
 
 ## Build
