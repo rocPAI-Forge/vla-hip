@@ -776,11 +776,14 @@ PY=$PY CHART_PY=<装了 matplotlib 的 python> bench/gr00t_sonic_hz.sh   # outpu
 
 后续还没做的：在同一块 GPU 上、VLA 旁边再跑第二个模型（FoundationStereo 的 HIP 移植，
 双目深度，用网页上显示的那部分余量）；检查点的更多指令（kick、dance、jump on one leg）；在这台机器上提供、可以由观众下
-指令的实时版；以及在接入实体 G1 之前，离线检查真实相机画面与训练画面的差距。
+指令的实时版；以及在接入实体 G1 之前，离线检查真实相机画面与训练画面的差距。对这个差距在
+仿真里的初步测试（把画面换成照片和真实感场景，开环和闭环），以及途中发现的、与相机无关的行走
+起步问题，见 [g1-real2sim2real-zh.md](g1-real2sim2real-zh.md)。
 
 它就是第 9 节的闭环，所以限制相同（没有 SCHED_FIFO、独立核和 PM QoS；场景和观测构造
 是用公开资料重建的），机器人相机看到的是训练画面里那种灰色场景。换成实体 G1 时，需要
-用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距。
+用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距（G1 没有骨盆相机；
+[g1-real2sim2real-zh.md](g1-real2sim2real-zh.md#3-相机)）。
 
 ## 12. 端到端复现
 

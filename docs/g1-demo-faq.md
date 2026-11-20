@@ -19,6 +19,7 @@ Numbers are the default configuration (BF16, 4 flow steps, the VLA asked at
 5. [The model and its precision](#5-the-model-and-its-precision)
 6. [How often to call the VLA](#6-how-often-to-call-the-vla)
 7. [Showing it elsewhere](#7-showing-it-elsewhere)
+8. [Cameras and real2sim2real](#8-cameras-and-real2sim2real)
 
 ## 1. What the demo is
 
@@ -92,10 +93,10 @@ then applies Isaac-GR00T's preprocessing (letterbox to square, 256 px,
 95% centre crop, 256x256: 64 image tokens). The state is 46 values: the 29
 body joints in IsaacLab order, zeros where the dataset has zeros, and the
 gravity direction. The scene is a plain grey floor and backdrop, as in the
-training views, so the picture carries little; the instruction and the state
-drive most of the behaviour. On a real robot this is the first thing to check
-(section 3). vla-hip itself takes several views (GR00T N1.7 on LIBERO uses
-two).
+training views. The picture does not affect balance, but it does change how
+a motion is done: with any image the model has not seen, the lunge comes out
+shallow far more often (section 8). vla-hip itself takes several views
+(GR00T N1.7 on LIBERO uses two).
 
 Source: [gr00t-sonic.md](gr00t-sonic.md), sections 4 and 7.
 
@@ -217,10 +218,13 @@ Simulation only:
 - the motion itself (squat depth, walking distance, smoothness): it depends
   on the physics (mass, inertia, friction, contact) and the ideal PD drives,
   with no motor dynamics, backlash or delay;
-- the falls and walks (vla-hip: 0 falls in 8 runs, walked in 7): few runs,
-  and a real robot's margins differ;
+- the falls and walks: 0 falls in the engine comparison's 8 runs, but over
+  the 100-odd runs of [g1-real2sim2real.md](g1-real2sim2real.md) about one in
+  30-40 fell around the lunge and about one walk in five started late; a real
+  robot's margins differ;
 - the camera: the sim shows the grey training scene; a real camera shows a
-  real room the model has not seen;
+  real room the model has not seen, and the G1 has no pelvis camera
+  (section 8);
 - the state: exact in simulation, from encoders and an IMU (noise, drift) on
   a robot;
 - the band at the start, the hands (all zeros in the training data).
@@ -520,3 +524,118 @@ converts the GGUF, and runs the demo. The run itself is real time; the page
 is drawn afterwards.
 
 Source: [g1-demo.md](g1-demo.md).
+
+## 8. Cameras and real2sim2real
+
+The measurements behind these answers, the potential issues and what is not
+done yet: [g1-real2sim2real.md](g1-real2sim2real.md).
+
+### How many cameras does a G1 have, and how many does the simulation?
+
+**In short:** a G1 has one camera, a RealSense D435i (RGB and depth), and a
+MID-360 lidar, both in the head; the simulation has three virtual cameras, of
+which the model sees one, on the pelvis.
+
+The pelvis camera (`ego`) is the VLA's only image. A free camera behind the
+robot draws the videos' third-person view. The G1 model file has a
+`head_camera` that nothing uses. The G1's head sensors serve perception;
+balance runs on the joint encoders and the IMU. The G1's configuration is
+Unitree's published one, not checked on hardware.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#3-cameras).
+
+### Is the pelvis camera there to tell whether the robot is level?
+
+**In short:** no; it is the VLA's image input, and levelness comes from the
+gravity direction in the state, which on a robot comes from the IMU.
+
+The VLA's state ends in the gravity direction; GEAR-SONIC reads the pelvis
+angular velocity and gravity direction of the last 10 frames. The picture
+shows some tilt as a side effect, and nothing uses it for that.
+
+### A G1 has no pelvis camera: why does the model want one?
+
+**In short:** the checkpoint's training images were rendered in simulation
+from a virtual pelvis camera; no frame came from a real camera.
+
+GR00T is a vision-language-action model and needs an image; the dataset's
+author (`wsagi/SONIC-VLA-BonesSeed-V2`) replayed motion-capture motions
+through GEAR-SONIC in physics and recorded a pelvis view of a grey scene
+with each frame. GEAR-SONIC itself uses no camera. On a G1, GEAR-SONIC alone
+needs none; the VLA on top needs one image per call.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#2-the-chain-real-then-simulation-then-real).
+
+### Should a real G1 get a pelvis camera, to match?
+
+**In short:** it fixes the view and not the content: a real room is still a
+scene the model has not seen.
+
+A pelvis camera 15 cm ahead of the pelvis, level, 60° vertical, 640x480
+matches the training pose. A garage photo from about pelvis height still
+raised the open-loop token error by 72% and made the lunge shallow. A fixed
+demo site can add a grey backdrop and a floor like the training one; beyond
+that, the model needs images from the real camera, or randomized ones from
+simulation, to be fine-tuned on.
+
+### Does the model care what the image shows?
+
+**In short:** yes: any scene it has not seen raises its token error by
+50-100%, while another frame of the training scene raises it 14%.
+
+Open loop over 216 dataset samples with only the image replaced: uniform
+grey +54%, a garage photo +72%, black +92%, a desk photo +100%. `stand` and
+`jump on one leg` hardly change; the lunge changes most.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#open-loop-only-the-image-replaced).
+
+### Does a wrong image make the robot fall, or not do what it is told?
+
+**In short:** it does not make it fall; it changes how motions are done (the
+lunge comes out shallow), and the walk's late starts are not the image's
+doing.
+
+Closed loop, 87 runs: falls 1 of 37 with the training view and 1 of 50 with
+images or scenes it had not seen, both in the lunge; deep lunges 18 of 37
+against 6 of 50 (p = 0.0002); late walks 4 of 19 against 4 of 20 in the 20
+against 20 runs (p = 1).
+
+### Where do realistic images for the simulation come from?
+
+**In short:** CC0 indoor HDRI panoramas and photographed floors (Poly Haven,
+ambientCG) as the skybox and floor; later, the demo site itself.
+
+Panoramas become the skybox's six faces and the view turns with the robot;
+floor photos give perspective; textured boxes give parallax. MuJoCo
+rasterizes, so it is not a camera image either. The demo site as a 360°
+panorama and floor photos would be the real2sim step for a given place;
+Gaussian splatting or NeRF the most realistic, with a separate renderer.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#closed-loop-realistic-scenes).
+
+### Why does "walk" sometimes not start?
+
+**In short:** when the robot has come to rest before the instruction, it
+usually marches in place for 5-10 s before walking off: 9 of 10 such runs
+against 4 of 47 others.
+
+The VLA switches at once (its tokens move to walking from the first call);
+the body steps in place. Asked 1 s after the lunge, 2 of 19 were late; 4 s
+(the default), 4 of 19; 7 s, 7 of 19. It happens with the training view and
+has nothing to do with the camera or the engine. Not tested yet: a 1-2 s
+stand before "walk" over more runs, and asking again after 3 s.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#walk-onset-from-rest).
+
+### What does this mean for a physical G1?
+
+**In short:** judge by the task, not only by falls; fix the visual data
+before the robot; and expect the walk onset issue on the robot too.
+
+Per instruction: onset, depth or distance, style, against a baseline from
+the same session, about 20 runs each (three runs misled twice here). Test
+balance on a gantry and decisions in simulation. Randomize the scenes in
+simulation or use the robot's camera, and fine-tune. Watch "walk" at run
+time and ask again if nothing moves.
+
+Source: [g1-real2sim2real.md](g1-real2sim2real.md#6-guidance-for-sim2real).

@@ -885,13 +885,17 @@ FoundationStereo HIP port, stereo depth, in the headroom the page shows);
 more of the checkpoint's instructions (kick, dance, jump on one leg); a live
 version, served from this machine, that takes instructions from the
 viewer; and the gap between a real camera's frames and the training views,
-offline, before any physical G1.
+offline, before any physical G1. A first look at that gap in simulation
+(the image replaced by photos and realistic scenes, open and closed loop),
+and a walk-onset issue found on the way that has nothing to do with the
+camera, are in [g1-real2sim2real.md](g1-real2sim2real.md).
 
 It is the loop of section 9, so the same limits hold (no SCHED_FIFO,
 isolated cores or PM QoS; the scene and observation building rebuilt from
 public parts), and the robot camera sees the grey scene the training views
 show. A physical G1 needs its own bus in place of MuJoCo's, and the gap
-between its camera and the training views checked.
+between its camera and the training views checked (a G1 has no pelvis
+camera; [g1-real2sim2real.md](g1-real2sim2real.md#3-cameras)).
 
 ## 12. Reproduce, end to end
 

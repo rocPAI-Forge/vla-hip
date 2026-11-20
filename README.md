@@ -112,8 +112,11 @@ unzip and open `index.html`). To run it on a Strix Halo from scratch (about
 [docs/gr00t-sonic.md](docs/gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol);
 questions asked about it, answered with the measurements (how it works,
 where its parts come from, what carries over to a real G1, GPU busy percent,
-precision, how often to call the VLA): [docs/g1-demo-faq.md](docs/g1-demo-faq.md)
-(Chinese: [docs/g1-demo-faq-zh.md](docs/g1-demo-faq-zh.md)).
+precision, how often to call the VLA, cameras): [docs/g1-demo-faq.md](docs/g1-demo-faq.md)
+(Chinese: [docs/g1-demo-faq-zh.md](docs/g1-demo-faq-zh.md)); what it means
+before a physical G1 (the camera exists only in simulation; images and
+motion style; walk onset from rest): [docs/g1-real2sim2real.md](docs/g1-real2sim2real.md)
+(Chinese: [docs/g1-real2sim2real-zh.md](docs/g1-real2sim2real-zh.md)).
 
 ## Scope
 
@@ -264,6 +267,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - GR00T N1.7's GEAR-SONIC checkpoint (Unitree G1), on its own: download, conversion, gate, the Isaac-GR00T policy server, a MuJoCo demo of the G1 driven through it, and the tests aligned with the PyTorch ROCm baseline: [docs/gr00t-sonic.md](docs/gr00t-sonic.md) (Chinese: [docs/gr00t-sonic-zh.md](docs/gr00t-sonic-zh.md))
 - The G1 demo set up from scratch on a Strix Halo, one script from a fresh clone to its web page (`bench/gr00t_sonic_demo_setup.sh`): [docs/g1-demo.md](docs/g1-demo.md) (Chinese: [docs/g1-demo-zh.md](docs/g1-demo-zh.md))
 - The G1 demo's questions and answers, each with a one-line answer, the details and the source: [docs/g1-demo-faq.md](docs/g1-demo-faq.md) (Chinese: [docs/g1-demo-faq-zh.md](docs/g1-demo-faq-zh.md))
+- The G1 demo's real2sim2real notes: where the camera and the training images come from, how the image changes the motions, walk onset from rest, the potential issues and the guidance for a physical G1: [docs/g1-real2sim2real.md](docs/g1-real2sim2real.md) (Chinese: [docs/g1-real2sim2real-zh.md](docs/g1-real2sim2real-zh.md))
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 
