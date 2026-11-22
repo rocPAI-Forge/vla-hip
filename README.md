@@ -150,7 +150,7 @@ v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
 2026-11-20, Embodied.cpp `156bed1`. vla-hip is the p50 from `bench/ab.sh`
-session `outputs/ab/20261120-182756.log`. int8 there is the DiT only.
+session `outputs/ab/20261122-104413.log` (clean tree, 2026-11-22). int8 there is the DiT only.
 TurboVLA and VLA-Adapter have no int8 path. Their vla.cpp columns and vla-hip
 times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
 `bench/ab.sh` on `08b5c83`, medians of 3 runs). vla.cpp times TurboVLA's
