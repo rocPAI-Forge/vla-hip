@@ -94,15 +94,26 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 ## 4. Xiaomi-Robotics-1
 
+引擎就是 XR0 的 `src/xr0.c`，读 `xr1.*` 键（arch `xr1`；mmproj 是 `xr1-mmproj.gguf`，可用 `VLA_XR0_MMPROJ` 指定）。
+vla.cpp 和 Embodied.cpp 都没有 XR1，所以权重来自 `tools/convert_xr1_to_gguf.py`（在 Embodied.cpp 的 XR0 转换脚本上扩展），
+gate 的参照是 checkpoint 自带的 PyTorch 模型，在 CPU 上用 f32 跑（`tools/xr1_reference.py`）。账本：[docs/xr1.md](xr1.md)。
+
 - **计算图：** 沿用 XR0 的，DiT 改为 36 层，第 i 层对 [LM 第 i 层的 K/V、自身的 K/V] 做注意力（起始层 0 而不是 20），
-  状态和动作投影改为 60 维，3 路视角（192 个图像 token）。LM 每一层的 K/V 在 5 步之间常驻显存。
-- **按读取字节数估算：** 每次预测读一遍 LM 权重（BF16 约 8 GB），每步读一遍 DiT 权重（约 1.15 GB）：BF16 约 80-100 ms，
-  DiT 用 int8 约 65-80 ms，策略频率 10 Hz 左右。
-- **闭环评测：** 没有 LIBERO 的 checkpoint。README 里用 RoboCasa v0.2 代替 LIBERO（24 个厨房任务，robosuite 和 MuJoCo，
-  资源约 10 GB；用小米的 checkpoint 和客户端，官方公布 74.5%）；需要的话之后再加 RoboCasa365 和 VLABench。
-- **协议：** 服务端实现小米带长度前缀的 socket 协议（`deploy/server.py`），让它们自己的客户端和 processor 不改一行就能
-  驱动 vla-hip，就像 Isaac-GR00T 协议之于 GR00T N1.7 的 G1 演示。
-- **分词：** XR0 的对话模板，三张图；动作和状态的归一化用 checkpoint 的 processor。
+  残差之后没有 norm，状态和动作投影改为 60 维（给打包 GEMM 补零到 64），输出头 1024 -> 1024 -> 60，3 路视角（192 个图像 token）。
+  LM 每一层的 K/V 在 5 步之间常驻显存。
+- **Gate：** `tests/run_gate_xr1.sh`，8 组合成输入（3 个视角，257 个 token），BF16 和 int8 DiT。最差情况 cosine 0.9999951、
+  max|delta| 4.1e-3；graph 和 eager 逐位相同。
+- **按读取字节数估算：** BF16 约 80-100 ms，DiT 用 int8 约 65-80 ms。实测 145.9 ms 和 132.3 ms（下限 80.6）：第一次测得
+  167.3 ms，发现 prompt 为 257 个 token 时有一个断崖——LM 的 GEMM 被切成两块，权重读了两遍（prefix 在 256 个 token 时是
+  70.5 ms，257 时 96.6 ms）；`vk_gemm_packed_mid` 现在可以处理到 384 行，输出逐位不变，prefix 降到 73.4 ms。剩下的差距是通用
+  GEMM 的效率，见账本。对照 PyTorch 模型：CPU 上 f32 为 3089 ms，bf16 为 849 ms。
+- **协议：** `python/xr1_server.py` 服务小米带长度前缀的 socket 协议（`deploy/server.py` 的那个），让它们自己的客户端和
+  processor 不改一行就能驱动 vla-hip（`tests/test_xr1_server.py`）。
+- **分词：** 不用我们的：客户端的 HF processor 生成对话模板、图像 patch 和归一化后的状态；服务端把 prompt id 交给引擎，
+  并把 `pixel_values` 还原成 3 张 u8 视角图。
+- **闭环评测：** 没有 LIBERO 的 checkpoint。用 RoboCasa v0.2（24 个厨房任务，robosuite 和 MuJoCo；小米的 checkpoint 和客户端，
+  官方公布 74.2%，README 写 74.5%）代替 LIBERO：`bench/xr1_robocasa.sh` 用他们未经修改的 `eval_robocasa/main.py` 去连服务端。
+  这台机器的网络下不了官方地址的资源；账本里写明了资源来自哪个镜像、怎么核对的。需要的话之后再加 RoboCasa365 和 VLABench。
 
 ## 5. X-VLA
 

@@ -14,8 +14,10 @@ GGUF. Do not vendor ggml or chase a multi-backend runtime here.
   `vrfai/gr00tn1d7-libero-gguf`; oracle `src/models/gr00tn1d7.cpp`),
   VLA-JEPA (`vla_jepa`, `vrfai/vla-jepa-libero`; oracle
   `src/models/vla_jepa.cpp`; runs on GR00T N1.7's path in `src/gr00t.c`),
-  TurboVLA, VLA-Adapter, and Xiaomi-Robotics-0 (`xr0`, `src/xr0.c`; where
-  vla.cpp has no oracle, Embodied.cpp's `xr0-parity` is the reference). Same
+  TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 (`xr0`, `src/xr0.c`; where
+  vla.cpp has no oracle, Embodied.cpp's `xr0-parity` is the reference), and
+  Xiaomi-Robotics-1 (`xr1`, the same `src/xr0.c`; neither project has it, the
+  reference is the checkpoint's own PyTorch model, `tools/xr1_reference.py`). Same
   `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
 - **Weights:** consume vla.cpp / `vrfai` GGUF, or, where vla.cpp has none, the
@@ -46,13 +48,14 @@ gripper by sign, graph == eager bitwise) and `tests/run_gate_vlajepa.sh`
 by side of 0.5, graph == eager bitwise) passing, and likewise
 `tests/run_gate_turbovla.sh`, `tests/run_gate_vla_adapter.sh` and
 `tests/run_gate_xr0.sh` (XR0: 8 input sets, BF16 and int8 DiT, against
-Embodied.cpp's CPU). Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
+Embodied.cpp's CPU) and `tests/run_gate_xr1.sh` (XR1: 8 input sets, BF16 and
+int8 DiT, against its PyTorch model on the CPU). Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
 GR00T N1.7 and VLA-JEPA in `docs/roofline.md`, TurboVLA, VLA-Adapter and XR0
-in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`.
+in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`.
 
 GR00T N1.7's GEAR-SONIC checkpoint (its gate `tests/run_gate_gr00t_sonic.sh`, in `make test` when its GGUF exists; scripts; Isaac-GR00T policy server) is documented on its own in `docs/gr00t-sonic.md`.
 
-A change claimed bitwise must give the same outputs (84 as of XR0) as the build before it
+A change claimed bitwise must give the same outputs (100 as of XR1) as the build before it
 (`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
 on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
 as old, and as far from old as from vla.cpp. Latencies for the ledgers come
@@ -131,8 +134,8 @@ against a build of the previous tag, and a `bench/ab.sh` session recorded in
 - Action outputs are robot-critical. Prefer matching the vla.cpp CPU reference
   within the project's fidelity bar over speculative speed-ups.
 - Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the
-  action-expert GEMM weights only (pi0.5, SmolVLA, the DiTs of GR00T N1.7, VLA-JEPA
-  and XR0; activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
+  action-expert GEMM weights only (pi0.5, SmolVLA, the DiTs of GR00T N1.7, VLA-JEPA,
+  XR0 and XR1; activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
   `docs/roofline.md`. That is not FoldQuant or BitVLA.
 - FoldQuant integer sites and BitVLA ternary kernels remain out of scope for
   v0.

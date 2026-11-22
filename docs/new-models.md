@@ -155,22 +155,41 @@ max|delta| 7.9e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
 
 ## 4. Xiaomi-Robotics-1
 
+The engine is XR0's `src/xr0.c`, reading `xr1.*` keys (arch `xr1`; its mmproj
+is `xr1-mmproj.gguf`, `VLA_XR0_MMPROJ` overrides). Neither vla.cpp nor
+Embodied.cpp has XR1, so the weights are `tools/convert_xr1_to_gguf.py`'s (an
+extension of Embodied.cpp's XR0 converter) and the gate's reference is the
+checkpoint's own PyTorch model on the CPU in f32 (`tools/xr1_reference.py`).
+Ledger: [docs/xr1.md](xr1.md).
+
 - **Graph:** XR0's, with the DiT 36 layers deep and layer i attending to
-  [LM layer i's K/V, its own K/V] (the K/V start 0 instead of 20), 60-dim
-  state and action projections, 3 views (192 image tokens). Every LM layer's
-  K/V stays resident for the 5 steps.
-- **Expectation, from the bytes read:** the LM's weights (about 8 GB BF16)
-  once per prediction, the DiT's (about 1.15 GB) once per step: about 80-100
-  ms BF16, 65-80 ms with the DiT in int8, a policy near 10 Hz.
+  [LM layer i's K/V, its own K/V] (the K/V start 0 instead of 20), no norms
+  after the residuals, 60-dim state and action projections (zero-padded to 64
+  for the packed GEMMs), an output head 1024 -> 1024 -> 60, 3 views (192 image
+  tokens). Every LM layer's K/V stays resident for the 5 steps.
+- **Gate:** `tests/run_gate_xr1.sh`, 8 synthetic sets (3 views, 257 tokens),
+  BF16 and int8 DiT. Worst case, cosine 0.9999951 and max|delta| 4.1e-3; graph
+  and eager bitwise.
+- **Expectation, from the bytes read:** about 80-100 ms BF16 and 65-80 ms with
+  the DiT in int8. Measured 145.9 ms and 132.3 ms (floor 80.6): the first
+  measurement, 167.3 ms, found a cliff at 257 prompt tokens, where the LM GEMMs
+  were chunked in two and read the weights twice (96.6 against 70.5 ms of
+  prefix at 256); `vk_gemm_packed_mid` now takes up to 384 rows, bitwise, and
+  the prefix is 73.4 ms. The rest of the gap is generic GEMM efficiency; see the
+  ledger. Against the PyTorch model: 3089 ms f32 and 849 ms bf16 on the CPU.
+- **Protocol:** `python/xr1_server.py` serves Xiaomi's length-prefixed socket
+  protocol (`deploy/server.py`'s), so their own client and processor drive
+  vla-hip unchanged (`tests/test_xr1_server.py`).
+- **Tokenizer:** none of ours: the client's HF processor builds the chat
+  template, the image patches and the normalized state; the server hands the
+  prompt ids to the engine and cuts `pixel_values` back into the 3 u8 views.
 - **Closed loop:** no LIBERO checkpoint. RoboCasa v0.2 (24 kitchen tasks,
-  robosuite and MuJoCo, about 10 GB of assets; Xiaomi's checkpoint and
-  client, published 74.5%) takes LIBERO's place in the README rows;
-  RoboCasa365 and VLABench later if wanted.
-- **Protocol:** a server for Xiaomi's length-prefixed socket protocol
-  (`deploy/server.py`), so their own client and processor drive vla-hip
-  unchanged, as Isaac-GR00T's protocol does for GR00T N1.7's G1.
-- **Tokenizer:** XR0's chat template with three images; the action and state
-  normalization from the checkpoint's processor.
+  robosuite and MuJoCo; Xiaomi's checkpoint and client, published 74.2%, README
+  74.5%) takes LIBERO's place: `bench/xr1_robocasa.sh` runs their
+  `eval_robocasa/main.py` unmodified against the server. The assets are not
+  downloadable from this machine's network at the official URL; the ledger
+  says which mirror they came from and how they were checked. RoboCasa365 and
+  VLABench later if wanted.
 
 ## 5. X-VLA
 

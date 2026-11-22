@@ -131,9 +131,10 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 
 SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
 the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk).
-TurboVLA and VLA-Adapter pass their gates too (`model/turbovla` branch, the
-v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
-[docs/vla-adapter.md](docs/vla-adapter.md)):
+TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and Xiaomi-Robotics-1 pass their gates
+too (`model/turbovla` and `model/xr1` branches, the v0.4.0 candidates; their
+ledgers [docs/turbovla.md](docs/turbovla.md), [docs/vla-adapter.md](docs/vla-adapter.md),
+[docs/xr0.md](docs/xr0.md) and [docs/xr1.md](docs/xr1.md)):
 
 | model | cameras | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |-------|--------:|------------:|-------------:|-------------:|-------------:|----------------------------:|---------------------:|
@@ -146,18 +147,23 @@ v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
 | VLA-Adapter | 1 | 480.7 ms | 83.7 ms | 39.5 ms | n/a | 12.2x / n/a | 2.1x / n/a |
 | VLA-Adapter | 2 | 935.9 ms | 153.8 ms | 64.2 ms | n/a | 14.6x / n/a | 2.4x / n/a |
 | Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 85.9 ms | 79.2 ms | 13.7x / 14.8x | n/a |
+| Xiaomi-Robotics-1 | 3 | 3089.2 ms | n/a | 145.9 ms | 132.3 ms | 21.2x / 23.4x | n/a |
 
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
 2026-11-20, Embodied.cpp `156bed1`. vla-hip is the p50 from `bench/ab.sh`
 session `outputs/ab/20261122-104413.log` (clean tree, 2026-11-22). int8 there is the DiT only.
+Xiaomi-Robotics-1's CPU column is the checkpoint's own PyTorch model in f32
+(neither vla.cpp nor Embodied.cpp has it; its bf16 CPU time is 848.9 ms, 5.8x /
+6.4x), median of 3 predicts on 3 views and 257 tokens, 2026-11-22; vla-hip is
+session `outputs/ab/20261122-114350.log`.
 TurboVLA and VLA-Adapter have no int8 path. Their vla.cpp columns and vla-hip
 times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
 `bench/ab.sh` on `08b5c83`, medians of 3 runs). vla.cpp times TurboVLA's
 phases not at all, and LM and head together for VLA-Adapter.
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
-for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7, VLA-JEPA and Xiaomi-Robotics-0. vla.cpp
+for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7, VLA-JEPA, Xiaomi-Robotics-0 and Xiaomi-Robotics-1. vla.cpp
 ROCm is vla.cpp's own GPU backend (ggml-hip), the same vla.cpp commit built
 for gfx1151 with ROCm 7.2.1, on the same inputs; scored as the gate scores
 vla-hip, its actions miss cos 0.9999 against the CPU reference on GR00T N1.7
@@ -294,6 +300,7 @@ against Embodied.cpp's CPU):
 - TurboVLA ledger (latency against vla.cpp, roofline, gate, LIBERO, noise floor): [docs/turbovla.md](docs/turbovla.md)
 - VLA-Adapter ledger (the same, on LIBERO-Object): [docs/vla-adapter.md](docs/vla-adapter.md)
 - Xiaomi-Robotics-0 ledger (latency against Embodied.cpp's CPU `xr0-parity`, roofline, gate, LIBERO): [docs/xr0.md](docs/xr0.md)
+- Xiaomi-Robotics-1 ledger (latency against its PyTorch model on the CPU, the 256-row GEMM cliff, roofline, gate, RoboCasa closed loop): [docs/xr1.md](docs/xr1.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Runtime switches, the environment variables of every model (int8 weights, tile and attention overrides, bench-only step and chunk counts): [docs/smolvla.md](docs/smolvla.md#runtime-switches)

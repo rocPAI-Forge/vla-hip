@@ -28,6 +28,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-12 | `v0.3.1-3-gbbca9b4` | 7.2.1 | 3 | `outputs/ab/v0.3.1-20261112.log` |
 | 2026-11-18 | `v0.3.4-7-g08b5c83` | 7.2.1 | 3 | `outputs/ab/20261118-192241.log`, `outputs/ab/20261118-193210.log` |
 | 2026-11-22 | `v0.3.4-15-g811cd39` | 7.2.1 | 3 | `outputs/ab/20261122-104413.log` |
+| 2026-11-22 | `v0.3.4-21-g8522781` | 7.2.1 | 3 | `outputs/ab/20261122-114350.log` |
 
 ## SmolVLA
 
@@ -268,3 +269,17 @@ Phases, 2026-11-22 v0.3.4-15-g811cd39 (eager, events at the phase boundaries):
 |----------|-----------|-------:|-------:|--------:|
 | 2 views, 148 tokens, 5 steps x 30 | bf16 | 15.38 | 46.12 | 24.48 |
 | 2 views, 148 tokens, 5 steps x 30 | int8 | 15.38 | 46.21 | 17.86 |
+
+## Xiaomi-Robotics-1
+
+| workload | precision | 2026-11-22 v0.3.4-21-g8522781 | change |
+|----------|-----------|------:|-------:|
+| 3 views, 257 tokens, 5 steps x 10 | bf16 | 145.91 |  |
+| 3 views, 257 tokens, 5 steps x 10 | int8 | 132.27 |  |
+
+Phases, 2026-11-22 v0.3.4-21-g8522781 (eager, events at the phase boundaries):
+
+| workload | precision | vision | prefix | denoise |
+|----------|-----------|-------:|-------:|--------:|
+| 3 views, 257 tokens, 5 steps x 10 | bf16 | 22.93 | 73.78 | 48.92 |
+| 3 views, 257 tokens, 5 steps x 10 | int8 | 23.05 | 73.93 | 34.93 |
