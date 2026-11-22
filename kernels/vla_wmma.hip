@@ -2658,7 +2658,7 @@ static void launch_mid_epi(const uint16_t *P, const uint16_t *X, int ldx, void *
 template <int G>
 static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N, int K,
                     int T, float beta, const float *bias, int epi, int stream, hipStream_t s) {
-    if (T <= 64 || T > 256 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
+    if (T <= 64 || T > 384 || N % 128 || K % 128 || ldx % 8 || ((uintptr_t)X & 15))
         return -1;
     if (epi != VK_EPI_F32 && (beta != 0.0f || epi != VK_EPI_GELU_BF16))
         return -1;
@@ -2699,6 +2699,27 @@ static int gemm_mid(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int 
          * 192 (medians of three alternating runs, cold weights). gate|up and
          * qkv keep 8 x 2 (within 1%). Three 80-row blocks cover 240 rows.
          */
+        /*
+         * 257-384 rows: two blocks of ceil(T / 32) fragments (144-192 rows) per
+         * column group in one grid, so the weights are read once. Callers used
+         * to split these rows in two calls (257 = 144 + 113), each streaming
+         * every weight from DRAM: Xiaomi-Robotics-1's 257-token prompt took
+         * 96.6 ms of prefix against 70.5 at 256 rows; 73.4 here. Three 128-row
+         * blocks (RH 3) gave 81.7: the third block streams the weights for few
+         * rows.
+         */
+        if (T > 256) {
+            const int rf = (T + 31) / 32;
+            if (rf <= 9)
+                launch_mid_epi<9, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
+            else if (rf == 10)
+                launch_mid_epi<10, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
+            else if (rf == 11)
+                launch_mid_epi<11, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
+            else
+                launch_mid_epi<12, G, 2>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
+            return hipGetLastError() == hipSuccess ? 0 : -1;
+        }
         if (N == 2048 && T <= 240) {
             launch_mid_epi<5, G, 3>(P, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 1, 0, 0, s);
             return hipGetLastError() == hipSuccess ? 0 : -1;

@@ -1631,6 +1631,11 @@ int main(int argc, char **argv) {
     test_mid_ex(226, 2048, 2048); /* two row blocks */
     test_mid_rows(226, 4096, 2048); /* VLA-JEPA LM qkv */
     test_mid_rows(240, 2048, 6144); /* down */
+    test_mid_rows(257, 6144, 2560); /* XR1 LM qkv: three row blocks */
+    test_mid_rows(300, 2560, 4096); /* o */
+    test_mid_rows(330, 6144, 2560); /* 11 fragments a block */
+    test_mid_rows(384, 2560, 9728); /* down, 64-k chunks below 256 rows */
+    test_mid_rows(260, 19456, 2560); /* gate|up */
     test_mid_cols(226, 2048);       /* VLA-JEPA LM qkv in two calls */
     test_mid_cols(256, 1536);       /* no K rotation (K not a power of two), last row block full */
     test_grp(148, 4096, 2048, 0);  /* GR00T LM qkv, K rotation */

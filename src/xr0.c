@@ -308,7 +308,8 @@ static float bf16_to_f32(uint16_t b) {
 static void lin_p(xr0_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                   int K, int T, const float *bias, int acc, int epi) {
     const size_t es = epi == VK_EPI_F32 ? 4 : 2;
-    const int cap = !W->scale && N % 128 == 0 && K % 128 == 0 ? 256 : 192;
+    /* up to 384 rows in one grid (vk_gemm_packed_mid reads each weight once); 192 for the rest */
+    const int cap = !W->scale && N % 128 == 0 && K % 128 == 0 ? 384 : 192;
     const int nb = (T + cap - 1) / cap, per = ((T + nb - 1) / nb + 15) / 16 * 16;
     for (int r0 = 0; r0 < T; r0 += per) {
         const int t = T - r0 < per ? T - r0 : per;

@@ -9,6 +9,8 @@ initial noise the engine gets. The evaluator's own server runs bf16 on a GPU;
 
   gen    write one gate input set: images, tokens, state, noise and ref.f32
   run    predict for existing sets in place (ref.f32 / ref_bf16.f32)
+  time   one set, wall time of a predict (processor excluded) after a warmup:
+         `time SET [--runs N]` prints each run and the median, in ms
 
 An input set is a directory:
 
@@ -155,6 +157,9 @@ def main() -> None:
     g.add_argument("--request", type=Path, help="recorded npz (images, instruction, state, noise)")
     r = sub.add_parser("run", help="reference for existing sets")
     r.add_argument("sets", type=Path, nargs="+")
+    t = sub.add_parser("time", help="latency of a predict on one set")
+    t.add_argument("set", type=Path)
+    t.add_argument("--runs", type=int, default=3)
     a = ap.parse_args()
 
     torch.set_num_threads(int(__import__("os").environ.get("XR1_REF_THREADS", "16")))
@@ -172,6 +177,21 @@ def main() -> None:
         out = ref.predict(data, noise)
         write_set(a.out, views, instruction, state, noise, data["input_ids"][0].numpy(), out, name)
         print(f"{a.out}: {data['input_ids'].shape[1]} tokens, |ref| max {np.abs(out[:, :7]).max():.3f}")
+    elif a.cmd == "time":
+        import statistics
+        import time
+
+        images, instruction, state, noise = load_set(a.set)
+        data = ref.inputs(images, instruction, state)
+        ref.predict(data, noise)  # warmup
+        ms = []
+        for _ in range(a.runs):
+            t0 = time.perf_counter()
+            ref.predict(data, noise)
+            ms.append(1e3 * (time.perf_counter() - t0))
+            print(f"{a.dtype} predict {ms[-1]:.1f} ms", flush=True)
+        print(f"{a.dtype} median {statistics.median(ms):.1f} ms over {a.runs} runs, "
+              f"{torch.get_num_threads()} threads")
     else:
         for d in a.sets:
             images, instruction, state, noise = load_set(d)
