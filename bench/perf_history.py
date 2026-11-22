@@ -44,7 +44,7 @@ MD = ROOT / "docs/perf/history.md"
 FIELDS = ["date", "engine", "commit", "version", "model", "case", "cameras", "tokens", "steps",
           "actions", "precision", "metric", "value", "unit", "method", "rocm", "source"]
 MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA", "TurboVLA", "VLA-Adapter",
-          "Xiaomi-Robotics-0"]
+          "Xiaomi-Robotics-0", "Xiaomi-Robotics-1"]
 
 # case: model, cameras, token ids fed to vla-hip, flow steps, actions
 CASES = {
@@ -69,6 +69,7 @@ CASES = {
     "vla_adapter_2v": ("VLA-Adapter", 2, 48, 1, 8),
     "vla_adapter_1v": ("VLA-Adapter", 1, 48, 1, 8),
     "xr0_2v": ("Xiaomi-Robotics-0", 2, 148, 5, 30),
+    "xr1_3v": ("Xiaomi-Robotics-1", 3, 257, 5, 10),
 }
 
 

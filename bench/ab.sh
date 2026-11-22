@@ -13,7 +13,7 @@
 #
 #   bench/ab.sh [-r ROUNDS] [-i IDLE] [-w WAIT] [-s SETS] [-o LOG] BIN [BIN2]
 #
-# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,
+# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1,
 # log in outputs/ab/<time>.log. Sets, comma-separated:
 #   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
 #   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
@@ -28,6 +28,7 @@
 #   turbovla     TurboVLA, 2 views (it has no int8 path); phases
 #   vla_adapter  VLA-Adapter, 2 views and 1 view (no int8 path); phases
 #   xr0          Xiaomi-Robotics-0, 2 views, BF16 and int8 DiT; phases
+#   xr1          Xiaomi-Robotics-1, 3 views (257 tokens), BF16 and int8 DiT; phases
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
@@ -39,7 +40,7 @@
 # differs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0 LOG=
+R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1 LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 while getopts "r:i:w:s:o:h" o; do
     case $o in
@@ -63,6 +64,7 @@ J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
 VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
 X0=${XR0_GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
+X1=${XR1_GGUF:-/home/amd/HF-MODELS/xr1/xr1.gguf}
 IN=${AB_INPUTS:-.cache/ab_inputs}
 LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
 mkdir -p "$(dirname "$LOG")"
@@ -172,6 +174,10 @@ cases=(
     "xr0_2v_i8|xr0|$X0|tests/data/xr0_gate/front|$I8|g"
     "xr0_2v_phase|xr0|$X0|tests/data/xr0_gate/front||p"
     "xr0_2v_i8_phase|xr0|$X0|tests/data/xr0_gate/front|$I8|p"
+    "xr1_3v|xr1|$X1|tests/data/xr1_gate/syn0||g"
+    "xr1_3v_i8|xr1|$X1|tests/data/xr1_gate/syn0|$I8|g"
+    "xr1_3v_phase|xr1|$X1|tests/data/xr1_gate/syn0||p"
+    "xr1_3v_i8_phase|xr1|$X1|tests/data/xr1_gate/syn0|$I8|p"
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }

@@ -83,7 +83,7 @@ test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/test_kernels
 	./tests/run_gate.sh
 	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh tests/run_gate_gr00t_sonic.sh tests/run_gate_vlajepa.sh \
-		tests/run_gate_turbovla.sh tests/run_gate_vla_adapter.sh tests/run_gate_xr0.sh
+		tests/run_gate_turbovla.sh tests/run_gate_vla_adapter.sh tests/run_gate_xr0.sh tests/run_gate_xr1.sh
 	./tests/run_gate_pi05.sh
 	./tests/run_gate_gr00t.sh
 	./tests/run_gate_gr00t_sonic.sh
@@ -91,6 +91,7 @@ test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/run_gate_turbovla.sh
 	./tests/run_gate_vla_adapter.sh
 	./tests/run_gate_xr0.sh
+	./tests/run_gate_xr1.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh

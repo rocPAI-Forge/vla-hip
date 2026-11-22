@@ -395,13 +395,15 @@ def build_vla_adapter(m, a):
     return ops, f'vla_adapter views={V} lang={lang} T={T} chunk={ch} keys={nk}'
 
 
-def build_xr0(m, a):
+def build_xr0(m, a, arch='xr0'):
     """Xiaomi-Robotics-0 as vla-hip runs it: Qwen3-VL tower (24 layers, the
     dimensions are fixed in src/xr0.c), 36 LM layers, then a 16-layer DiT over
     [sink, state, actions] for 5 Euler steps. DiT attention is f32 over the
     saved LM K/V plus the 32 queries. int8 (VLA_HIP_EXPERT_I8) shrinks the DiT
-    GEMM weights only; this list is the BF16 path."""
-    g = lambda k, d=None: m.get('xr0.' + k, d)
+    GEMM weights only; this list is the BF16 path. XR1 (arch xr1) is the same
+    list with a 36-layer DiT, 60-wide state and actions, and an output head
+    of 1024 -> 1024 -> 60 where XR0's is 32 -> 32."""
+    g = lambda k, d=None: m.get(arch + '.' + k, d)
     vh, vl, vheads, vi = 1024, 24, 16, 4096
     patch, temporal, merge, side = 16, 2, 2, 256
     H = g('vlm.hidden', 2560)
@@ -413,11 +415,12 @@ def build_xr0(m, a):
     sd = g('state_dim', 32)
     steps = a.steps or g('num_steps', 5)
     ff = 4096
+    mid = Dh if arch == 'xr1' else ad
     P = (side // patch) ** 2
     ntok = P // (merge * merge)
     V = a.views
     nimg = V * ntok
-    lang = a.lang or 20
+    lang = a.lang or (58 if arch == 'xr1' else 20)
     T = nimg + lang
     Q = ah + 2
     Sk = T + Q
@@ -449,15 +452,15 @@ def build_xr0(m, a):
         gemm('denoise', 'dit_o', dl * steps, Q, Dh, Dh),
         gemm('denoise', 'dit_gate_up', dl * steps, Q, 2 * ff, Dh),
         gemm('denoise', 'dit_down', dl * steps, Q, Dh, ff),
-        gemm('denoise', 'action_out', steps, ah, ad, Dh),
-        gemm('denoise', 'action_out2', steps, ah, ad, ad),
+        gemm('denoise', 'action_out', steps, ah, mid, Dh),
+        gemm('denoise', 'action_out2', steps, ah, ad, mid),
     ]
-    return ops, f'xr0 views={V} lang={lang} T={T} queries={Q} steps={steps}'
+    return ops, f'{arch} views={V} lang={lang} T={T} queries={Q} steps={steps}'
 
 
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
             'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter,
-            'xr0': build_xr0}
+            'xr0': build_xr0, 'xr1': lambda m, a: build_xr0(m, a, 'xr1')}
 
 
 # --------------------------------------------------------------------------- model
