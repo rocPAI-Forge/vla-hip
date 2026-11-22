@@ -34,7 +34,7 @@ LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o src/turbovla.o src/vla_adapter.o src/xr0.o \
 	kernels/vla_kernels.o kernels/vla_wmma.o
 
-.PHONY: all clean oracle oracle-rocm test bench
+.PHONY: all clean oracle oracle-rocm xr0-oracle test bench
 
 all: vla-hip libvla_hip.so
 
@@ -55,6 +55,17 @@ oracle-rocm: vla-oracle-rocm
 vla-oracle-rocm: tools/oracle.c src/io.c
 	$(CC) -std=c11 -O2 -Wall -D_GNU_SOURCE -Isrc -I$(VLA_CPP_DIR)/include -o $@ $^ \
 		-L$(VLA_CPP_ROCM_BUILD) -Wl,-rpath,$(VLA_CPP_ROCM_BUILD) -Wl,-rpath,$(VLA_CPP_ROCM_BUILD)/bin -lvla -lm
+
+# Embodied.cpp's CPU build (-DMODEL_BUILD_VLA_XR0=ON) is the reference for models vla.cpp lacks;
+# libxr0_oracle.so is tools/xr0_oracle.cpp over its C++ API, for python/xr0_oracle.py.
+EMBODIED_DIR   ?= /home/amd/Repo/Embodied.cpp
+EMBODIED_BUILD ?= $(EMBODIED_DIR)/build-cpu
+
+xr0-oracle: libxr0_oracle.so
+
+libxr0_oracle.so: tools/xr0_oracle.cpp
+	g++ -std=c++17 -O2 -fPIC -shared -Wall -I$(EMBODIED_DIR) -I$(EMBODIED_DIR)/runtime -o $@ $< \
+		-L$(EMBODIED_BUILD) -Wl,-rpath,$(EMBODIED_BUILD) -Wl,-rpath,$(EMBODIED_BUILD)/bin -lvla_core
 
 src/%.o: src/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -89,7 +100,7 @@ bench/gpu_keepalive: bench/gpu_keepalive.hip
 	$(HIPCC) -std=c++17 -O2 -Wall --offload-arch=$(HIP_ARCH) -o $@ $<
 
 clean:
-	rm -f vla-hip vla-oracle vla-oracle-rocm libvla_hip.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+	rm -f vla-hip vla-oracle vla-oracle-rocm libvla_hip.so libxr0_oracle.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
 		tests/*.o tests/*.d bench/gpu_keepalive
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

@@ -85,11 +85,12 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 引擎在 `src/xr0.c`。它读 `xr0.gguf`，以及旁边的 `xr0-mmproj.gguf`（可用 `VLA_XR0_MMPROJ` 指定）。视觉塔是 GR00T N1.7 那套 Qwen3-VL，mmproj 里的两路 F16 卷积折进 patch GEMM，merger 用 tanh 近似的 GELU（clip 的 `FFN_GELU`）。LM 是 36 层 Qwen3-VL；deepstack 加在第 0-2 层之后；第 20-35 层 RoPE 之后的 K 和原始 V 留在显存里。DiT 不是 GR00T 的：16 层、1024 宽，query 是 `[sink, 状态, 30 个动作]`，一次注意力看 `[LM 的 K/V | 自己的 K/V]`（前缀全可见，32 个 query 因果），adaLN 是每层一张表加上时间步嵌入，投影用 tanh 近似的 GELU，5 步 Euler 从 t = 0 开始，最后 `mean + std * a`。
 
-`tests/run_gate_xr0.sh` 用一组合成输入（2 个视角，256 px）对 Embodied.cpp 的 CPU `xr0-parity`。2026-11-19：BF16 在全部 32 维上 cosine 0.9999986、max|delta| 2.1e-3；int8 DiT（`VLA_HIP_EXPERT_I8=1`）是 0.9999923 和 5.0e-3。两种精度下 graph 和 eager 逐位相同。LIBERO 还没跑：vla.cpp 的客户端不认识 XR0，预处理还要加进 `python/vla_hip_server.py`。
+`tests/run_gate_xr0.sh` 用 8 组输入（1 组合成，7 组取自 LIBERO 运行记录；2 个视角，256 px）对 Embodied.cpp 的 CPU `xr0-parity`。2026-11-20，8 组里最差的：BF16 在全部 32 维上 cosine 0.9999981、max|delta| 7.9e-3；int8 DiT（`VLA_HIP_EXPERT_I8=1`）是 0.9999923 和 7.7e-3。所有组下 graph 和 eager 逐位相同。
 
-- **分词：** Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个），用 Python 实现，放在 pi0.5 的分词器旁边。
+- **分词：** `python/vla_hip.py` 里的 `vla_hip.Xr0Tokenizer`，放在 pi0.5 的分词器旁边。Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个）。
 - **int8：** 只量化 DiT 的 GEMM，W8A16。LM 保持 BF16。
-- **LIBERO：** 原始分辨率 256 px，相对控制，30 步动作块执行 10 步。
+- **账本：** [docs/xr0.md](xr0.md)。BF16 p50 86.0 ms，int8 DiT 79.5 ms，Embodied.cpp CPU 1174.7 ms。下限 56.4 ms，LM 的权重读取已经接近带宽屋顶，这一轮不改内核。LIBERO 每个 suite 每次 200 回合，2026-11-20，两个噪声种子外加同一客户端下 Embodied.cpp 的 CPU 引擎：BF16 是 785 和 782（共 800），int8 DiT 是 778 和 779，CPU 是 783；各 suite 的数在 [docs/xr0.md](xr0.md#libero)。
+- **LIBERO：** `python/xr0_libero.py`，由 `ARCH=xr0 bench/libero.sh` 启动。vla.cpp 的客户端没有 xr0，所以这个进程自己渲染、组 prompt、调引擎。原始分辨率 256 px，两路相机各转 180°，相对控制，30 步动作块执行 10 步，步数上限用官方评测（spatial 220、object 280、goal 300、libero_10 520）。初始噪声是 bf16 的 torch Philox，这台机器的 torch 有 CUDA 就用 CUDA，否则用 CPU，因此 CPU 版 torch 对不上公布的 CUDA 种子成功率。`--noise-seed N` 是第二个种子，`--oracle` 让同一个客户端调用 Embodied.cpp 的 CPU 引擎（`tools/xr0_oracle.cpp`），`--record DIR` 保存请求给 `bench/noise_floor.py` 用。
 
 ## 4. Xiaomi-Robotics-1
 

@@ -145,14 +145,19 @@ v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
 | TurboVLA | 2 | 123.0 ms | 33.9 ms | 10.8 ms | n/a | 11.4x / n/a | 3.1x / n/a |
 | VLA-Adapter | 1 | 480.7 ms | 83.7 ms | 39.5 ms | n/a | 12.2x / n/a | 2.1x / n/a |
 | VLA-Adapter | 2 | 935.9 ms | 153.8 ms | 64.2 ms | n/a | 14.6x / n/a | 2.4x / n/a |
+| Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 86.0 ms | 79.5 ms | 13.7x / 14.8x | n/a |
 
+Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
+XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
+2026-11-20, Embodied.cpp `156bed1`. vla-hip is the p50 from `bench/ab.sh`
+session `outputs/ab/20261120-182756.log`. int8 there is the DiT only.
 TurboVLA and VLA-Adapter have no int8 path. Their vla.cpp columns and vla-hip
 times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
 `bench/ab.sh` on `08b5c83`, medians of 3 runs). vla.cpp times TurboVLA's
 phases not at all, and LM and head together for VLA-Adapter.
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
-for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7 and VLA-JEPA. vla.cpp
+for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7, VLA-JEPA and Xiaomi-Robotics-0. vla.cpp
 ROCm is vla.cpp's own GPU backend (ggml-hip), the same vla.cpp commit built
 for gfx1151 with ROCm 7.2.1, on the same inputs; scored as the gate scores
 vla-hip, its actions miss cos 0.9999 against the CPU reference on GR00T N1.7
@@ -232,7 +237,12 @@ LIBERO-10 weights are the upstream Pro finetunes converted locally
 ([docs/new-models.md](docs/new-models.md#the-other-libero-suites)); vrfai
 publishes only Object. The TurboVLA and VLA-Adapter rows come from
 `bench/libero.sh` runs on 2026-11-17 to 19; for both, vla.cpp published only
-its LIBERO-Object run):
+its LIBERO-Object run. Xiaomi-Robotics-0 has two noise seeds like the first four models
+(observation-hashed noise through torch Philox on this machine's CPU, not the
+CUDA sequence behind the published rate; 2026-11-20). Its same-harness column
+is Embodied.cpp's CPU `xr0-parity` through the same client (one run, 200
+episodes), since vla.cpp has no XR0 model, and its published column is the
+paper's rate):
 
 | model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
 |-------|-------|-------------:|-------------:|--------------------------:|------------------:|
@@ -260,12 +270,18 @@ its LIBERO-Object run):
 | VLA-Adapter | libero_spatial | 98.0% | n/a | 98.0% | |
 | VLA-Adapter | libero_goal | 97.5% | n/a | 97.5% | |
 | VLA-Adapter | libero_10 | 95.5% | n/a | 91.5% | |
+| Xiaomi-Robotics-0 | libero_object | 99.75% | 99.25% | 99.5% | 100% |
+| Xiaomi-Robotics-0 | libero_spatial | 98.75% | 98.0% | 98.0% | 98.8% |
+| Xiaomi-Robotics-0 | libero_goal | 98.5% | 97.75% | 97.5% | 98.8% |
+| Xiaomi-Robotics-0 | libero_10 | 94.75% | 94.25% | 96.5% | 97.2% |
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,
 libero_goal and libero_10 runs of the first three models the two engines' arm
 actions differ about 100-250× less than a noise seed changes them (VLA-JEPA,
-whose chunk moves little with the noise: 12-14× on all four suites):
+whose chunk moves little with the noise: 12-14× on all four suites;
+Xiaomi-Robotics-0: 14-21× for BF16 and 12-18× for int8 on all four suites,
+against Embodied.cpp's CPU):
 [GR00T N1.7](docs/roofline.md#libero-closed-loop),
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
 [VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
@@ -277,6 +293,7 @@ whose chunk moves little with the noise: 12-14× on all four suites):
 - pi0.5 ledger: [docs/pi05.md](docs/pi05.md)
 - TurboVLA ledger (latency against vla.cpp, roofline, gate, LIBERO, noise floor): [docs/turbovla.md](docs/turbovla.md)
 - VLA-Adapter ledger (the same, on LIBERO-Object): [docs/vla-adapter.md](docs/vla-adapter.md)
+- Xiaomi-Robotics-0 ledger (latency against Embodied.cpp's CPU `xr0-parity`, roofline, gate, LIBERO): [docs/xr0.md](docs/xr0.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Runtime switches, the environment variables of every model (int8 weights, tile and attention overrides, bench-only step and chunk counts): [docs/smolvla.md](docs/smolvla.md#runtime-switches)

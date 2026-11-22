@@ -15,9 +15,10 @@
 #   ARCH=vla_jepa LIBERO_PY=<python with transformers >= 5.4, below> bench/libero.sh
 #   ARCH=turbovla bench/libero.sh                (no noise: one run per suite)
 #   ARCH=vla_adapter bench/libero.sh             (no noise; LIBERO-Object only)
+#   ARCH=xr0 bench/libero.sh                     (python/xr0_libero.py, replay 10)
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
-# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter), GGUF, STATS, SUITE (libero_object),
+# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter | xr0), GGUF, STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
 # of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
@@ -97,7 +98,16 @@ case "$ARCH" in
         STATS=${STATS-}
         TOKENIZER=${TOKENIZER-}
         REPLAY=${REPLAY:-8} ;;
-    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla or vla_adapter (got $ARCH)" >&2; exit 1 ;;
+    xr0)
+        # vla.cpp's client has no xr0 arch. python/xr0_libero.py renders LIBERO,
+        # builds the Qwen prompt and calls libvla_hip.so in this process.
+        # LIBERO_PY needs LIBERO and torch; this tree's is .cache/libero/.venv/bin/python
+        # when vla.cpp's libero_uv venv is not present.
+        GGUF=${GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
+        STATS=
+        TOKENIZER=${TOKENIZER:-/home/amd/HF-MODELS/xr0/hf}
+        REPLAY=${REPLAY:-10} ;;
+    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla, vla_adapter or xr0 (got $ARCH)" >&2; exit 1 ;;
 esac
 SUITE=${SUITE:-libero_object}
 N=${N_EPISODES:-20}
@@ -105,6 +115,21 @@ PORT=${PORT:-5555}
 OUT=${OUT:-$R/outputs/libero/${ARCH}_${SUITE}_$TAG}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+if [[ $ARCH == xr0 ]]; then
+    export MUJOCO_GL=${MUJOCO_GL:-egl} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-egl}
+    export TOKENIZERS_PARALLELISM=false
+    # SERVER_ARGS: --oracle (Embodied.cpp's CPU engine, make xr0-oracle),
+    # --record DIR [--record-every N --record-max M]; NOISE_SEED: a second run
+    # of the suite. CLIENT_THREADS limits the simulator's torch threads.
+    [ -n "${CLIENT_THREADS:-}" ] && export OMP_NUM_THREADS=$CLIENT_THREADS MKL_NUM_THREADS=$CLIENT_THREADS
+    # shellcheck disable=SC2086
+    "$LIBERO_PY" python/xr0_libero.py --gguf "$GGUF" --tokenizer "$TOKENIZER" \
+        --suite "$SUITE" --task-ids ${TASK_IDS:-0 1 2 3 4 5 6 7 8 9} \
+        --n-episodes "$N" --replay "$REPLAY" --noise-seed "${NOISE_SEED:-0}" \
+        --output-dir "$OUT" --tag "$TAG" ${SERVER_ARGS:-}
+    exit
+fi
+
 extra=()
 [ -n "$TOKENIZER" ] && extra+=(--tokenizer "$TOKENIZER")
 [ -n "$STATS" ] && extra+=(--stats-json "$STATS")

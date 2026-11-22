@@ -131,19 +131,27 @@ self K/V]` (the prefix is fully visible, the 32 queries are causal), adaLN
 from each layer's table plus a timestep embedding, tanh-approximate GELU in
 the projectors, 5 Euler steps from t = 0, then `mean + std * a`.
 
-`tests/run_gate_xr0.sh` scores one synthetic set (2 views, 256 px) against
-Embodied.cpp's CPU `xr0-parity`. On 2026-11-19, BF16 is cosine 0.9999986 and
-max|delta| 2.1e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
-0.9999923 and 5.0e-3. Graph and eager match bitwise in both. LIBERO is not
-run: vla.cpp's client does not know XR0, so the preprocessing still has to
-land in `python/vla_hip_server.py`.
+`tests/run_gate_xr0.sh` scores eight sets (one synthetic, seven recorded from the
+LIBERO runs; 2 views, 256 px) against Embodied.cpp's CPU `xr0-parity`. On
+2026-11-20, worst case over the eight, BF16 is cosine 0.9999981 and
+max|delta| 7.9e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
+0.9999923 and 7.7e-3. Graph and eager match bitwise in all of them.
 
-- **Tokenizer:** the Qwen chat template with one `<|image_pad|>` per merged
-  2x2 patch (LIBERO's 256 px: 64 per view), in Python next to pi0.5's
-  tokenizer.
+- **Tokenizer:** `vla_hip.Xr0Tokenizer` in `python/vla_hip.py`, next to the
+  pi0.5 tokenizer. Qwen chat template, one `<|image_pad|>` per merged 2x2
+  patch (LIBERO's 256 px: 64 per view).
+- **Ledger:** [docs/xr0.md](xr0.md). BF16 p50 86.0 ms, int8 DiT 79.5 ms, against Embodied.cpp CPU 1174.7 ms. Floor 56.4 ms; the LM read is already near it, so this pass does not change kernels. LIBERO, 200 episodes per suite and run on 2026-11-20, two noise seeds plus Embodied.cpp's CPU engine through the same client: BF16 785 and 782 of 800, int8 DiT 778 and 779, CPU 783; per suite in [docs/xr0.md](xr0.md#libero).
+- **LIBERO:** `python/xr0_libero.py`, launched by `ARCH=xr0 bench/libero.sh`.
+  vla.cpp's client has no xr0 arch, so this process renders the suite, builds
+  the prompt and calls the engine. Native 256 px, both views rotated 180
+  degrees, relative control, replay 10 of the 30-step chunk, official step
+  caps (spatial 220, object 280, goal 300, libero_10 520). The initial noise
+  is torch Philox in bf16, CUDA when that torch has it and CPU otherwise, so
+  a CPU torch build does not reproduce the published CUDA-seeded rates.
+  `--noise-seed N` is the second seed, `--oracle` serves Embodied.cpp's CPU
+  engine through the same client (`tools/xr0_oracle.cpp`), `--record DIR`
+  saves requests for `bench/noise_floor.py`.
 - **int8:** the DiT GEMMs only, W8A16. The LM stays BF16.
-- **LIBERO:** native 256 px, relative control, replay 10 of the 30-step
-  chunk.
 
 ## 4. Xiaomi-Robotics-1
 

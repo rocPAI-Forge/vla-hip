@@ -26,3 +26,4 @@ build/
 /tests/test_kernels
 /bench/gpu_keepalive
 .DS_Store
+/MUJOCO_LOG.TXT

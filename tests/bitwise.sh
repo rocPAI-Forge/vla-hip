@@ -2,7 +2,7 @@
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
 # DiT weights: OUTDIR/<model>_<set>.<0|1>.f32 (SmolVLA 2 sets,
 # pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8 and
-# VLA-Adapter 8, which have no int8 path; XR0 1, BF16 and int8): 70 outputs.
+# VLA-Adapter 8, which have no int8 path; XR0 8, BF16 and int8): 84 outputs.
 # With REFDIR it compares each output with the file of the same
 # name there and fails on any difference: the check behind "bitwise unchanged"
 # in the ledgers. Outputs REFDIR does not have (a model added since) are

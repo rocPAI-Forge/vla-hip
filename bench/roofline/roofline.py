@@ -395,8 +395,69 @@ def build_vla_adapter(m, a):
     return ops, f'vla_adapter views={V} lang={lang} T={T} chunk={ch} keys={nk}'
 
 
+def build_xr0(m, a):
+    """Xiaomi-Robotics-0 as vla-hip runs it: Qwen3-VL tower (24 layers, the
+    dimensions are fixed in src/xr0.c), 36 LM layers, then a 16-layer DiT over
+    [sink, state, actions] for 5 Euler steps. DiT attention is f32 over the
+    saved LM K/V plus the 32 queries. int8 (VLA_HIP_EXPERT_I8) shrinks the DiT
+    GEMM weights only; this list is the BF16 path."""
+    g = lambda k, d=None: m.get('xr0.' + k, d)
+    vh, vl, vheads, vi = 1024, 24, 16, 4096
+    patch, temporal, merge, side = 16, 2, 2, 256
+    H = g('vlm.hidden', 2560)
+    L, I = g('vlm.n_layers', 36), g('vlm.intermediate', 9728)
+    hq, hkv, hd = g('vlm.n_q_heads', 32), g('vlm.n_kv_heads', 8), g('vlm.head_dim', 128)
+    Dh, dl = g('dit.hidden', 1024), g('dit.n_layers', 16)
+    dheads, dhd = g('dit.n_heads', 8), g('dit.head_dim', 128)
+    ah, ad = g('action_length', 30), g('action_dim', 32)
+    sd = g('state_dim', 32)
+    steps = a.steps or g('num_steps', 5)
+    ff = 4096
+    P = (side // patch) ** 2
+    ntok = P // (merge * merge)
+    V = a.views
+    nimg = V * ntok
+    lang = a.lang or 20
+    T = nimg + lang
+    Q = ah + 2
+    Sk = T + Q
+    qkv = (hq + 2 * hkv) * hd
+    merged = vh * merge * merge
+    pflat = 3 * temporal * patch * patch
+    f32a = dict(fp32=True)
+    ops = [
+        gemm('vision', 'patch_embed', 1, V * P, vh, pflat),
+        gemm('vision', 'vit_qkv', vl, V * P, 3 * vh, vh),
+        attn('vision', 'vit_attn', vl, P, P, vh // vheads, vheads * V, vheads * V, **f32a),
+        gemm('vision', 'vit_o', vl, V * P, vh, vh),
+        gemm('vision', 'vit_fc1', vl, V * P, vi, vh),
+        gemm('vision', 'vit_fc2', vl, V * P, vh, vi),
+        gemm('vision', 'merger_fc1', 4, nimg, merged, merged),
+        gemm('vision', 'merger_fc2', 4, nimg, H, merged),
+        gemm('prefix', 'lm_qkv', L, T, qkv, H),
+        attn('prefix', 'lm_attn', L, T, T, hd, hq, hkv, **f32a),
+        gemm('prefix', 'lm_o', L, T, H, hq * hd),
+        gemm('prefix', 'lm_gate_up', L, T, 2 * I, H),
+        gemm('prefix', 'lm_down', L, T, H, I),
+        gemm('denoise', 'state_proj', 1, 1, Dh, sd),
+        gemm('denoise', 'state_proj2', 1, 1, Dh, Dh),
+        gemm('denoise', 'action_in', steps, ah, Dh, ad),
+        gemm('denoise', 'action_in2', steps, ah, Dh, Dh),
+        gemm('denoise', 'dit_qkv', dl * steps, Q, 3 * Dh, Dh),
+        attn('denoise', 'dit_attn', dl * steps, Q, Sk, dhd, dheads, dheads,
+             qbytes=4, kvbytes=4, obytes=4, **f32a),
+        gemm('denoise', 'dit_o', dl * steps, Q, Dh, Dh),
+        gemm('denoise', 'dit_gate_up', dl * steps, Q, 2 * ff, Dh),
+        gemm('denoise', 'dit_down', dl * steps, Q, Dh, ff),
+        gemm('denoise', 'action_out', steps, ah, ad, Dh),
+        gemm('denoise', 'action_out2', steps, ah, ad, ad),
+    ]
+    return ops, f'xr0 views={V} lang={lang} T={T} queries={Q} steps={steps}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
-            'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter}
+            'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter,
+            'xr0': build_xr0}
 
 
 # --------------------------------------------------------------------------- model

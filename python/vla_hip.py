@@ -272,3 +272,59 @@ class Pi05Policy:
                 actions = self.model.predict(observation["images"], ids, noise)
             self.latencies_ms.append(self.model.last_stats.ms_total)
             return actions
+
+
+class Xr0Tokenizer:
+    """Qwen chat prompt for Xiaomi-Robotics-0.
+
+    One ``<|image_pad|>`` per merged 2x2 patch (``(side / 32) ** 2``; 64 at
+    256 px). The string is the LIBERO prompt from the model's deploy path:
+    two views are ``# Base View`` then ``# Left-Wrist View``. ``task`` is the
+    instruction already capitalized and with the trailing period. Tokens come
+    from a local tokenizer directory (the HF snapshot); special tokens are not
+    added a second time.
+    """
+
+    IMAGE_PAD = "<|image_pad|>"
+    _VIEWS = ("# Base View", "# Left-Wrist View", "# Right-Wrist View", "# Extra View")
+
+    def __init__(self, tokenizer_dir, max_length=512):
+        from tokenizers import Tokenizer
+
+        # tokenizer.json alone. AutoTokenizer on this snapshot asks to execute
+        # the repo's custom modeling code, and the ids from this file match
+        # that slow tokenizer (checked on the LIBERO prompt).
+        self._tok = Tokenizer.from_file(str(Path(tokenizer_dir) / "tokenizer.json"))
+        self.max_length = int(max_length)
+        pad = self._tok.encode(self.IMAGE_PAD, add_special_tokens=False).ids
+        if len(pad) != 1:
+            raise ValueError(f"{self.IMAGE_PAD} encoded to {pad}, expected one id")
+        self.image_pad_id = int(pad[0])
+
+    def prompt(self, task, n_views, side):
+        if side % 32 or n_views < 1:
+            raise ValueError(f"XR0 wants square sides divisible by 32 and at least one view, got {n_views} x {side}")
+        pads = (side // 32) * (side // 32)
+        views = []
+        for v in range(n_views):
+            name = self._VIEWS[v] if v < len(self._VIEWS) else f"# View {v}"
+            views.append(f"{name}\n<|vision_start|>{self.IMAGE_PAD * pads}<|vision_end|>")
+        obs = "\n".join(views)
+        return (
+            f"<|im_start|>user\n"
+            f"The following observations are captured from multiple views.\n"
+            f"{obs}\n"
+            f"Generate robot actions for the task:\n"
+            f"{task} /no_cot<|im_end|>\n"
+            f"<|im_start|>assistant\n"
+            f"<cot></cot><|im_end|>\n"
+        )
+
+    def encode(self, task, n_views, side):
+        ids = self._tok.encode(self.prompt(task, n_views, side), add_special_tokens=False).ids
+        if len(ids) > self.max_length:
+            raise ValueError(f"prompt is {len(ids)} tokens, the budget is {self.max_length}")
+        pads = n_views * (side // 32) * (side // 32)
+        if ids.count(self.image_pad_id) != pads:
+            raise ValueError(f"prompt has {ids.count(self.image_pad_id)} image pads, expected {pads}")
+        return np.asarray(ids, np.int32)

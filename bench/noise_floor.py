@@ -14,6 +14,12 @@ then run each engine on them with the same noise and compare:
     $PY bench/noise_floor.py run --gguf G --requests DIR --out new.npz
     $PY bench/noise_floor.py cmp cpu.npz old.npz new.npz
 
+Xiaomi-Robotics-0 has no vla.cpp model. Its requests are the npz files that
+python/xr0_libero.py ``--record`` writes, and the reference is Embodied.cpp's CPU
+engine (``make xr0-oracle``): ``run --xr0-oracle libxr0_oracle.so`` in place of
+``--oracle``. ``cmp`` also prints how far two noise draws of the reference sit
+from each other.
+
 ``run`` predicts every request with ``--seeds`` noise draws (generator seeds
 1000, 1001, ...: the same noise for every engine) and saves the action chunks.
 ``cmp`` prints, over the arm dims of every chunk, the mean / worst max|delta|
@@ -38,23 +44,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 def run(a):
     import vla_hip_server as S
 
-    pb = S.load_pb(a.proto or S.DEFAULT_PROTO)
-    if a.oracle:
+    files = sorted(Path(a.requests).glob("req_*.bin")) + sorted(Path(a.requests).glob("req_*.npz"))
+    if not files:
+        sys.exit(f"no req_*.bin or req_*.npz in {a.requests}")
+    pb = S.load_pb(a.proto or S.DEFAULT_PROTO) if any(f.suffix == ".bin" for f in files) else None
+    if a.xr0_oracle:
+        import xr0_oracle
+
+        model = xr0_oracle.Xr0Oracle(a.gguf, lib=a.xr0_oracle)
+    elif a.oracle:
         model = S.OracleModel(a.oracle, a.gguf, a.max_views)
     else:
         import vla_hip
 
         model = vla_hip.Model(a.gguf, max_views=a.max_views)
-    files = sorted(Path(a.requests).glob("req_*.bin"))
-    if not files:
-        sys.exit(f"no req_*.bin in {a.requests}")
     out = {}
     for f in files:
-        req = pb.PredictRequest()
-        req.ParseFromString(f.read_bytes())
-        views = [S.decode_image(pb, im, None) for im in req.images]
-        tokens = np.asarray(req.lang_tokens, np.int32)
-        state = np.asarray(req.state, np.float32) if len(req.state) else None
+        if f.suffix == ".npz":
+            z = np.load(f)
+            views, tokens, state = list(z["images"]), z["tokens"].astype(np.int32), z["state"]
+        else:
+            req = pb.PredictRequest()
+            req.ParseFromString(f.read_bytes())
+            views = [S.decode_image(pb, im, None) for im in req.images]
+            tokens = np.asarray(req.lang_tokens, np.int32)
+            state = np.asarray(req.state, np.float32) if len(req.state) else None
         for s in range(a.seeds):
             noise = model.new_noise(np.random.default_rng(1000 + s))
             out[f"{f.stem}_s{s}"] = np.asarray(model.predict(views, tokens, noise=noise, state=state))
@@ -77,6 +91,11 @@ def cmp(a):
     for label, x, y in (("old vs ref", old, ref), ("new vs ref", new, ref), ("new vs old", new, old)):
         d = np.array([dist(x[k], y[k]) for k in keys])
         print(f"  {label:10s}  {d[:, 0].mean():.2e} / {d[:, 0].max():.2e}   {d[:, 1].mean():.1e}")
+    pairs = [(k, k[:-1] + "1") for k in keys if k.endswith("_s0") and k[:-1] + "1" in ref.files]
+    if pairs:
+        d = np.array([dist(ref[k0], ref[k1]) for k0, k1 in pairs])
+        print(f"  ref noise draw s0 vs s1 ({len(pairs)} requests)  {d[:, 0].mean():.2e} / {d[:, 0].max():.2e}"
+              f"   {d[:, 1].mean():.1e}")
     g, r, c0 = a.gripper, a.replay, a.gripper_center
     for label, x in (("old", old), ("new", new)):
         flips = sum(int(np.sum(np.sign(x[k][:r, g] - c0) != np.sign(ref[k][:r, g] - c0)))
@@ -92,6 +111,7 @@ def main():
     r.add_argument("--requests", required=True, metavar="DIR")
     r.add_argument("--out", required=True, metavar="NPZ")
     r.add_argument("--oracle", metavar="LIBVLA", help="vla.cpp's libvla.so (CPU) instead of vla-hip")
+    r.add_argument("--xr0-oracle", metavar="LIB", help="libxr0_oracle.so (Embodied.cpp's CPU engine, XR0)")
     r.add_argument("--seeds", type=int, default=3, help="noise draws per request")
     r.add_argument("--max-views", type=int, default=2)
     r.add_argument("--proto", help="vla.cpp's vla.proto (default: ../vla.cpp/src/serving)")
