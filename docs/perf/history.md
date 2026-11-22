@@ -27,7 +27,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-11 | `v0.2.5-11-g5f58d5f` | 7.2.1 | 3 | `outputs/ab/vit-1view-4x1-20261111.log` |
 | 2026-11-12 | `v0.3.1-3-gbbca9b4` | 7.2.1 | 3 | `outputs/ab/v0.3.1-20261112.log` |
 | 2026-11-18 | `v0.3.4-7-g08b5c83` | 7.2.1 | 3 | `outputs/ab/20261118-192241.log`, `outputs/ab/20261118-193210.log` |
-| 2026-11-20 | `v0.3.4-14-gcb6c89d-dirty` | 7.2.1 | 3 | `outputs/ab/20261120-182756.log` |
+| 2026-11-22 | `v0.3.4-15-g811cd39` | 7.2.1 | 3 | `outputs/ab/20261122-104413.log` |
 
 ## SmolVLA
 
@@ -249,10 +249,10 @@ Phases, 2026-11-18 v0.3.4-7-g08b5c83 (eager, events at the phase boundaries):
 
 ## Xiaomi-Robotics-0
 
-| workload | precision | 2026-11-20 v0.3.4-14-gcb6c89d-dirty | change |
+| workload | precision | 2026-11-22 v0.3.4-15-g811cd39 | change |
 |----------|-----------|------:|-------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.96 |  |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.46 |  |
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.85 |  |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.23 |  |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -262,9 +262,9 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | vision | 301.3 | 2026-11-20 | `156bed1` | xr0-parity one predict, median of 3 |
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | prefix+denoise | 868.0 | 2026-11-20 | `156bed1` | xr0-parity inference field (LM + DiT), median of 3 |
 
-Phases, 2026-11-20 v0.3.4-14-gcb6c89d-dirty (eager, events at the phase boundaries):
+Phases, 2026-11-22 v0.3.4-15-g811cd39 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 15.41 | 46.21 | 24.46 |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 15.44 | 46.30 | 17.85 |
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 15.38 | 46.12 | 24.48 |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 15.38 | 46.21 | 17.86 |

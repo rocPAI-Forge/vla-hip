@@ -1,4 +1,4 @@
-# Xiaomi-Robotics-0 (2 views, 256 px, 148 tokens, 30 actions, 5 steps): 86.0 ms measured, 56.4 ms floor
+# Xiaomi-Robotics-0 (2 views, 256 px, 148 tokens, 30 actions, 5 steps): 85.9 ms measured, 56.4 ms floor
 
 Xiaomi-Robotics-0 (`XiaomiRobotics/Xiaomi-Robotics-0-LIBERO`, arch `xr0`) is a
 LIBERO policy: a Qwen3-VL-4B backbone (24-layer vision tower, 36 LM layers)
@@ -21,22 +21,23 @@ Front set, 2 views, 148 tokens, 30 actions, 5 steps. Embodied.cpp has no HIP
 build of this model timed here, so there is no ROCm column. The CPU numbers
 are one `xr0-parity` predict each, median of 3 runs on 2026-11-20.
 vla-hip's numbers are p50s of 30 HIP-graph replays from `bench/ab.sh`
-(median of 3 runs, 15 s idle), session `outputs/ab/20261120-182756.log`.
+(median of 3 runs, 15 s idle), session `outputs/ab/20261122-104413.log` on
+2026-11-22, a clean tree (`v0.3.4-15-g811cd39`).
 
 | engine | latency | vs vla-hip BF16 |
 |--------|--------:|----------------:|
 | Embodied.cpp CPU | 1174.7 ms | 13.7x |
-| vla-hip BF16 | 85.96 ms (p95 87.11) | 1.0x |
-| vla-hip int8 DiT | 79.46 ms (p95 80.73) | 1.08x |
+| vla-hip BF16 | 85.85 ms (p95 86.78) | 1.0x |
+| vla-hip int8 DiT | 79.23 ms (p95 80.08) | 1.08x |
 
 `xr0-parity` splits the same predicts into vision 301.3 ms and inference
 (LM + DiT) 868.0 ms. vla-hip's eager phase split, events at the boundaries:
 
 | phase | BF16 | int8 DiT |
 |-------|-----:|---------:|
-| vision | 15.41 | 15.44 |
-| LM (prefix) | 46.21 | 46.30 |
-| DiT (denoise) | 24.46 | 17.85 |
+| vision | 15.38 | 15.38 |
+| LM (prefix) | 46.12 | 46.21 |
+| DiT (denoise) | 24.48 | 17.86 |
 
 int8 is `VLA_HIP_EXPERT_I8=1`: the DiT GEMMs only. The LM stays BF16, which is
 why the prefix phase does not move. Recorded in `docs/perf/history.csv`.
@@ -45,8 +46,8 @@ why the prefix phase does not move. Recorded in `docs/perf/history.csv`.
 
 `bench/roofline/roofline.py` on the GGUF, 2 views, 20 text tokens (148 with
 the image pads): floor 56.35 ms. The LM weight read is 35.36 ms of that, and
-the measured prefix is 46.21 ms, 1.3x that floor. Vision is 15.41 against
-8.17, the DiT 24.46 against 12.83. The gap is short GEMMs and f32 attention,
+the measured prefix is 46.12 ms, 1.3x that floor. Vision is 15.38 against
+8.17, the DiT 24.48 against 12.83. The gap is short GEMMs and f32 attention,
 not a kernel that is far off the roof, so this pass does not change kernels.
 
 ## LIBERO

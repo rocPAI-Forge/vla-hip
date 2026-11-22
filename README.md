@@ -145,7 +145,7 @@ v0.4.0 candidates; their ledgers [docs/turbovla.md](docs/turbovla.md) and
 | TurboVLA | 2 | 123.0 ms | 33.9 ms | 10.8 ms | n/a | 11.4x / n/a | 3.1x / n/a |
 | VLA-Adapter | 1 | 480.7 ms | 83.7 ms | 39.5 ms | n/a | 12.2x / n/a | 2.1x / n/a |
 | VLA-Adapter | 2 | 935.9 ms | 153.8 ms | 64.2 ms | n/a | 14.6x / n/a | 2.4x / n/a |
-| Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 86.0 ms | 79.5 ms | 13.7x / 14.8x | n/a |
+| Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 85.9 ms | 79.2 ms | 13.7x / 14.8x | n/a |
 
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
