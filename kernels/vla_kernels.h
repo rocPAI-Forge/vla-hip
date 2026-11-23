@@ -517,6 +517,15 @@ void vk_px_to_chw_norm(const uint8_t *rgb, const float *rgbf, const int *is_f32,
 int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
                       const float *mask, int mask_ld, float *out, int out_ld, int T, int S, int H,
                       int hd, float scale, float *ws, size_t ws_floats, hipStream_t s);
+/* the same, the output written as bf16 */
+int vk_attn_small_f32_bf16out(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                              int v_ld, const float *mask, int mask_ld, uint16_t *out, int out_ld,
+                              int T, int S, int H, int hd, float scale, float *ws,
+                              size_t ws_floats, hipStream_t s);
+/* x += y * g if y, then yb = bf16(rmsnorm(x) * w * (1 + scale) + shift), per row */
+void vk_res_rmsnorm_mod_bf16(float *x, const float *y, const float *g, const float *w,
+                             const float *scale, const float *shift, uint16_t *yb, int rows,
+                             int cols, float eps, hipStream_t s);
 
 /* x = gelu_erf(x) in place, [rows][cols] at row stride ld. */
 void vk_gelu_erf_f32(float *x, int rows, int cols, int ld, hipStream_t s);

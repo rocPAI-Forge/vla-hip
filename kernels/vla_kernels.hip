@@ -1313,18 +1313,31 @@ __global__ void k_attn_probs(const float *q, int q_ld, const float *k, int k_ld,
         qs[d] = qr[d];
     __syncthreads();
     float lmax = -INFINITY;
-    for (int j = w; j < S; j += nw) {
-        const float *kr = k + (int64_t)j * k_ld + h * hd;
-        float acc = 0.f;
-        for (int d = lane; d < hd; d += VLA_WAVE)
-            acc = fmaf(qs[d], kr[d], acc);
-        acc = wave_sum(acc);
-        float x = acc * scale;
-        if (mask)
-            x += mask[(int64_t)t * mask_ld + j];
-        if (lane == 0)
-            sc[j] = x;
-        lmax = fmaxf(lmax, x);
+    /* four keys per pass so their loads overlap; each key's sum is unchanged */
+    for (int j0 = w; j0 < S; j0 += 4 * nw) {
+        float acc[4];
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const int j = j0 + u * nw;
+            acc[u] = 0.f;
+            if (j < S) {
+                const float *kr = k + (int64_t)j * k_ld + h * hd;
+                for (int d = lane; d < hd; d += VLA_WAVE)
+                    acc[u] = fmaf(qs[d], kr[d], acc[u]);
+            }
+        }
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const int j = j0 + u * nw;
+            if (j >= S)
+                break;
+            float x = wave_sum(acc[u]) * scale;
+            if (mask)
+                x += mask[(int64_t)t * mask_ld + j];
+            if (lane == 0)
+                sc[j] = x;
+            lmax = fmaxf(lmax, x);
+        }
     }
     const float m = block_max(lmax);
     float lsum = 0.f;
@@ -1340,50 +1353,67 @@ __global__ void k_attn_probs(const float *q, int q_ld, const float *k, int k_ld,
 }
 
 /*
- * out[t][h * hd + d] = sum_s p[h][t][s] v[s][h * hd + d]: a block per (64
+ * out[t][h * hd + d] = sum_s p[h][t][s] v[s][h * hd + d]: a block per (16
  * columns, head, 16 query rows), the rows' probabilities staged in LDS, each
- * thread one column for 4 rows, keys in order.
+ * thread one (row, column), keys in order. BF16 writes the output as bf16.
  */
-__global__ void k_attn_pv(const float *p, const float *v, int v_ld, float *out, int out_ld, int T,
+template <bool BF16>
+__global__ void k_attn_pv(const float *p, const float *v, int v_ld, void *out, int out_ld, int T,
                           int S, int hd) {
     extern __shared__ float ps[];
-    const int h = blockIdx.y, t0 = blockIdx.z * 16, d = blockIdx.x * 64 + threadIdx.x % 64;
-    const int r0 = threadIdx.x / 64;
+    const int h = blockIdx.y, t0 = blockIdx.z * 16, d = blockIdx.x * 16 + threadIdx.x % 16;
+    const int r = threadIdx.x / 16;
     const int nt = T - t0 < 16 ? T - t0 : 16;
     for (int i = threadIdx.x; i < nt * S; i += blockDim.x)
         ps[i] = p[((int64_t)h * T + t0) * S + i];
     __syncthreads();
-    if (d >= hd)
+    if (d >= hd || r >= nt)
         return;
-    float acc[4] = { 0.f, 0.f, 0.f, 0.f };
+    float acc = 0.f;
     const float *vc = v + h * hd + d;
-    for (int j = 0; j < S; ++j) {
-        const float x = vc[(int64_t)j * v_ld];
-#pragma unroll
-        for (int i = 0; i < 4; ++i)
-            acc[i] = fmaf(ps[(r0 + 4 * i) * S + j], x, acc[i]);
-    }
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const int r = r0 + 4 * i;
-        if (r < nt)
-            out[(int64_t)(t0 + r) * out_ld + h * hd + d] = acc[i];
-    }
+    const float *pr = ps + r * S;
+#pragma unroll 8
+    for (int j = 0; j < S; ++j)
+        acc = fmaf(pr[j], vc[(int64_t)j * v_ld], acc);
+    const int64_t o = (int64_t)(t0 + r) * out_ld + h * hd + d;
+    if (BF16)
+        ((uint16_t *)out)[o] = f2bf(acc);
+    else
+        ((float *)out)[o] = acc;
 }
 
-extern "C" int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld,
-                                 const float *v, int v_ld, const float *mask, int mask_ld,
-                                 float *out, int out_ld, int T, int S, int H, int hd, float scale,
-                                 float *ws, size_t ws_floats, hipStream_t s) {
+static int attn_small(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                      int v_ld, const float *mask, int mask_ld, void *out, int bf16, int out_ld,
+                      int T, int S, int H, int hd, float scale, float *ws, size_t ws_floats,
+                      hipStream_t s) {
     const size_t lds1 = (size_t)(hd + S) * sizeof(float), lds2 = (size_t)16 * S * sizeof(float);
     if (T < 1 || S < 1 || hd < 1 || lds1 > 60 * 1024 || lds2 > 60 * 1024 ||
         (size_t)H * T * S > ws_floats)
         return -1;
     k_attn_probs<<<dim3(T, H), 256, lds1, s>>>(q, q_ld, k, k_ld, mask, mask_ld, ws, T, S, hd,
                                                scale);
-    k_attn_pv<<<dim3((hd + 63) / 64, H, (T + 15) / 16), 256, lds2, s>>>(ws, v, v_ld, out, out_ld,
-                                                                        T, S, hd);
+    const dim3 g((hd + 15) / 16, H, (T + 15) / 16);
+    if (bf16)
+        k_attn_pv<true><<<g, 256, lds2, s>>>(ws, v, v_ld, out, out_ld, T, S, hd);
+    else
+        k_attn_pv<false><<<g, 256, lds2, s>>>(ws, v, v_ld, out, out_ld, T, S, hd);
     return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+extern "C" int vk_attn_small_f32(const float *q, int q_ld, const float *k, int k_ld,
+                                 const float *v, int v_ld, const float *mask, int mask_ld,
+                                 float *out, int out_ld, int T, int S, int H, int hd, float scale,
+                                 float *ws, size_t ws_floats, hipStream_t s) {
+    return attn_small(q, q_ld, k, k_ld, v, v_ld, mask, mask_ld, out, 0, out_ld, T, S, H, hd,
+                      scale, ws, ws_floats, s);
+}
+
+extern "C" int vk_attn_small_f32_bf16out(const float *q, int q_ld, const float *k, int k_ld,
+                                         const float *v, int v_ld, const float *mask, int mask_ld,
+                                         uint16_t *out, int out_ld, int T, int S, int H, int hd,
+                                         float scale, float *ws, size_t ws_floats, hipStream_t s) {
+    return attn_small(q, q_ld, k, k_ld, v, v_ld, mask, mask_ld, out, 1, out_ld, T, S, H, hd,
+                      scale, ws, ws_floats, s);
 }
 
 /* x = gelu_erf(x) in place over [rows][cols] at row stride ld. */
@@ -1442,6 +1472,39 @@ __global__ void k_res_gate(float *x, const float *y, const float *g, int rows, i
 extern "C" void vk_res_gate(float *x, const float *y, const float *g, int rows, int cols,
                             hipStream_t s) {
     k_res_gate<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, y, g, rows, cols);
+}
+
+/*
+ * Per row: x += y * g when y is given (k_res_gate), then
+ * yb = bf16(rmsnorm(x) * w * (1 + scale) + shift) (k_rmsnorm, k_modulate,
+ * k_f32_to_bf16), the same per-element arithmetic as those kernels in sequence.
+ */
+__global__ void k_res_rmsnorm_mod(float *x, const float *y, const float *g, const float *w,
+                                  const float *scale, const float *shift, uint16_t *yb, int cols,
+                                  float eps) {
+    float *xr = x + (int64_t)blockIdx.x * cols;
+    const float *yr = y ? y + (int64_t)blockIdx.x * cols : nullptr;
+    float ss = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        float v = xr[c];
+        if (yr) {
+            v += yr[c] * g[c];
+            xr[c] = v;
+        }
+        ss += v * v;
+    }
+    ss = block_sum(ss);
+    const float sc = 1.0f / sqrtf(ss / (float)cols + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float n = (xr[c] * sc) * w[c];
+        yb[(int64_t)blockIdx.x * cols + c] = f2bf(n * (1.0f + scale[c]) + shift[c]);
+    }
+}
+
+extern "C" void vk_res_rmsnorm_mod_bf16(float *x, const float *y, const float *g, const float *w,
+                                        const float *scale, const float *shift, uint16_t *yb,
+                                        int rows, int cols, float eps, hipStream_t s) {
+    k_res_rmsnorm_mod<<<rows, 256, 0, s>>>(x, y, g, w, scale, shift, yb, cols, eps);
 }
 
 __global__ void k_modulate(float *x, const float *scale, const float *shift, int rows, int cols) {

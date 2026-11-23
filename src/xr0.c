@@ -89,6 +89,13 @@ struct xr0_model {
     float rms_eps, rope_base;
     int dit_h, dit_layers, dit_heads, dit_hd, dit_ff, ah, ad, max_state, steps;
     int nq_dit; /* sink + state + action rows */
+    /*
+     * ViT attention on fp16 WMMA (vk_flash_attn_wide, f32 softmax) instead of
+     * the exact f32 kernel: XR1 by default (on its recorded RoboCasa requests it
+     * moved the actions closer to the PyTorch model's), VLA_HIP_VIT_FLASH=0 / 1
+     * forces it.
+     */
+    int vit_flash;
     char kp[8];  /* GGUF key prefix and mmproj name: xr0 | xr1 */
     int post_norms; /* DiT norms after both residual adds (XR0) */
     int adp, sp, aout_mid, aout_midp; /* action / state / head-middle widths padded to 32 */
@@ -115,7 +122,7 @@ struct xr0_model {
     size_t scores_floats, tmp_floats;
     float **d_ck, **d_cv; /* resident post-rope K and raw V, layers kv_start.. */
     float *d_hh, *d_xn, *d_mid, *d_ae, *d_st, *d_noisy, *d_a0, *d_x, *d_state;
-    float *d_kfull, *d_vfull, *d_att, *d_ws, *d_mask;
+    float *d_ws, *d_mask;
     uint16_t *d_bf, *d_abf;
     int32_t *d_img_idx, *d_dpos;
     float *h_emb;
@@ -347,13 +354,25 @@ static int gelu_epi(const xr0_model *m) {
     return m->opts.gelu_fp16_lut ? VK_EPI_GELU_BF16_LUT : VK_EPI_GELU_BF16;
 }
 
+/* batch > 1: copies at q + b * zq, k / v + b * zk, out + b * T * Hq * hd (fast path only) */
 static void attn(xr0_model *m, const float *q, int q_ld, const float *k, int k_ld, const float *v,
-                 int v_ld, uint16_t *out, int T, int S, int Hq, int Hkv, int hd, int causal) {
+                 int v_ld, uint16_t *out, int T, int S, int Hq, int Hkv, int hd, int causal,
+                 int batch, int64_t zq, int64_t zk) {
     const int ow = Hq * hd;
     const float scale = 1.0f / sqrtf((float)hd);
-    if (!vk_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, causal, 1, 0, 0,
-                     (int64_t)T * ow, m->stream))
+    if (m->vit_flash && !causal && hd == 64 && T >= 128 &&
+        !vk_flash_attn_wide(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, batch, zq,
+                            zk, (int64_t)T * ow, 1, NULL, 0, m->stream))
         return;
+    if (!vk_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, causal, batch,
+                     zq, zk, (int64_t)T * ow, m->stream))
+        return;
+    if (batch > 1) {
+        for (int b = 0; b < batch; ++b)
+            attn(m, q + b * zq, q_ld, k + b * zk, k_ld, v + b * zk, v_ld, out + (size_t)b * T * ow,
+                 T, S, Hq, Hkv, hd, causal, 1, 0, 0);
+        return;
+    }
     if ((size_t)Hq * T * S > m->scores_floats || (size_t)T * ow > m->tmp_floats) {
         fprintf(stderr, "vla-hip(xr0): attention scratch too small (%d x %d x %d)\n", Hq, T, S);
         exit(3);
@@ -565,6 +584,8 @@ static void load_config(xr0_model *m) {
         m->max_seq = atoi(ms);
     const char *q8 = getenv("VLA_HIP_EXPERT_I8");
     m->expert_i8 = q8 && *q8 && *q8 != '0';
+    const char *vf = getenv("VLA_HIP_VIT_FLASH");
+    m->vit_flash = vf && *vf ? *vf != '0' : !strcmp(m->kp, "xr1");
     m->dt = 1.0f / (float)m->steps;
     if (m->vit_hd * m->vit_heads != m->vit_h || m->grid * m->patch != m->side ||
         m->grid % m->merge || m->side % (m->patch * m->merge) ||
@@ -868,11 +889,12 @@ static void alloc_activations(xr0_model *m) {
     m->d_tmp = dmalloc(m->tmp_floats * 4);
     m->d_ck = calloc((size_t)m->dit_layers, sizeof(float *));
     m->d_cv = calloc((size_t)m->dit_layers, sizeof(float *));
-    for (int i = 0; i < m->dit_layers; ++i) {
-        m->d_ck[i] = dmalloc((size_t)S * kv * 4);
-        m->d_cv[i] = dmalloc((size_t)S * kv * 4);
-    }
+    /* rows seq.. hold the DiT's own K / V of the current step */
     const int Sk = S + Q;
+    for (int i = 0; i < m->dit_layers; ++i) {
+        m->d_ck[i] = dmalloc((size_t)Sk * kv * 4);
+        m->d_cv[i] = dmalloc((size_t)Sk * kv * 4);
+    }
     m->d_hh = dmalloc((size_t)Q * Dh * 4);
     m->d_xn = dmalloc((size_t)Q * Dh * 4);
     m->d_mid = dmalloc((size_t)m->ah * Dh * 4);
@@ -882,9 +904,6 @@ static void alloc_activations(xr0_model *m) {
     m->d_a0 = dmalloc((size_t)m->ah * m->aout_midp * 4);
     m->d_x = dmalloc((size_t)m->ah * m->adp * 4);
     m->d_state = dmalloc((size_t)m->sp * 4);
-    m->d_kfull = dmalloc((size_t)Sk * Dh * 4);
-    m->d_vfull = dmalloc((size_t)Sk * Dh * 4);
-    m->d_att = dmalloc((size_t)Q * Dh * 4);
     m->d_ws = dmalloc((size_t)m->dit_heads * Q * Sk * 4);
     m->d_mask = dmalloc((size_t)Q * Sk * 4);
     m->d_bf = dmalloc((size_t)Q * 2 * m->dit_ff * 2);
@@ -922,11 +941,9 @@ static void run_vision(xr0_model *m) {
             vk_rope2d_qk(m->d_vqkv, 3 * H, m->cos_rep, m->sin_rep, R, H, hd, s);
         }
         /* views are contiguous blocks of P rows; attention does not cross views */
-        for (int v = 0; v < V; ++v) {
-            const float *xv = m->d_vqkv + (size_t)v * P * 3 * H;
-            attn(m, xv, 3 * H, xv + H, 3 * H, xv + 2 * H, 3 * H, m->d_vb + (size_t)v * P * H, P, P,
-                 m->vit_heads, m->vit_heads, hd, 0);
-        }
+        const float *x = m->d_vqkv;
+        attn(m, x, 3 * H, x + H, 3 * H, x + 2 * H, 3 * H, m->d_vb, P, P, m->vit_heads,
+             m->vit_heads, hd, 0, V, (int64_t)P * 3 * H, (int64_t)P * 3 * H);
         lin_v(m, &L->wo, m->d_vb, H, m->d_hv, H, H, H, R, L->bo, 1, VK_EPI_F32);
         vk_layernorm(m->d_hv, L->ln2w, L->ln2b, NULL, m->d_vb, R, H, m->vit_eps, s);
         lin_v(m, &L->wfc1, m->d_vb, H, m->d_vgelu, m->vit_inter, m->vit_inter, H, R, L->bfc1, 0,
@@ -961,7 +978,7 @@ static void run_lm(xr0_model *m) {
                           m->rms_eps, m->d_pos, m->sections, m->rope_base, m->d_q, kdst, s);
         /* raw V, packed out of the [q | k | v] row */
         vk_copy2d(m->d_qkv + qf + kv, qkv_w, vuse, kv, T, kv, s);
-        attn(m, m->d_q, qf, kdst, kv, vuse, kv, m->d_xb, T, T, m->n_q, m->n_kv, m->hd, 1);
+        attn(m, m->d_q, qf, kdst, kv, vuse, kv, m->d_xb, T, T, m->n_q, m->n_kv, m->hd, 1, 1, 0, 0);
         lin_p(m, &L->wo, m->d_xb, qf, m->d_h, D, D, qf, T, NULL, 1, VK_EPI_F32);
         vk_rmsnorm(m->d_h, L->ffn_norm, NULL, m->d_xb, T, D, m->rms_eps, s);
         lin_p(m, &L->wgu, m->d_xb, D, m->d_gu, 2 * m->lm_inter, 2 * m->lm_inter, D, T, NULL, 0,
@@ -978,8 +995,8 @@ static void run_lm(xr0_model *m) {
 static void dit_attn(xr0_model *m, const float *q, const float *k, const float *v) {
     const int Q = m->nq_dit, H = m->dit_heads, hd = m->dit_hd, S = m->seq + Q;
     const float scale = 1.0f / sqrtf((float)hd);
-    if (vk_attn_small_f32(q, H * hd, k, H * hd, v, H * hd, m->d_mask, S, m->d_att, H * hd, Q, S, H,
-                          hd, scale, m->d_ws, (size_t)H * Q * S, m->stream)) {
+    if (vk_attn_small_f32_bf16out(q, H * hd, k, H * hd, v, H * hd, m->d_mask, S, m->d_bf, H * hd,
+                                  Q, S, H, hd, scale, m->d_ws, (size_t)H * Q * S, m->stream)) {
         fprintf(stderr, "vla-hip(xr0): DiT attention %d x %d (hd %d) unsupported\n", Q, S, hd);
         exit(3);
     }
@@ -1010,44 +1027,44 @@ static void run_dit(xr0_model *m) {
         vk_copy2d(m->d_st, Dh, m->d_hh + Dh, Dh, 1, Dh, s);
         vk_copy2d(m->d_ae, Dh, m->d_hh + 2 * Dh, Dh, ah, Dh, s);
 
+        /* the residual of the previous layer's FFN, folded into the next norm */
+        const float *pend = NULL;
         for (int j = 0; j < nl; ++j) {
             const dit_layer *L = &m->dit[j];
             const float *mod = m->d_mod + ((size_t)st * nl + j) * 6 * Dh;
             const float *sh = mod, *sc = mod + Dh, *ga = mod + 2 * Dh;
             const float *sh2 = mod + 3 * Dh, *sc2 = mod + 4 * Dh, *ga2 = mod + 5 * Dh;
-            vk_rmsnorm(m->d_hh, L->ln_in, m->d_xn, NULL, Q, Dh, m->rms_eps, s);
-            vk_modulate(m->d_xn, sc, sh, Q, Dh, s);
-            vk_f32_to_bf16(m->d_xn, m->d_bf, (int64_t)Q * Dh, s);
+            float *ck = m->d_ck[j], *cv = m->d_cv[j];
+            vk_res_rmsnorm_mod_bf16(m->d_hh, pend ? m->d_xn : NULL, pend, L->ln_in, sc, sh, m->d_bf,
+                                    Q, Dh, m->rms_eps, s);
             lin_p(m, &L->wqkv, m->d_bf, Dh, m->d_qkv, qkv_w, qkv_w, Dh, Q, L->bqkv, 0, VK_EPI_F32);
             vk_qk_norm_imrope(m->d_qkv, qkv_w, Q, m->dit_heads, m->dit_heads, m->dit_hd, L->q_norm,
                               L->k_norm, m->rms_eps, m->d_dpos, m->sections, m->rope_base, m->d_q,
-                              m->d_k, s);
-            vk_copy2d(m->d_qkv + 2 * Dh, qkv_w, m->d_att, Dh, Q, Dh, s); /* raw V, temporary */
-            vk_copy2d(m->d_ck[j], Dh, m->d_kfull, Dh, m->seq, Dh, s);
-            vk_copy2d(m->d_k, Dh, m->d_kfull + (size_t)m->seq * Dh, Dh, Q, Dh, s);
-            vk_copy2d(m->d_cv[j], Dh, m->d_vfull, Dh, m->seq, Dh, s);
-            vk_copy2d(m->d_att, Dh, m->d_vfull + (size_t)m->seq * Dh, Dh, Q, Dh, s);
-            dit_attn(m, m->d_q, m->d_kfull, m->d_vfull);
-            vk_f32_to_bf16(m->d_att, m->d_bf, (int64_t)Q * Dh, s);
+                              ck + (size_t)m->seq * Dh, s);
+            vk_copy2d(m->d_qkv + 2 * Dh, qkv_w, cv + (size_t)m->seq * Dh, Dh, Q, Dh, s);
+            dit_attn(m, m->d_q, ck, cv);
             lin_p(m, &L->wo, m->d_bf, Dh, m->d_xn, Dh, Dh, Dh, Q, NULL, 0, VK_EPI_F32);
-            vk_res_gate(m->d_hh, m->d_xn, ga, Q, Dh, s);
             if (L->ln_mid) {
-                vk_rmsnorm(m->d_hh, L->ln_mid, m->d_xn, NULL, Q, Dh, m->rms_eps, s);
-                vk_copy2d(m->d_xn, Dh, m->d_hh, Dh, Q, Dh, s);
+                vk_res_gate(m->d_hh, m->d_xn, ga, Q, Dh, s);
+                vk_rmsnorm(m->d_hh, L->ln_mid, m->d_hh, NULL, Q, Dh, m->rms_eps, s);
+                vk_res_rmsnorm_mod_bf16(m->d_hh, NULL, NULL, L->ln_post, sc2, sh2, m->d_bf, Q, Dh,
+                                        m->rms_eps, s);
+            } else {
+                vk_res_rmsnorm_mod_bf16(m->d_hh, m->d_xn, ga, L->ln_post, sc2, sh2, m->d_bf, Q, Dh,
+                                        m->rms_eps, s);
             }
-
-            vk_rmsnorm(m->d_hh, L->ln_post, m->d_xn, NULL, Q, Dh, m->rms_eps, s);
-            vk_modulate(m->d_xn, sc2, sh2, Q, Dh, s);
-            vk_f32_to_bf16(m->d_xn, m->d_bf, (int64_t)Q * Dh, s);
             lin_p(m, &L->wgu, m->d_bf, Dh, m->d_gu, 2 * ff, 2 * ff, Dh, Q, NULL, 0, VK_EPI_F32);
             vk_silu_mul_bf16(m->d_gu, m->d_bf, Q, ff, s);
             lin_p(m, &L->wdown, m->d_bf, ff, m->d_xn, Dh, Dh, ff, Q, NULL, 0, VK_EPI_F32);
-            vk_res_gate(m->d_hh, m->d_xn, ga2, Q, Dh, s);
+            pend = ga2;
             if (L->ln_fin) {
-                vk_rmsnorm(m->d_hh, L->ln_fin, m->d_xn, NULL, Q, Dh, m->rms_eps, s);
-                vk_copy2d(m->d_xn, Dh, m->d_hh, Dh, Q, Dh, s);
+                vk_res_gate(m->d_hh, m->d_xn, ga2, Q, Dh, s);
+                vk_rmsnorm(m->d_hh, L->ln_fin, m->d_hh, NULL, Q, Dh, m->rms_eps, s);
+                pend = NULL;
             }
         }
+        if (pend)
+            vk_res_gate(m->d_hh, m->d_xn, pend, Q, Dh, s);
         vk_f32_to_bf16(m->d_hh + 2 * Dh, m->d_abf, (int64_t)ah * Dh, s);
         lin_p(m, &m->aout0, m->d_abf, Dh, m->d_a0, mid, mid, Dh, ah, NULL, 0, VK_EPI_F32);
         vk_gelu_tanh_f32(m->d_a0, ah, mid, mid, s);
