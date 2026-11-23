@@ -20,6 +20,12 @@ engine (``make xr0-oracle``): ``run --xr0-oracle libxr0_oracle.so`` in place of
 ``--oracle``. ``cmp`` also prints how far two noise draws of the reference sit
 from each other.
 
+Xiaomi-Robotics-1 has neither: its requests are the npz files of
+python/xr1_server.py ``--record`` (images, tokens, state, noise, instruction)
+and the reference is the checkpoint's PyTorch model on the CPU (python/xr1_oracle.py):
+``run --xr1-ref HF_DIR [--ref-dtype f32|bf16]``, in a python with torch and
+transformers 4.57.1; ``cmp --replay 10 --gripper 6`` as for XR0.
+
 ``run`` predicts every request with ``--seeds`` noise draws (generator seeds
 1000, 1001, ...: the same noise for every engine) and saves the action chunks.
 ``cmp`` prints, over the arm dims of every chunk, the mean / worst max|delta|
@@ -48,7 +54,11 @@ def run(a):
     if not files:
         sys.exit(f"no req_*.bin or req_*.npz in {a.requests}")
     pb = S.load_pb(a.proto or S.DEFAULT_PROTO) if any(f.suffix == ".bin" for f in files) else None
-    if a.xr0_oracle:
+    if a.xr1_ref:
+        import xr1_oracle
+
+        model = xr1_oracle.Xr1Reference(a.xr1_ref, a.ref_dtype)
+    elif a.xr0_oracle:
         import xr0_oracle
 
         model = xr0_oracle.Xr0Oracle(a.gguf, lib=a.xr0_oracle)
@@ -63,6 +73,8 @@ def run(a):
         if f.suffix == ".npz":
             z = np.load(f)
             views, tokens, state = list(z["images"]), z["tokens"].astype(np.int32), z["state"]
+            if hasattr(model, "begin"):
+                model.begin(z)
         else:
             req = pb.PredictRequest()
             req.ParseFromString(f.read_bytes())
@@ -112,6 +124,8 @@ def main():
     r.add_argument("--out", required=True, metavar="NPZ")
     r.add_argument("--oracle", metavar="LIBVLA", help="vla.cpp's libvla.so (CPU) instead of vla-hip")
     r.add_argument("--xr0-oracle", metavar="LIB", help="libxr0_oracle.so (Embodied.cpp's CPU engine, XR0)")
+    r.add_argument("--xr1-ref", metavar="HF_DIR", help="XR1's PyTorch model on the CPU (its HF checkpoint directory)")
+    r.add_argument("--ref-dtype", default="f32", choices=["f32", "bf16"], help="--xr1-ref precision")
     r.add_argument("--seeds", type=int, default=3, help="noise draws per request")
     r.add_argument("--max-views", type=int, default=2)
     r.add_argument("--proto", help="vla.cpp's vla.proto (default: ../vla.cpp/src/serving)")
