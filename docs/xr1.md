@@ -1,4 +1,4 @@
-# Xiaomi-Robotics-1 (3 views, 256 px, 257 tokens, 10 actions, 5 steps): 145.9 ms measured, 80.6 ms floor
+# Xiaomi-Robotics-1 (3 views, 256 px, 257 tokens, 10 actions, 5 steps): 135.1 ms measured, 80.6 ms floor
 
 Xiaomi-Robotics-1 (`XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa`, arch `xr1`) is
 XR0's Qwen3-VL-4B backbone (24-layer vision tower, 36 LM layers) with a
@@ -39,24 +39,25 @@ gate's reference, bf16 the evaluator's own precision, both `predict` calls of
 the model only (the HF processor excluded), 16 threads, median of 3 after a
 warmup, 2026-11-22 (`tools/xr1_reference.py time`). There is no ROCm column.
 vla-hip's numbers are p50s of 30 HIP-graph replays from `bench/ab.sh` (median
-of 3 runs, 15 s idle), session `outputs/ab/20261122-114350.log` on a clean
-tree (`v0.3.4-21-g8522781`).
+of 3 runs, 15 s idle), session `outputs/ab/20261123-094441.log` on a clean
+tree (`v0.3.4-28-gbc947b7`; the first measurement, 145.91 / 132.27 ms on
+`v0.3.4-21-g8522781`, is in `docs/perf/history.csv`).
 
 | engine | latency | vs vla-hip BF16 |
 |--------|--------:|----------------:|
-| PyTorch CPU f32 | 3089.2 ms | 21.2x |
-| PyTorch CPU bf16 | 848.9 ms | 5.8x |
-| vla-hip BF16 | 145.91 ms (p95 146.48) | 1.0x |
-| vla-hip int8 DiT | 132.27 ms (p95 133.02) | 1.10x |
+| PyTorch CPU f32 | 3089.2 ms | 22.9x |
+| PyTorch CPU bf16 | 848.9 ms | 6.3x |
+| vla-hip BF16 | 135.09 ms (p95 137.30) | 1.0x |
+| vla-hip int8 DiT | 121.12 ms (p95 122.10) | 1.12x |
 
 The reference is one monolithic `forward`, so there is no phase split on its
 side. vla-hip's eager phase split, events at the boundaries:
 
 | phase | BF16 | int8 DiT |
 |-------|-----:|---------:|
-| vision | 22.93 | 23.05 |
-| LM (prefix) | 73.78 | 73.93 |
-| DiT (denoise) | 48.92 | 34.93 |
+| vision | 18.74 | 18.91 |
+| LM (prefix) | 69.61 | 70.13 |
+| DiT (denoise) | 46.23 | 32.22 |
 
 int8 is the DiT GEMMs only; the LM stays BF16, so the prefix does not move.
 Recorded in `docs/perf/history.csv`.
@@ -84,11 +85,54 @@ tokens; `tests/test_kernels` checks the new shapes against split calls.
 | prefix, before (ms) | 66.1 | 69.8 | 70.2 | 96.6 | 106.3 | | | | |
 | prefix, after (ms) | 66.2 | 68.1 | 70.5 | 73.4 |  | 77.1 | 87.2 | 99.7 | 111.1 |
 
+### Fewer launches, fp16 attention (2026-11-23)
+
+Three changes after the first closed loop, `bench/ab.sh` against the build
+before each (sessions `outputs/ab/20261123-091254.log` and `-094441.log`):
+
+| change | BF16 p50 | int8 p50 | outputs |
+|--------|---------:|---------:|---------|
+| first measurement (`8522781`, 2026-11-22) | 145.91 | 132.27 | |
+| DiT: K/V into the resident caches, fused residual + norm + modulate, wider PV grid (`f8aa9a6`) | | | bitwise (XR0 too) |
+| ViT attention on fp16 WMMA (`f8aa9a6`, same build) | 139.29 | 125.14 | XR1 only |
+| LM causal attention on fp16 WMMA (`bc947b7`) | 135.09 | 121.12 | XR1 only |
+
+The DiT writes each step's K / V rows straight into the tail of its
+per-layer caches (no concat copies), attention writes its bf16 output for the
+next GEMM directly, and the residual add, RMSNorm and adaLN modulation of the
+next sublayer are one kernel: 4646 -> 2627 launches an inference, denoise
+48.9 -> 45.9 ms, outputs bitwise. The ViT's 24 non-causal attentions
+(hd 64, 768 rows over three views) and the LM's 36 causal ones (hd 128, GQA
+32 / 8) move from the exact f32 kernels to `vk_flash_attn_wide` and the new
+`vk_flash_attn_causal` (fp16 Q / K / V in LDS, f32 scores and softmax, the
+`k_flash_attn_d` kernel with a causal flag): vision 22.8 -> 18.9 ms, prefix
+73.1 -> 69.6 ms. `VLA_HIP_VIT_FLASH=0` / `VLA_HIP_LM_FLASH=0` restore the f32
+kernels; XR0 keeps them by default, so its outputs and every other model's
+are bitwise those of the build before (84 of `tests/bitwise.sh`'s 100).
+
+The fp16 attention is not bitwise, so it went through the noise-floor check
+on the 50 recorded RoboCasa requests x 3 noise draws (arm dims 0-5, against
+the PyTorch f32 model):
+
+| build | BF16 vs PyTorch, max\|delta\| mean (worst) | int8 vs PyTorch | vs the build before (BF16) |
+|-------|------------------------------:|----------------:|---------------------------:|
+| f32 attention (`1337bc7`) | 2.0e-3 (2.4e-2) | 2.7e-3 (3.9e-2) | |
+| fp16 ViT attention | 1.6e-3 (1.8e-2) | 2.5e-3 (1.8e-2) | |
+| fp16 ViT + LM attention | 1.5e-3 (9.7e-3) | 2.4e-3 (2.2e-2) | 1.8e-3 (8.9e-3) |
+
+Each step lands as close to the reference or closer, and as far from the
+build before as that build is from the reference; a noise draw moves the arm
+actions by 1.6e-1. The gripper crosses 0 against the reference in none of the
+1500 steps with both changes (one before, int8). Gate worst over the eight
+sets: BF16 cosine 0.9999939, max|delta| 4.7e-3; int8 0.9999892, 6.3e-3.
+The RoboCasa runs below were made on `1337bc7`, before these changes.
+
 ## Roofline
 
 `bench/roofline/roofline.py` on the GGUF (`--views 3 --lang 65`: 257 tokens):
-floor 80.62 ms, vision 11.77, prefix 40.62, denoise 28.22. Measured, 22.93,
-73.78 and 48.92 ms: 1.9x, 1.8x and 1.7x. The prefix's 1.85 TFLOP run at 25
+floor 80.62 ms, vision 11.77, prefix 40.62, denoise 28.22. Measured, 18.74,
+69.61 and 46.23 ms: 1.6x, 1.7x and 1.6x (before the changes above 22.93,
+73.78 and 48.92). The prefix's 1.85 TFLOP run at 25
 TFLOP/s, half the 48.8 the WMMA ceiling gives; XR0's prefix at 148 rows was
 1.3x its floor. The denoise reads the DiT's 1.15 GB once a step at about half
 the DRAM ceiling, XR0's ratio too. A sweep of the existing GEMM switches
@@ -185,7 +229,7 @@ mirror above. The lowest tasks (TurnOffStove 24%, CoffeeSetupMug 32%,
 PnPMicrowaveToCounter 32%) are the ones a quarter of the seeds weighs most
 heavily; the remaining 75 seeds would settle whether the gap is sampling.
 The server answered 169-200 ms a request on average under two clients and
-their rendering (the engine alone: 146 ms), 438-1257 requests a run.
+their rendering (the engine alone then: 146 ms), 438-1257 requests a run.
 
 ### Noise floor on recorded requests
 
