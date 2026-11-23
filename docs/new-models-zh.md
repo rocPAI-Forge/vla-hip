@@ -114,6 +114,10 @@ gate 的参照是 checkpoint 自带的 PyTorch 模型，在 CPU 上用 f32 跑�
 - **闭环评测：** 没有 LIBERO 的 checkpoint。用 RoboCasa v0.2（24 个厨房任务，robosuite 和 MuJoCo；小米的 checkpoint 和客户端，
   官方公布 74.2%，README 写 74.5%）代替 LIBERO：`bench/xr1_robocasa.sh` 用他们未经修改的 `eval_robocasa/main.py` 去连服务端。
   这台机器的网络下不了官方地址的资源；账本里写明了资源来自哪个镜像、怎么核对的。需要的话之后再加 RoboCasa365 和 VLABench。
+- **结果：** 每个任务 25 回合（种子 0-24），24 个任务，两个噪声种子：BF16 为 72.3% 和 70.5%，int8 DiT 为 73.0% 和 69.3%
+  （合并 1200 回合：857 和 854 个成功，71.4% 和 71.2%），官方公布 74.2%：低 2.9 个百分点，是单次运行的 1.6 个标准误，
+  只跑了四分之一的种子，无法区分。在 50 条记录下来的请求上对 PyTorch f32 模型的 noise floor：机械臂 max|delta|
+  BF16 为 2.0e-3、int8 为 2.7e-3，换一次噪声是 1.6e-1。细节和缩减后的范围见 [docs/xr1.md](xr1.md#results)。
 
 ## 5. X-VLA
 

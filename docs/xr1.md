@@ -136,3 +136,73 @@ px frames in 9 ms, a step 12-22 ms, EGL on the same GPU.
 Memory limits the run. Each client process peaks at 5-6 GB (the environment
 alone 4.9 GB) and the engine's weights take 9.3 GB of the same 31 GB, so three
 clients is the most this machine holds without swapping heavily.
+
+### Results
+
+25 episodes per task (start seeds 0-24 of the published protocol's 0-99), 24
+tasks, 600 episodes a run, two noise seeds, BF16 and int8 DiT, 2 client
+processes on one server, 2026-11-22 to 23. The full protocol is 2400 episodes
+a run, about 9 hours here at 2 workers; four runs of it would have taken a day and a half, so a quarter
+of each task's seeds was run (`EPISODES=25`; the rest is `START_SEED=25`).
+
+| run | successes | rate |
+|-----|----------:|-----:|
+| vla-hip BF16, noise seed 0 | 434 / 600 | 72.3% |
+| vla-hip int8 DiT, noise seed 0 | 438 / 600 | 73.0% |
+| vla-hip BF16, noise seed 1 | 423 / 600 | 70.5% |
+| vla-hip int8 DiT, noise seed 1 | 416 / 600 | 69.3% |
+| BF16, both seeds | 857 / 1200 | 71.4% |
+| int8, both seeds | 854 / 1200 | 71.2% |
+| published (Xiaomi, PyTorch, 2400 episodes) | | 74.2% (README 74.5%) |
+
+Per task, successes of 25 (BF16 s0 / s1, int8 s0 / s1):
+
+| task | BF16 | int8 | | task | BF16 | int8 |
+|------|-----:|-----:|-|------|-----:|-----:|
+| CloseDoubleDoor | 24 / 24 | 25 / 24 | | PnPCounterToStove | 17 / 17 | 17 / 17 |
+| CloseDrawer | 23 / 21 | 24 / 21 | | PnPMicrowaveToCounter | 8 / 11 | 10 / 9 |
+| CloseSingleDoor | 25 / 25 | 25 / 25 | | PnPSinkToCounter | 18 / 14 | 18 / 15 |
+| CoffeePressButton | 22 / 19 | 22 / 18 | | PnPStoveToCounter | 14 / 13 | 12 / 13 |
+| CoffeeServeMug | 18 / 18 | 18 / 16 | | TurnOffMicrowave | 25 / 25 | 25 / 24 |
+| CoffeeSetupMug | 8 / 9 | 10 / 8 | | TurnOffSinkFaucet | 23 / 23 | 24 / 24 |
+| OpenDoubleDoor | 23 / 23 | 25 / 20 | | TurnOffStove | 6 / 6 | 3 / 6 |
+| OpenDrawer | 17 / 19 | 18 / 20 | | TurnOnMicrowave | 24 / 23 | 24 / 22 |
+| OpenSingleDoor | 24 / 24 | 24 / 23 | | TurnOnSinkFaucet | 24 / 22 | 25 / 24 |
+| PnPCabToCounter | 16 / 13 | 16 / 13 | | TurnOnStove | 19 / 23 | 19 / 20 |
+| PnPCounterToCab | 12 / 14 | 13 / 14 | | TurnSinkSpout | 25 / 23 | 23 / 23 |
+| PnPCounterToMicrowave | 10 / 4 | 8 / 6 | | PnPCounterToSink | 9 / 10 | 10 / 11 |
+
+What the table does and does not say. Two noise seeds of one engine differ by
+1.8 points (BF16) and 3.7 points (int8), and a 600-episode run carries a
+binomial standard error of about 1.8 points, so BF16 against int8 (0.2
+points pooled) is not a measurable difference. Against the published 74.2%,
+the pooled 71.3% is 2.9 points lower, 1.6 standard errors of one 600-episode
+run: not distinguishable from it on this sample, and not shown to equal it
+either. Three things differ from the published run besides the engine: a
+quarter of its seeds, the noise sequence (the published one draws on a CUDA
+generator, this machine's `torch.randn` ran on the CPU), and the asset
+mirror above. The lowest tasks (TurnOffStove 24%, CoffeeSetupMug 32%,
+PnPMicrowaveToCounter 32%) are the ones a quarter of the seeds weighs most
+heavily; the remaining 75 seeds would settle whether the gap is sampling.
+The server answered 169-200 ms a request on average under two clients and
+their rendering (the engine alone: 146 ms), 438-1257 requests a run.
+
+### Noise floor on recorded requests
+
+`bench/noise_floor.py` on the 50 requests the first run recorded (every 370th,
+real RoboCasa observations: 3 views, 249-261 prompt tokens), three noise
+draws each, arm dims 0 to 5 over the 10-step chunk, against the checkpoint's
+PyTorch model in f32 on the CPU on the same image, text, state and noise:
+
+| comparison | max\|delta\| mean (worst) | mean 1 - cos |
+|------------|--------------------------:|-------------:|
+| vla-hip BF16 vs PyTorch f32 | 2.0e-3 (2.4e-2) | 1.3e-5 |
+| vla-hip int8 vs PyTorch f32 | 2.7e-3 (3.9e-2) | 2.5e-5 |
+| int8 vs BF16 | 2.0e-3 (1.6e-2) | 6.6e-6 |
+| PyTorch f32, noise draw s0 vs s1 | 1.6e-1 (1.0) | 5.9e-2 |
+
+A noise draw moves the arm actions 80 times as far as BF16 does and 59 times
+as far as int8. One int8 chunk reaches 3.9e-2, over the gate's 3e-2 bar for
+the synthetic sets; the mean is 2.7e-3. The gripper (dim 6) crosses 0 against
+the reference in one of the 1500 steps (150 chunks of 10), for BF16 and int8
+alike.

@@ -190,6 +190,13 @@ Ledger: [docs/xr1.md](xr1.md).
   downloadable from this machine's network at the official URL; the ledger
   says which mirror they came from and how they were checked. RoboCasa365 and
   VLABench later if wanted.
+- **Result:** 25 episodes per task (seeds 0-24), 24 tasks, two noise seeds:
+  BF16 72.3% and 70.5%, int8 DiT 73.0% and 69.3% (857 and 854 of 1200
+  pooled, 71.4% and 71.2%) against the published 74.2%: 2.9 points lower,
+  1.6 standard errors of one run, not distinguishable on a quarter of the
+  seeds. Noise floor on 50 recorded requests against the PyTorch f32 model:
+  arm max|delta| 2.0e-3 (BF16) and 2.7e-3 (int8), a noise draw 1.6e-1.
+  Details and the reduced scope in [docs/xr1.md](xr1.md#results).
 
 ## 5. X-VLA
 

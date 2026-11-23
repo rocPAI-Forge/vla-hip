@@ -48,11 +48,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
 
 def run(a):
-    import vla_hip_server as S
-
     files = sorted(Path(a.requests).glob("req_*.bin")) + sorted(Path(a.requests).glob("req_*.npz"))
     if not files:
         sys.exit(f"no req_*.bin or req_*.npz in {a.requests}")
+    S = None
+    if a.oracle or any(f.suffix == ".bin" for f in files):  # vla.cpp's protocol and engine (needs zmq)
+        import vla_hip_server as S
     pb = S.load_pb(a.proto or S.DEFAULT_PROTO) if any(f.suffix == ".bin" for f in files) else None
     if a.xr1_ref:
         import xr1_oracle
@@ -119,7 +120,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="predict every recorded request")
-    r.add_argument("--gguf", required=True)
+    r.add_argument("--gguf")
     r.add_argument("--requests", required=True, metavar="DIR")
     r.add_argument("--out", required=True, metavar="NPZ")
     r.add_argument("--oracle", metavar="LIBVLA", help="vla.cpp's libvla.so (CPU) instead of vla-hip")

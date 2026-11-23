@@ -292,6 +292,24 @@ against Embodied.cpp's CPU):
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
 [VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
 
+Xiaomi-Robotics-1 has no LIBERO checkpoint; its closed loop is RoboCasa v0.2
+(24 kitchen tasks, Xiaomi's checkpoint and client through
+`python/xr1_server.py`, `bench/xr1_robocasa.sh`). A quarter of the published
+protocol's seeds (25 episodes per task, 600 a run), two noise seeds, against
+the published 74.2% of 2400 episodes on PyTorch; there is no same-harness
+CPU column, since the PyTorch model takes 3 s a step here:
+
+| model | benchmark | vla-hip BF16 | vla-hip int8 | published |
+|-------|-----------|-------------:|-------------:|----------:|
+| Xiaomi-Robotics-1 | RoboCasa v0.2, 24 tasks, seed 0 | 72.3% | 73.0% | 74.2% |
+| Xiaomi-Robotics-1 | RoboCasa v0.2, 24 tasks, seed 1 | 70.5% | 69.3% | |
+
+The 2.9-point gap to the published rate is 1.6 standard errors of a
+600-episode run; the sample does not separate them
+([docs/xr1.md](docs/xr1.md#results)). On 50 recorded real requests the arm
+actions differ from the PyTorch f32 model by 2.0e-3 (BF16) and 2.7e-3 (int8)
+on average, a noise draw by 1.6e-1: 80x and 59x.
+
 - Architecture and workflow as of 2026-11-05 (layers, load and predict flow, the four models' data flow, evaluation and simulation, review notes; in Chinese): [PDF](docs/architecture/vla-hip-architecture-2026-11-05.pdf) / [HTML](docs/architecture/vla-hip-architecture-2026-11-05.html); it and the performance reports are Cursor canvases in `docs/canvas`, rendered with `tools/canvas_export/export.sh`
 - Performance history: every recorded `bench/ab.sh` session and vla.cpp's CPU and ROCm numbers (`bench/vlacpp.sh`), one row per number in `docs/perf/history.csv` (other platforms in `docs/perf/external.csv`): [docs/perf/history.md](docs/perf/history.md)
 - v0.2.x speed-up plan, one model per patch release, with estimated targets and progress (in Chinese): [docs/perf/targets-v0.2.x.md](docs/perf/targets-v0.2.x.md)
