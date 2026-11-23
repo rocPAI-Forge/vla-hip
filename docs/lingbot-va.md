@@ -79,10 +79,18 @@ Embodied.cpp's own engine cannot be the reference on this machine: its CPU
 build has no VAE encoder (CUDA-only) and refuses the official-order runtime
 KV self-attention without its CUDA kernels.
 
-On task 0 of LIBERO-10 (3 chunks, 16 CPU threads, Ryzen AI Max+ 395) a predict
-takes 41-45 s (21 video steps at about 1 s, 51 action steps at 0.45 s) and a
-cache update 2 s. The actions are well formed (gripper -1, arm deltas within
-the quantile range).
+On LIBERO-10 (16 CPU threads, Ryzen AI Max+ 395) a predict takes 41-45 s
+(21 video steps at about 1 s, 51 action steps at 0.45 s) and a cache update
+2 s. The actions are well formed (gripper -1, arm deltas within the quantile
+range). Recorded for the gate so far: tasks 0-7, episode 0, three chunks
+each (six requests: three predicts, three cache updates), noise seed = task,
+in `outputs/lingbot/ref_libero10_t<task>`:
+
+```bash
+PYTHONPATH=.cache/lingbot-pydeps MUJOCO_GL=egl .cache/libero/.venv/bin/python \
+    python/lingbot_reference.py session --task 3 --noise-seed 3 --chunks 3 \
+    --t5 outputs/lingbot/t5 --out outputs/lingbot/ref_libero10_t3
+```
 
 ## Plan
 
