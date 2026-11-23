@@ -96,6 +96,7 @@ struct xr0_model {
      * forces it.
      */
     int vit_flash;
+    int lm_flash; /* LM causal attention the same way (vk_flash_attn_causal); VLA_HIP_LM_FLASH */
     char kp[8];  /* GGUF key prefix and mmproj name: xr0 | xr1 */
     int post_norms; /* DiT norms after both residual adds (XR0) */
     int adp, sp, aout_mid, aout_midp; /* action / state / head-middle widths padded to 32 */
@@ -364,6 +365,9 @@ static void attn(xr0_model *m, const float *q, int q_ld, const float *k, int k_l
         !vk_flash_attn_wide(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, batch, zq,
                             zk, (int64_t)T * ow, 1, NULL, 0, m->stream))
         return;
+    if (m->lm_flash && causal && hd == 128 && batch == 1 && T == S &&
+        !vk_flash_attn_causal(q, q_ld, k, k_ld, v, v_ld, out, ow, T, Hq, Hkv, hd, scale, m->stream))
+        return;
     if (!vk_attn_f32(q, q_ld, k, k_ld, v, v_ld, out, ow, T, S, Hq, Hkv, hd, scale, causal, batch,
                      zq, zk, (int64_t)T * ow, m->stream))
         return;
@@ -586,6 +590,8 @@ static void load_config(xr0_model *m) {
     m->expert_i8 = q8 && *q8 && *q8 != '0';
     const char *vf = getenv("VLA_HIP_VIT_FLASH");
     m->vit_flash = vf && *vf ? *vf != '0' : !strcmp(m->kp, "xr1");
+    const char *lf = getenv("VLA_HIP_LM_FLASH");
+    m->lm_flash = lf && *lf ? *lf != '0' : !strcmp(m->kp, "xr1");
     m->dt = 1.0f / (float)m->steps;
     if (m->vit_hd * m->vit_heads != m->vit_h || m->grid * m->patch != m->side ||
         m->grid % m->merge || m->side % (m->patch * m->merge) ||

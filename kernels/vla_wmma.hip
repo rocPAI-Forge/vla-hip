@@ -1477,9 +1477,10 @@ __device__ __forceinline__ uint2 f4_to_h4(float4 f) {
  * k, v at (h / hdiv) * DR; gridDim.z copies are offset by zq / zk / zo.
  * nsplit > 1 splits S across blocks (blockIdx.x = row block * nsplit + split):
  * each writes its unnormalised f32 O and (max, sum) per row to ws for
- * k_flash_combine. DR % 4 == 0 and 16-byte aligned k / v rows.
+ * k_flash_combine. DR % 4 == 0 and 16-byte aligned k / v rows. CAUSAL: query row r
+ * sees keys 0..r (nsplit 1).
  */
-template <int D, int DR, int BK, int WAVES>
+template <int D, int DR, int BK, int WAVES, bool CAUSAL = false>
 __global__ void __launch_bounds__(WAVES * 32)
 k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ k, int k_ld,
                const float *__restrict__ v, int v_ld, uint16_t *__restrict__ out, int out_ld,
@@ -1497,7 +1498,8 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
     const int rb = blockIdx.x / nsplit, sp_i = blockIdx.x % nsplit;
     const int q0 = (rb * WAVES + wave) * 16;
     const int s_per = ((S + nsplit - 1) / nsplit + BK - 1) / BK * BK;
-    const int s_beg = sp_i * s_per, s_end = min(S, s_beg + s_per);
+    const int s_beg = sp_i * s_per;
+    const int s_end = CAUSAL ? min(S, (rb + 1) * WAVES * 16) : min(S, s_beg + s_per);
     q += blockIdx.z * zq + h * DR;
     k += blockIdx.z * zk + hk * DR;
     v += blockIdx.z * zk + hk * DR;
@@ -1615,7 +1617,7 @@ k_flash_attn_d(const float *__restrict__ q, int q_ld, const float *__restrict__ 
 #pragma unroll
             for (int t = 0; t < BK / 16; ++t) {
                 const int g = k0 + t * 16 + col;
-                sc[t] = g < s_end ? fs[t][i] * scale : -INFINITY;
+                sc[t] = g < s_end && (!CAUSAL || g <= q0 + prow) ? fs[t][i] * scale : -INFINITY;
                 mx = fmaxf(mx, sc[t]);
             }
 #pragma unroll
@@ -3120,6 +3122,25 @@ extern "C" int vk_flash_attn_wide(const float *q, int q_ld, const float *k, int 
     (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
     (void)T; (void)S; (void)Hq; (void)Hkv; (void)head_dim; (void)scale; (void)batch; (void)zq;
     (void)zk; (void)zo; (void)og; (void)ws; (void)ws_floats; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_flash_attn_causal(const float *q, int q_ld, const float *k, int k_ld,
+                                    const float *v, int v_ld, uint16_t *out, int out_ld, int T,
+                                    int Hq, int Hkv, int head_dim, float scale, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (head_dim != 128 || Hkv < 1 || Hq % Hkv || q_ld % 4 || k_ld % 4 || v_ld % 4 ||
+        ((uintptr_t)q & 15) || ((uintptr_t)k & 15) || ((uintptr_t)v & 15))
+        return -1;
+    dim3 grid((T + 63) / 64, Hq, 1);
+    k_flash_attn_d<128, 128, 32, 4, true><<<grid, 128, 0, s>>>(q, q_ld, k, k_ld, v, v_ld, out,
+                                                               out_ld, T, T, Hq / Hkv, scale, 0,
+                                                               0, 0, 1, NULL, 1);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)q; (void)q_ld; (void)k; (void)k_ld; (void)v; (void)v_ld; (void)out; (void)out_ld;
+    (void)T; (void)Hq; (void)Hkv; (void)head_dim; (void)scale; (void)s;
     return -1;
 #endif
 }

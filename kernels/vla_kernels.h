@@ -478,6 +478,11 @@ int vk_flash_attn16(const uint16_t *q, int q_ld, const uint16_t *k, int k_ld, co
                     int v_ld, uint16_t *out, int out_ld, int T, int S, int heads, float scale,
                     int batch, int64_t zq, int64_t zk, int64_t zo, hipStream_t s);
 
+/* causal flash attention (fp16 q / k / v, f32 softmax), head dim 128, GQA; 0 or -1 */
+int vk_flash_attn_causal(const float *q, int q_ld, const float *k, int k_ld, const float *v,
+                         int v_ld, uint16_t *out, int out_ld, int T, int Hq, int Hkv, int head_dim,
+                         float scale, hipStream_t s);
+
 /*
  * Unmasked flash attention for head dims 256 and 72 (fp16 WMMA, f32 softmax)
  * with bf16 output; head h uses k / v head h / (Hq / Hkv). Strides as
