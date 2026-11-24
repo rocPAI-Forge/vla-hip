@@ -140,7 +140,7 @@ max|delta| 7.9e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
 - **Tokenizer:** `vla_hip.Xr0Tokenizer` in `python/vla_hip.py`, next to the
   pi0.5 tokenizer. Qwen chat template, one `<|image_pad|>` per merged 2x2
   patch (LIBERO's 256 px: 64 per view).
-- **Ledger:** [docs/xr0.md](xr0.md). BF16 p50 85.9 ms, int8 DiT 79.2 ms, against Embodied.cpp CPU 1174.7 ms. Floor 56.4 ms; the LM read is already near it, so this pass does not change kernels. LIBERO, 200 episodes per suite and run on 2026-11-20, two noise seeds plus Embodied.cpp's CPU engine through the same client: BF16 785 and 782 of 800, int8 DiT 778 and 779, CPU 783; per suite in [docs/xr0.md](xr0.md#libero).
+- **Ledger:** [docs/xr0.md](xr0.md). BF16 p50 84.5 ms, int8 DiT 78.5 ms, against Embodied.cpp CPU 1174.7 ms. Floor 56.4 ms; the LM read is already near it, so this pass does not change kernels. LIBERO, 200 episodes per suite and run on 2026-11-20, two noise seeds plus Embodied.cpp's CPU engine through the same client: BF16 785 and 782 of 800, int8 DiT 778 and 779, CPU 783; per suite in [docs/xr0.md](xr0.md#libero).
 - **LIBERO:** `python/xr0_libero.py`, launched by `ARCH=xr0 bench/libero.sh`.
   vla.cpp's client has no xr0 arch, so this process renders the suite, builds
   the prompt and calls the engine. Native 256 px, both views rotated 180

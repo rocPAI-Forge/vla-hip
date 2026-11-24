@@ -89,7 +89,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 
 - **分词：** `python/vla_hip.py` 里的 `vla_hip.Xr0Tokenizer`，放在 pi0.5 的分词器旁边。Qwen 对话模板，每个 2x2 合并后的 patch 一个 `<|image_pad|>`（LIBERO 的 256 px：每个视角 64 个）。
 - **int8：** 只量化 DiT 的 GEMM，W8A16。LM 保持 BF16。
-- **账本：** [docs/xr0.md](xr0.md)。BF16 p50 85.9 ms，int8 DiT 79.2 ms，Embodied.cpp CPU 1174.7 ms。下限 56.4 ms，LM 的权重读取已经接近带宽屋顶，这一轮不改内核。LIBERO 每个 suite 每次 200 回合，2026-11-20，两个噪声种子外加同一客户端下 Embodied.cpp 的 CPU 引擎：BF16 是 785 和 782（共 800），int8 DiT 是 778 和 779，CPU 是 783；各 suite 的数在 [docs/xr0.md](xr0.md#libero)。
+- **账本：** [docs/xr0.md](xr0.md)。BF16 p50 84.5 ms，int8 DiT 78.5 ms，Embodied.cpp CPU 1174.7 ms。下限 56.4 ms，LM 的权重读取已经接近带宽屋顶，这一轮不改内核。LIBERO 每个 suite 每次 200 回合，2026-11-20，两个噪声种子外加同一客户端下 Embodied.cpp 的 CPU 引擎：BF16 是 785 和 782（共 800），int8 DiT 是 778 和 779，CPU 是 783；各 suite 的数在 [docs/xr0.md](xr0.md#libero)。
 - **LIBERO：** `python/xr0_libero.py`，由 `ARCH=xr0 bench/libero.sh` 启动。vla.cpp 的客户端没有 xr0，所以这个进程自己渲染、组 prompt、调引擎。原始分辨率 256 px，两路相机各转 180°，相对控制，30 步动作块执行 10 步，步数上限用官方评测（spatial 220、object 280、goal 300、libero_10 520）。初始噪声是 bf16 的 torch Philox，这台机器的 torch 有 CUDA 就用 CUDA，否则用 CPU，因此 CPU 版 torch 对不上公布的 CUDA 种子成功率。`--noise-seed N` 是第二个种子，`--oracle` 让同一个客户端调用 Embodied.cpp 的 CPU 引擎（`tools/xr0_oracle.cpp`），`--record DIR` 保存请求给 `bench/noise_floor.py` 用。
 
 ## 4. Xiaomi-Robotics-1

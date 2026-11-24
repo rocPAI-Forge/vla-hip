@@ -146,13 +146,13 @@ ledgers [docs/turbovla.md](docs/turbovla.md), [docs/vla-adapter.md](docs/vla-ada
 | TurboVLA | 2 | 123.0 ms | 33.9 ms | 10.8 ms | n/a | 11.4x / n/a | 3.1x / n/a |
 | VLA-Adapter | 1 | 480.7 ms | 83.7 ms | 39.5 ms | n/a | 12.2x / n/a | 2.1x / n/a |
 | VLA-Adapter | 2 | 935.9 ms | 153.8 ms | 64.2 ms | n/a | 14.6x / n/a | 2.4x / n/a |
-| Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 85.9 ms | 79.2 ms | 13.7x / 14.8x | n/a |
+| Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 84.5 ms | 78.5 ms | 13.9x / 15.0x | n/a |
 | Xiaomi-Robotics-1 | 3 | 3089.2 ms | n/a | 135.1 ms | 121.1 ms | 22.9x / 25.5x | n/a |
 
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
 2026-11-20, Embodied.cpp `156bed1`. vla-hip is the p50 from `bench/ab.sh`
-session `outputs/ab/20261122-104413.log` (clean tree, 2026-11-22). int8 there is the DiT only.
+session `outputs/ab/20261124-141356.log` (clean tree, 2026-11-24). int8 there is the DiT only.
 Xiaomi-Robotics-1's CPU column is the checkpoint's own PyTorch model in f32
 (neither vla.cpp nor Embodied.cpp has it; its bf16 CPU time is 848.9 ms, 6.3x /
 7.0x), median of 3 predicts on 3 views and 257 tokens, 2026-11-22; vla-hip is

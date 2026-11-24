@@ -31,6 +31,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-22 | `v0.3.4-21-g8522781` | 7.2.1 | 3 | `outputs/ab/20261122-114350.log` |
 | 2026-11-23 | `v0.3.4-27-gf8aa9a6` | 7.2.1 | 3 | `outputs/ab/20261123-091254.log` |
 | 2026-11-23 | `v0.3.4-28-gbc947b7` | 7.2.1 | 3 | `outputs/ab/20261123-094441.log` |
+| 2026-11-24 | `v0.3.4-29-g6e56c4f` | 7.2.1 | 3 | `outputs/ab/20261124-141356.log` |
 
 ## SmolVLA
 
@@ -252,10 +253,10 @@ Phases, 2026-11-18 v0.3.4-7-g08b5c83 (eager, events at the phase boundaries):
 
 ## Xiaomi-Robotics-0
 
-| workload | precision | 2026-11-22 v0.3.4-15-g811cd39 | change |
-|----------|-----------|------:|-------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.85 |  |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.23 |  |
+| workload | precision | 2026-11-22 v0.3.4-15-g811cd39 | 2026-11-24 v0.3.4-29-g6e56c4f | change |
+|----------|-----------|------:|------:|-------:|
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.85 | 84.47 | -1.6% |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.23 | 78.48 | -0.9% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -265,12 +266,12 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | vision | 301.3 | 2026-11-20 | `156bed1` | xr0-parity one predict, median of 3 |
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | prefix+denoise | 868.0 | 2026-11-20 | `156bed1` | xr0-parity inference field (LM + DiT), median of 3 |
 
-Phases, 2026-11-22 v0.3.4-15-g811cd39 (eager, events at the phase boundaries):
+Phases, 2026-11-24 v0.3.4-29-g6e56c4f (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 15.38 | 46.12 | 24.48 |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 15.38 | 46.21 | 17.86 |
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 14.83 | 46.12 | 23.17 |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 14.84 | 46.84 | 16.69 |
 
 ## Xiaomi-Robotics-1
 
