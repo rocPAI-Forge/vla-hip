@@ -20,6 +20,7 @@
 #define LB_DH     128
 #define LB_HALF   64            /* rotary pairs per head */
 #define LB_FFN    14336
+#define LB_LDU    (LB_FFN + 64) /* padded row stride of ffn_down and the FFN activations */
 #define LB_NL     30
 #define LB_TXT    512
 #define LB_TDIM   4096
@@ -157,6 +158,24 @@ static uint16_t *upw(lingbot *m, const char *name, size_t n) {
     return (uint16_t *)d;
 }
 
+/* A [rows][cols] weight stored with row stride ld (rows 4 KB apart alias DRAM channels). */
+static uint16_t *upw_ld(lingbot *m, const char *name, int rows, int cols, int ld) {
+    const gguf_tensor *t = gguf_find(&m->g, name);
+    if (!t || t->type != GGUF_T_BF16 || gguf_nelem(t) != (int64_t)rows * cols) {
+        fprintf(stderr, "lingbot: tensor %s missing or not bf16 [%d][%d]\n", name, rows, cols);
+        return NULL;
+    }
+    void *d = NULL;
+    if (!dalloc(&d, (size_t)rows * ld * 2)) return NULL;
+    if (hipMemcpy2D(d, (size_t)ld * 2, t->data, (size_t)cols * 2, (size_t)cols * 2, rows,
+                    hipMemcpyHostToDevice) != hipSuccess) {
+        fprintf(stderr, "lingbot: upload of %s failed\n", name);
+        hipFree(d);
+        return NULL;
+    }
+    return (uint16_t *)d;
+}
+
 static uint16_t *upwi(lingbot *m, const char *fmt, int i, size_t n) {
     char nm[256];
     snprintf(nm, sizeof nm, fmt, i);
@@ -276,7 +295,11 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         LD(b->ckn, upwi(m, "wvm.blk.%d.cross_attn.k_norm.weight", l, D));
         LD(b->uw, upwi(m, "wvm.blk.%d.ffn_up.weight", l, F * D));
         LD(b->ub, upwi(m, "wvm.blk.%d.ffn_up.bias", l, F));
-        LD(b->dw, upwi(m, "wvm.blk.%d.ffn_down.weight", l, D * F));
+        {
+            char nm[96];
+            snprintf(nm, sizeof nm, "wvm.blk.%d.ffn_down.weight", l);
+            LD(b->dw, upw_ld(m, nm, LB_D, LB_FFN, LB_LDU));
+        }
         LD(b->db, upwi(m, "wvm.blk.%d.ffn_down.bias", l, D));
         if (!dalloc(&b->tk, (size_t)2 * LB_TXT * D * 2)) goto fail;
         if (!dalloc(&b->tv, (size_t)2 * LB_TXT * D * 2)) goto fail;
@@ -287,7 +310,7 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         size_t R = LB_MAXR, T = 2 * LB_TXT;
         if (!dalloc(&m->din, R * D * 2) || !dalloc(&m->h, R * D * 2) || !dalloc(&m->n1, R * D * 2) ||
             !dalloc(&m->q, R * D * 2) || !dalloc(&m->k, R * D * 2) || !dalloc(&m->v, R * D * 2) ||
-            !dalloc(&m->ao, R * D * 2) || !dalloc(&m->a, R * D * 2) || !dalloc(&m->u, R * F * 2) ||
+            !dalloc(&m->ao, R * D * 2) || !dalloc(&m->a, R * D * 2) || !dalloc(&m->u, R * LB_LDU * 2) ||
             !dalloc(&m->nout, R * D * 2) || !dalloc(&m->tmpo, R * D * 2) || !dalloc(&m->tmpT, T * D * 2) ||
             !dalloc(&m->text_in, T * LB_TDIM * 2) || !dalloc(&m->th1, T * D * 2) ||
             !dalloc(&m->text_h, T * D * 2))
@@ -349,18 +372,29 @@ fail:
 
 int lingbot_frame_st(const lingbot *m) { return m->st; }
 
-/* ---- linear layers: Y = act(X W^T + b), W [out][in] row-major (torch layout) ---- */
-static int lin(lingbot *m, const uint16_t *W, const uint16_t *b, const uint16_t *X, int M, int in,
-               int out, int act, uint16_t *Y) {
+/* ---- linear layers: Y = act(X W^T + b), W [out][in] row-major (torch layout), row
+ * strides ldw / ldx / ldy; WMMA kernels, hipBLAS only where in is not a multiple of 32 ---- */
+static int lin_ld(lingbot *m, const uint16_t *W, int ldw, const uint16_t *b, const uint16_t *X,
+                  int ldx, int M, int in, int out, int act, uint16_t *Y, int ldy) {
+    if (wam_gemm_ld(W, ldw, X, ldx, b, Y, ldy, M, in, out, act, 0) == 0) return 0;
+    if (ldy != out) {
+        fprintf(stderr, "lingbot: no GEMM for in %d with a strided output\n", in);
+        return -1;
+    }
     const float alpha = 1.0f, beta = 0.0f;
-    if (hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, M, in, &alpha, W, HIP_R_16BF, in, X,
-                      HIP_R_16BF, in, &beta, m->acc, HIP_R_32F, out, HIPBLAS_COMPUTE_32F,
+    if (hipblasGemmEx(m->blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, M, in, &alpha, W, HIP_R_16BF, ldw, X,
+                      HIP_R_16BF, ldx, &beta, m->acc, HIP_R_32F, out, HIPBLAS_COMPUTE_32F,
                       HIPBLAS_GEMM_DEFAULT) != HIPBLAS_STATUS_SUCCESS) {
         fprintf(stderr, "lingbot: hipblasGemmEx failed (M %d in %d out %d)\n", M, in, out);
         return -1;
     }
     wam_bias_act(m->acc, b, Y, M, out, act, 0);
     return 0;
+}
+
+static int lin(lingbot *m, const uint16_t *W, const uint16_t *b, const uint16_t *X, int M, int in,
+               int out, int act, uint16_t *Y) {
+    return lin_ld(m, W, in, b, X, in, M, in, out, act, Y, out);
 }
 
 /* ---- timestep embedding: temb [F][D] (bf16) and the block modulation tp [F][6][D] ---- */
@@ -597,8 +631,8 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         wam_residual_add(m->h, m->a, R * D, 0);
         /* feed-forward */
         wam_ln_adaln(m->h, m->n1, b->sst, m->tp, R, N, tpf, 4, 3, D, 0);
-        if (lin(m, b->uw, b->ub, m->n1, R, D, LB_FFN, 1, m->u)) return -1;
-        if (lin(m, b->dw, b->db, m->u, R, LB_FFN, D, 0, m->a)) return -1;
+        if (lin_ld(m, b->uw, D, b->ub, m->n1, D, R, D, LB_FFN, 1, m->u, LB_LDU)) return -1;
+        if (lin_ld(m, b->dw, LB_LDU, b->db, m->u, LB_LDU, R, LB_FFN, D, 0, m->a, D)) return -1;
         if (l == 0) dump_bf16("b0_ffn", m->a, (size_t)R * D);
         wam_residual_gate(m->h, m->a, b->sst, m->tp, R, N, tpf, 5, D, 0);
         if (g_dump) {

@@ -79,6 +79,12 @@ src/%.o: src/%.c
 kernels/%.o: kernels/%.hip
 	$(HIPCC) $(HIPFLAGS) -c -o $@ $<
 
+tests/bench_wam_gemm.o: tests/bench_wam_gemm.hip
+	$(HIPCC) $(HIPFLAGS) -c -o $@ $<
+
+tests/bench_wam_gemm: tests/bench_wam_gemm.o kernels/wam.o
+	$(HIPCC) -o $@ $^ $(LDLIBS)
+
 tests/test_kernels.o: tests/test_kernels.hip
 	$(HIPCC) $(HIPFLAGS) -c -o $@ $<
 
@@ -107,7 +113,7 @@ bench/gpu_keepalive: bench/gpu_keepalive.hip
 	$(HIPCC) -std=c++17 -O2 -Wall --offload-arch=$(HIP_ARCH) -o $@ $<
 
 clean:
-	rm -f vla-hip lingbot-hip vla-oracle vla-oracle-rocm libvla_hip.so libxr0_oracle.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+	rm -f vla-hip lingbot-hip vla-oracle vla-oracle-rocm libvla_hip.so libxr0_oracle.so tests/test_kernels tests/bench_wam_gemm src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
 		tests/*.o tests/*.d bench/gpu_keepalive
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

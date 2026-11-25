@@ -57,6 +57,16 @@ void wam_scatter_rows(const uint16_t *src, uint16_t *pool, const int *slots, int
 void wam_gather_rows(const uint16_t *pool, const int *valid, uint16_t *dst, int B, int L, int cap,
                      int D, hipStream_t s);
 
+/* Y[T][N] = act(bf16(X[T][K] W[N][K]^T + bias)) on WMMA, bf16 out (act as wam_bias_act).
+ * Returns -1 (nothing launched) when K is not a multiple of 32. */
+int wam_gemm(const uint16_t *W, const uint16_t *X, const uint16_t *bias, uint16_t *Y, int T, int K,
+             int N, int act, hipStream_t s);
+
+/* wam_gemm with row strides (elements): rows 4 KB apart alias DRAM channels, so the
+ * K = 14336 operands are kept with padded rows. */
+int wam_gemm_ld(const uint16_t *W, int ldw, const uint16_t *X, int ldx, const uint16_t *bias,
+                uint16_t *Y, int ldy, int T, int K, int N, int act, hipStream_t s);
+
 /* dst = bf16(src) for n values. */
 void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s);
 

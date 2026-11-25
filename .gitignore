@@ -28,3 +28,4 @@ lingbot-hip
 /bench/gpu_keepalive
 .DS_Store
 /MUJOCO_LOG.TXT
+/tests/bench_wam_gemm
