@@ -2,7 +2,6 @@
  * PyTorch bf16 model: a rounding wherever a tensor is materialised in bf16,
  * f32 in between. */
 #include <hip/hip_runtime.h>
-#include <hipblas/hipblas.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,11 +210,12 @@ __global__ void k_gather_rows(const uint16_t *pool, const int *valid, uint16_t *
  * WAM_KVB with a running max m_j; the block's exp(s * scale - m_j) rounded to bf16 for the
  * P V GEMM, its f32 sum and m_j kept in stat ([H N][WAM_MAXB] each, max then sum). */
 __global__ void k_softmax_flash(const float *S, uint16_t *P, float *stat_m, float *stat_s, int L,
-                                float scale) {
+                                int Lp, float scale) {
     __shared__ float red[BS];
     size_t row = blockIdx.x; /* (h, n) */
     const float *sr = S + row * L;
-    uint16_t *pr = P + row * L;
+    uint16_t *pr = P + row * Lp;
+    for (int l = L + threadIdx.x; l < Lp; l += BS) pr[l] = 0; /* the P V GEMM reads 16-k steps */
     float m_prev = -INFINITY;
     int nb = (L + WAM_KVB - 1) / WAM_KVB;
     for (int j = 0; j < nb; j++) {
@@ -494,6 +494,136 @@ k_wam_gemm_stream(const uint16_t *__restrict__ W, int ldw, const uint16_t *__res
     }
 }
 
+/* ---- attention GEMMs on WMMA (operands straight from global / L2) ---- */
+
+/* S[h][n][l] = sum_d Q[n][h DH + d] K[l][h DH + d]. A wave owns 16 rows by 64 keys: the Q
+ * rows' 8 operands are loaded once, each key tile's 8 are loaded before the previous tile's
+ * MMAs run. */
+template <int NW>
+__global__ void __launch_bounds__(NW * 32)
+k_attn_qk(const uint16_t *__restrict__ Q, const uint16_t *__restrict__ K, float *__restrict__ S,
+          int N, int L, int D) {
+    constexpr int FT = 4;
+    const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.z, n0 = blockIdx.y * 16, l0 = (blockIdx.x * NW + wave) * 16 * FT;
+    if (l0 >= L) return;
+    const int half = (lane >> 4) * 8, r = lane & 15;
+    const uint16_t *qp = Q + (size_t)min(n0 + r, N - 1) * D + h * DH + half;
+    v4u qa[DH / 16];
+#pragma unroll
+    for (int k = 0; k < DH / 16; ++k) qa[k] = *reinterpret_cast<const v4u *>(qp + 16 * k);
+    v4u kb[2][DH / 16];
+    auto load_k = [&](int t, v4u *dst) {
+        const uint16_t *kp = K + (size_t)min(l0 + 16 * t + r, L - 1) * D + h * DH + half;
+#pragma unroll
+        for (int k = 0; k < DH / 16; ++k) dst[k] = *reinterpret_cast<const v4u *>(kp + 16 * k);
+    };
+    load_k(0, kb[0]);
+#pragma unroll
+    for (int t = 0; t < FT; ++t) {
+        if (t + 1 < FT) load_k(t + 1, kb[(t + 1) & 1]);
+        v8f acc = (v8f){};
+#pragma unroll
+        for (int k = 0; k < DH / 16; ++k)
+            acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(wam_x16(qa[k]), wam_x16(kb[t & 1][k]), acc);
+        const int l = l0 + 16 * t + r;
+        if (l < L) {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int n = n0 + 2 * e + (lane >> 4);
+                if (n < N) S[((size_t)h * N + n) * L + l] = acc[e];
+            }
+        }
+    }
+}
+
+/* O_j[n][h DH + d] = sum_{l in key block j} P[h][n][l] VT[h DH + d][l], f32, for every block
+ * j at once (blockIdx.z = j H + h). 16 waves: 4 value groups of 32 by KS = 4 key slices; a
+ * wave keeps 2 accumulators sharing the P operand and loads the next k step before this
+ * step's MMAs; the slices are summed in order through LDS. P rows have stride Lp; P and
+ * VT are zero in [L, Lp). */
+__global__ void __launch_bounds__(512)
+k_attn_pv(const uint16_t *__restrict__ P, const uint16_t *__restrict__ VT, float *__restrict__ O,
+          int N, int L, int Lp, int D, int H) {
+    constexpr int FD = 2, KS = 4;
+    __shared__ float red[KS][16][DH];
+    const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int dg = wave & 3, ks = wave >> 2;
+    const int h = blockIdx.z % H, j = blockIdx.z / H;
+    const int n0 = blockIdx.y * 16, d0 = dg * 16 * FD;
+    const int lo = j * WAM_KVB, kb = (min(L, lo + WAM_KVB) - lo + 15) & ~15;
+    const int steps = kb / 16, per = (steps + KS - 1) / KS;
+    const int k_begin = min(steps, ks * per) * 16, k_end = min(steps, (ks + 1) * per) * 16;
+    const int half = (lane >> 4) * 8, r = lane & 15;
+    const uint16_t *pp = P + ((size_t)h * N + min(n0 + r, N - 1)) * Lp + lo + half;
+    const uint16_t *vp[FD];
+#pragma unroll
+    for (int f = 0; f < FD; ++f) vp[f] = VT + (size_t)(h * DH + d0 + 16 * f + r) * Lp + lo + half;
+    v8f acc[FD];
+#pragma unroll
+    for (int f = 0; f < FD; ++f) acc[f] = (v8f){};
+    v4u pa[2], vb[2][FD];
+    if (k_begin < k_end) {
+        pa[0] = *reinterpret_cast<const v4u *>(pp + k_begin);
+#pragma unroll
+        for (int f = 0; f < FD; ++f) vb[0][f] = *reinterpret_cast<const v4u *>(vp[f] + k_begin);
+    }
+    for (int k = k_begin, c = 0; k < k_end; k += 16, c ^= 1) {
+        if (k + 16 < k_end) {
+            pa[c ^ 1] = *reinterpret_cast<const v4u *>(pp + k + 16);
+#pragma unroll
+            for (int f = 0; f < FD; ++f) vb[c ^ 1][f] = *reinterpret_cast<const v4u *>(vp[f] + k + 16);
+        }
+        const v16s a = wam_x16(pa[c]);
+#pragma unroll
+        for (int f = 0; f < FD; ++f)
+            acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, wam_x16(vb[c][f]), acc[f]);
+    }
+#pragma unroll
+    for (int f = 0; f < FD; ++f)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) red[ks][2 * e + (lane >> 4)][d0 + 16 * f + r] = acc[f][e];
+    __syncthreads();
+    float *oj = O + (size_t)j * N * D;
+    for (int idx = threadIdx.x; idx < 16 * DH; idx += 512) {
+        const int rr = idx / DH, d = idx % DH, n = n0 + rr;
+        if (n >= N) continue;
+        float sum = red[0][rr][d];
+#pragma unroll
+        for (int w = 1; w < KS; ++w) sum += red[w][rr][d];
+        oj[(size_t)n * D + h * DH + d] = sum;
+    }
+}
+
+/* VT[b][c][l] = pool[b][valid[l]][c] for l < L, 0 for L <= l < Lp (32 x 32 tiles via LDS). */
+__global__ void k_gather_vt(const uint16_t *__restrict__ pool, const int *__restrict__ valid,
+                            uint16_t *__restrict__ VT, int L, int Lp, int cap, int D) {
+    __shared__ uint16_t tile[32][33];
+    const int b = blockIdx.z, l0 = blockIdx.x * 32, c0 = blockIdx.y * 32;
+    const int tx = threadIdx.x, ty = threadIdx.y; /* 32 x 8 */
+    for (int i = ty; i < 32; i += 8) {
+        const int l = l0 + i;
+        tile[i][tx] = l < L ? pool[((size_t)b * cap + valid[l]) * D + c0 + tx] : 0;
+    }
+    __syncthreads();
+    for (int i = ty; i < 32; i += 8) {
+        const int l = l0 + tx;
+        if (l < Lp) VT[((size_t)b * D + c0 + i) * Lp + l] = tile[tx][i];
+    }
+}
+
+/* VT[c][l] = V[l][c] for a [L][D] matrix (the prompt's values, once per episode). */
+__global__ void k_transpose(const uint16_t *__restrict__ V, uint16_t *__restrict__ VT, int L, int D) {
+    __shared__ uint16_t tile[32][33];
+    const int l0 = blockIdx.x * 32, c0 = blockIdx.y * 32;
+    const int tx = threadIdx.x, ty = threadIdx.y;
+    for (int i = ty; i < 32; i += 8)
+        if (l0 + i < L) tile[i][tx] = V[(size_t)(l0 + i) * D + c0 + tx];
+    __syncthreads();
+    for (int i = ty; i < 32; i += 8)
+        if (l0 + tx < L) VT[(size_t)(c0 + i) * L + l0 + tx] = tile[tx][i];
+}
+
 /* Sums the split-K partials in z order, then bias and activation as k_wam_gemm. */
 __global__ void k_wam_splitk(const float *__restrict__ ws, int nz, const uint16_t *__restrict__ bias,
                              uint16_t *__restrict__ Y, int ldy, int T, int N, int act) {
@@ -511,14 +641,6 @@ __global__ void k_wam_splitk(const float *__restrict__ ws, int nz, const uint16_
     Y[(i / N) * ldy + i % N] = fbv(v);
 }
 
-#define CHECK_BLAS_W(x)                                                                 \
-    do {                                                                                \
-        hipblasStatus_t _st = (x);                                                      \
-        if (_st != HIPBLAS_STATUS_SUCCESS) {                                            \
-            fprintf(stderr, "%s:%d: hipBLAS error %d\n", __FILE__, __LINE__, (int)_st); \
-            return -1;                                                                  \
-        }                                                                               \
-    } while (0)
 
 extern "C" {
 
@@ -623,32 +745,30 @@ int wam_gemm(const uint16_t *W, const uint16_t *X, const uint16_t *bias, uint16_
     return wam_gemm_ld(W, K, X, K, bias, Y, N, T, K, N, act, s);
 }
 
-int wam_attention(void *blasv, const uint16_t *Q, const uint16_t *K, const uint16_t *V,
-                  uint16_t *out, float *S, uint16_t *P, float *O32, float *stat, int N, int L, int D,
-                  int H, hipStream_t s) {
-    hipblasHandle_t blas = (hipblasHandle_t)blasv;
-    int nb = (L + WAM_KVB - 1) / WAM_KVB;
+void wam_gather_vt(const uint16_t *pool, const int *valid, uint16_t *VT, int B, int L, int Lp,
+                   int cap, int D, hipStream_t s) {
+    dim3 g((Lp + 31) / 32, D / 32, B), t(32, 8);
+    k_gather_vt<<<g, t, 0, s>>>(pool, valid, VT, L, Lp, cap, D);
+}
+
+void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s) {
+    dim3 g((L + 31) / 32, D / 32), t(32, 8);
+    k_transpose<<<g, t, 0, s>>>(V, VT, L, D);
+}
+
+int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out, float *S,
+                  uint16_t *P, float *O32, float *stat, int N, int L, int D, int H, hipStream_t s) {
+    const int nb = (L + WAM_KVB - 1) / WAM_KVB, Lp = WAM_LPAD(L);
     if (nb > WAM_MAXB) {
         fprintf(stderr, "wam_attention: %d keys exceed %d blocks\n", L, WAM_MAXB);
         return -1;
     }
-    CHECK_BLAS_W(hipblasSetStream(blas, s));
-    const float alpha = 1.0f, beta = 0.0f;
-    /* S[h][n][l] = sum_d K[l][h*DH+d] Q[n][h*DH+d]  (column-major: m = L, n = N, k = DH) */
-    CHECK_BLAS_W(hipblasGemmStridedBatchedEx(
-        blas, HIPBLAS_OP_T, HIPBLAS_OP_N, L, N, DH, &alpha, K, HIP_R_16BF, D, DH, Q, HIP_R_16BF, D,
-        DH, &beta, S, HIP_R_32F, L, (long long)N * L, H, HIPBLAS_COMPUTE_32F,
-        HIPBLAS_GEMM_DEFAULT));
+    dim3 gq((L + 127) / 128, (N + 15) / 16, H);
+    k_attn_qk<2><<<gq, 64, 0, s>>>(Q, K, S, N, L, D);
     float *stat_m = stat, *stat_s = stat + (size_t)H * N * WAM_MAXB;
-    k_softmax_flash<<<H * N, BS, 0, s>>>(S, P, stat_m, stat_s, L, 1.0f / sqrtf((float)DH));
-    /* O_j[n][h*DH+d] = sum_{l in block j} P[h][n][l] V[l][h*DH+d]  (m = DH, n = N, k = block) */
-    for (int j = 0; j < nb; j++) {
-        int lo = j * WAM_KVB, kb = min(L, lo + WAM_KVB) - lo;
-        CHECK_BLAS_W(hipblasGemmStridedBatchedEx(
-            blas, HIPBLAS_OP_N, HIPBLAS_OP_N, DH, N, kb, &alpha, V + (size_t)lo * D, HIP_R_16BF, D,
-            DH, P + lo, HIP_R_16BF, L, (long long)N * L, &beta, O32 + (size_t)j * N * D, HIP_R_32F,
-            D, DH, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
-    }
+    k_softmax_flash<<<H * N, BS, 0, s>>>(S, P, stat_m, stat_s, L, Lp, 1.0f / sqrtf((float)DH));
+    dim3 gp(1, (N + 15) / 16, H * nb);
+    k_attn_pv<<<gp, 512, 0, s>>>(P, VT, O32, N, L, Lp, D, H);
     dim3 g(N, H);
     k_flash_combine<<<g, DH, 0, s>>>(O32, stat_m, stat_s, out, N, D, nb);
     return 0;

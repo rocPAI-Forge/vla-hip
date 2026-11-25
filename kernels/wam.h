@@ -73,13 +73,22 @@ void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s);
 /* Key blocks of PyTorch's CPU flash attention (kv_split_size) and the most a call may have. */
 #define WAM_KVB 512
 #define WAM_MAXB 8
+/* Row stride of P and VT for L keys. */
+#define WAM_LPAD(L) (((L) + 15) & ~15)
+
+/* VT[b][c][l] = pool[b][valid[l]][c] for l < L and 0 up to Lp (the transposed values). */
+void wam_gather_vt(const uint16_t *pool, const int *valid, uint16_t *VT, int B, int L, int Lp,
+                   int cap, int D, hipStream_t s);
+
+/* VT[c][l] = V[l][c] for V [L][D], L and D multiples of 32. */
+void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s);
 
 /* Attention on one batch element as PyTorch's CPU flash attention computes it: Q [N][D],
- * K/V [L][D] (bf16, row stride D), out [N][D] bf16. Scratch: S [H][N][L] f32, P [H][N][L]
- * bf16, O32 [WAM_MAXB][N][D] f32, stat [2][H][N][WAM_MAXB] f32. */
-int wam_attention(void *blas, const uint16_t *Q, const uint16_t *K, const uint16_t *V,
-                  uint16_t *out, float *S, uint16_t *P, float *O32, float *stat, int N, int L,
-                  int D, int H, hipStream_t s);
+ * K [L][D] (bf16, row stride D), VT [D][WAM_LPAD(L)] (values transposed, zero past L),
+ * out [N][D] bf16. Scratch: S [H][N][L] f32, P [H][N][WAM_LPAD(L)] bf16,
+ * O32 [WAM_MAXB][N][D] f32, stat [2][H][N][WAM_MAXB] f32. */
+int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out, float *S,
+                  uint16_t *P, float *O32, float *stat, int N, int L, int D, int H, hipStream_t s);
 
 #ifdef __cplusplus
 }
