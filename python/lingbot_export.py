@@ -12,7 +12,9 @@ OUT_DIR/manifest.txt, one line per request in order:
                                         dir/init.f32 [48,1,8,16] when frame_st_id == 0,
                                         expected: dir/exp_act.f32 [7,4,4], dir/exp_lat.f32 [48,4,8,16]
                                         dir/noise_{lat,act}_alt.f32: another (seeded) draw, the
-                                        gate's noise floor (lingbot-hip --alt)
+                                        gate's noise floor (lingbot-hip --variant alt);
+                                        dir/noise_{lat,act}_ulp.f32: the recorded draw with one
+                                        element one bf16 ulp up (--variant ulp), its sensitivity
   cache <dir> <latent frames F>         dir/latent.f32 [48,F,8,16], dir/state.f32 [7,4,4]
 Everything is little-endian; the engine writes its own answers next to the
 expected ones as dir/out_act.f32 and dir/out_lat.f32 (lingbot-hip).
@@ -103,6 +105,10 @@ def main():
             rid = int(f.stem.split("_")[1])
             (d / "noise_lat_alt.f32").write_bytes(alt_noise(1000 + 2 * rid, (48, 4, 8, 16)))
             (d / "noise_act_alt.f32").write_bytes(alt_noise(1001 + 2 * rid, (30, 4, 4)))
+            ulp = np.ascontiguousarray(z["latent_noise"][0], "<f4").copy()
+            ulp.view(np.uint32).reshape(-1)[1000] += 0x10000
+            (d / "noise_lat_ulp.f32").write_bytes(ulp.tobytes())
+            (d / "noise_act_ulp.f32").write_bytes((d / "noise_act.f32").read_bytes())
             lines.append(f"predict {d.name} {st}")
         else:
             F = z["latent"].shape[1]

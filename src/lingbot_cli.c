@@ -1,12 +1,13 @@
 /* lingbot-hip: LingBot-VA's transformer on the GPU over a recorded session.
  *
- *   lingbot-hip --gguf lingbot_va_transformer_bf16.gguf --session DIR [--alt] [--quiet]
+ *   lingbot-hip --gguf lingbot_va_transformer_bf16.gguf --session DIR [--variant V] [--quiet]
  *
  * DIR is python/lingbot_export.py's output (manifest.txt, norm_stat.f32, the
  * text embeddings, one directory per request). Each predict writes
  * DIR/<req>/out_act.f32 and out_lat.f32 next to the reference's exp_*;
- * tests/compare_lingbot.py scores them. --alt runs every predict on the request's other
- * noise draw (noise_*_alt.f32 -> out_*_alt.f32): the gate's noise floor. */
+ * tests/compare_lingbot.py scores them. --variant V runs every predict on the request's
+ * noise_*_V.f32 and writes out_*_V.f32: alt (another draw) and ulp (one element one ulp
+ * up) are the gate's noise floor and sensitivity. */
 #include "lingbot.h"
 
 #include <stdio.h>
@@ -52,11 +53,23 @@ static int write_file(const char *dir, const char *name, const void *p, size_t b
     return n == bytes ? 0 : -1;
 }
 
-static int g_alt;
+static char g_sfx[40]; /* "" or "_<variant>" */
+
+static void *read_v(const char *dir, const char *stem, size_t bytes) {
+    char nm[96];
+    snprintf(nm, sizeof nm, "%s%s.f32", stem, g_sfx);
+    return read_exact(dir, nm, bytes);
+}
+
+static int write_v(const char *dir, const char *stem, const void *p, size_t bytes) {
+    char nm[96];
+    snprintf(nm, sizeof nm, "%s%s.f32", stem, g_sfx);
+    return write_file(dir, nm, p, bytes);
+}
 
 static int run_predict(lingbot *m, const char *dir, int st, int quiet, double *ms) {
-    float *nl = read_exact(dir, g_alt ? "noise_lat_alt.f32" : "noise_lat.f32", (size_t)CH * 4 * PX * 4);
-    float *na = read_exact(dir, g_alt ? "noise_act_alt.f32" : "noise_act.f32", (size_t)30 * 16 * 4);
+    float *nl = read_v(dir, "noise_lat", (size_t)CH * 4 * PX * 4);
+    float *na = read_v(dir, "noise_act", (size_t)30 * 16 * 4);
     float *init = st == 0 ? read_exact(dir, "init.f32", (size_t)CH * PX * 4) : NULL;
     float oa[7 * 16];
     float *ol = malloc(sizeof(float) * CH * 4 * PX);
@@ -65,9 +78,8 @@ static int run_predict(lingbot *m, const char *dir, int st, int quiet, double *m
         double t0 = now_ms();
         rc = lingbot_predict(m, init, nl, na, oa, ol);
         *ms = now_ms() - t0;
-        if (rc == 0 && (write_file(dir, g_alt ? "out_act_alt.f32" : "out_act.f32", oa, sizeof oa) ||
-                        write_file(dir, g_alt ? "out_lat_alt.f32" : "out_lat.f32", ol,
-                                   sizeof(float) * CH * 4 * PX)))
+        if (rc == 0 && (write_v(dir, "out_act", oa, sizeof oa) ||
+                        write_v(dir, "out_lat", ol, sizeof(float) * CH * 4 * PX)))
             rc = -1;
         if (!quiet) printf("predict %s  st %d  %.1f ms\n", dir, st, *ms);
     }
@@ -100,11 +112,11 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--gguf") && i + 1 < argc) gguf = argv[++i];
         else if (!strcmp(argv[i], "--session") && i + 1 < argc) session = argv[++i];
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
-        else if (!strcmp(argv[i], "--alt")) g_alt = 1;
+        else if (!strcmp(argv[i], "--variant") && i + 1 < argc) snprintf(g_sfx, sizeof g_sfx, "_%s", argv[++i]);
         else gguf = NULL, session = NULL, i = argc;
     }
     if (!gguf || !session) {
-        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--alt] [--quiet]\n");
+        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--variant V] [--quiet]\n");
         return 2;
     }
     char path[1200];
