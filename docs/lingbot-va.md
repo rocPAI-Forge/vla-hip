@@ -7,7 +7,12 @@ cache of the episode so far. Per AGENTS.md it is a second graph family and
 shares no kernels with the VLA models; the engine is planned as `src/lingbot.c`
 with `kernels/wam_*.hip`.
 
-Status (2026-11-23): weights and reference in place, GPU engine not started.
+Status (2026-11-25): weights and reference in place. The transformer runs on
+the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; about
+5.6 s per chunk), and so does the VAE encoder (`src/lingbot_vae.c`, gated on
+task 0; see Plan). The LIBERO closed loop runs in process
+(`python/lingbot_libero.py`) with one seed; results below are the ones measured
+so far.
 
 ## Weights
 
@@ -94,24 +99,40 @@ PYTHONPATH=.cache/lingbot-pydeps MUJOCO_GL=egl .cache/libero/.venv/bin/python \
 
 ## Plan
 
-1. Engine: load the transformer GGUF, block forward for both modes (WMMA bf16
-   GEMMs, fp16 flash attention over the cache, adaLN and RMSNorm kernels),
-   the cache with upstream's slot order and eviction, the two flow-matching
-   schedulers (shift 5 and 0.05), CFG; text and VAE latents first taken from
-   the reference's requests.
-2. Gate `tests/run_gate_lingbot.sh`: replay the recorded requests (several
-   tasks and noise draws), action cosine / max|delta| and the video latents
-   against the reference, BF16 and int8 (W8A16 on the block GEMMs), graph ==
-   eager bitwise.
-3. UMT5 and the VAE encoder on the GPU, gated on their own outputs.
-4. LIBERO-10 closed loop (the only suite with a checkpoint; published 98.5 +/-
-   0.5).
+1. Engine (done for BF16): the transformer GGUF, both modes' blocks on WMMA
+   bf16 GEMMs and attention, the KV cache with upstream's slot order, the two
+   flow-matching schedulers, CFG. `lingbot_predict` and `lingbot_cache_update`
+   are gated against the recorded requests (`tests/run_gate_lingbot.sh`).
+2. Gate: action cosine / max|delta| and video latents against the reference,
+   graph == eager bitwise. Still to do: the int8 path (W8A16 on the block GEMMs)
+   and the noise-floor check on recorded requests.
+3. VAE encoder on the GPU (done, `src/lingbot_vae.c`). `tests/gate_lingbot_vae.py`
+   scores it against the f32 upstream encoder (`python/lingbot_reference.py
+   vae_f32`): cosine >= 0.9999 and the GPU's distance to the bf16 reference at
+   most the bf16 reference's own distance to f32. Task 0 (four requests) passes:
+   worst cosine 0.9999857, worst ratio 0.667, max |delta| 0.03125 (one bf16 ulp
+   at |x| in [4, 8)). Tasks 1-7 are not scored yet. Cost: a first frame about
+   28 ms, a 16-frame cache update about 340 ms. UMT5 is still run once per
+   prompt by the reference's text embeddings (the GPU UMT5 is not started).
+4. LIBERO-10 closed loop (`python/lingbot_libero.py`, one seed first). Suite
+   protocol per AGENTS.md is 200 episodes per suite (20 per task x 10 tasks);
+   the published LingBot-VA number on LIBERO-10 is 98.5 +/- 0.5.
 
-Estimated cost on gfx1151: a video forward is about 2.2 TFLOP (256 rows over
-the blocks' 4.9 B parameters; the text's cross-attention K / V are fixed per
-prompt), roughly 70-80 ms on the WMMA path; an action forward reads
-the 10.2 GB of weights for 32 rows, about 50 ms at the bandwidth the other
-engines reach. That is roughly 1.6 s + 2.5 s = 4 s per chunk in BF16 (int8
-halves the action half), against 43 s for the CPU reference. A LIBERO-10
-episode is up to 800 steps (50 chunks), so the full 500-episode suite is on
-the order of a day of GPU time per run.
+The env is seeded. LIBERO's reset draws from the global numpy RNG and the draws
+reach the physics: two fresh envs given the same actions split at frame 70 unless
+`np.random` is seeded before creating the env. Without the pin, task 0 episode 0
+ran 286, 287, 293 and 346 env steps across runs (the transformer and the VAE are
+bitwise deterministic on the same inputs; the trajectories diverged at chunk 5).
+`python/lingbot_libero.py` pins the env to 42 per episode (vla.cpp's
+`eval/run_libero.sh` env seed), so the noise seeds vary only the model's noise.
+With the pin, two runs of task 0 episode 0 give bitwise identical actions (19
+chunks, 297 steps, success).
+
+Measured on gfx1151: the closed loop, task 0 episode 0 (seed 0), two processes
+at once: 314 s wall, predict 15.3 s mean and cache update 1.1 s, which is about
+2x the single-process figure because the GPU is shared. The single-process predict
+was 8.4 to 8.9 s (includes the first-frame VAE), above the 5.6 s the engine
+takes on the recorded sessions; that gap is not explained yet.
+
+Per AGENTS.md's latency rules, the ledger row (vla-hip vs vla.cpp CPU and ROCm
+on the same inputs, the phase split, and the int8 path) is not yet written.

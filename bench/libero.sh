@@ -16,9 +16,12 @@
 #   ARCH=turbovla bench/libero.sh                (no noise: one run per suite)
 #   ARCH=vla_adapter bench/libero.sh             (no noise; LIBERO-Object only)
 #   ARCH=xr0 bench/libero.sh                     (python/xr0_libero.py, replay 10)
+#   ARCH=lingbot SUITE=libero_10 LIBERO_PY=.cache/libero/.venv/bin/python bench/libero.sh
+#                                                (python/lingbot_libero.py, GPU transformer + VAE;
+#                                                 NOISE_SEED picks the model's noise, env seed 42)
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
-# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter | xr0), GGUF, STATS, SUITE (libero_object),
+# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter | xr0 | lingbot), GGUF, VAE_GGUF (lingbot), STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
 # of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
@@ -107,7 +110,16 @@ case "$ARCH" in
         STATS=
         TOKENIZER=${TOKENIZER:-/home/amd/HF-MODELS/xr0/hf}
         REPLAY=${REPLAY:-10} ;;
-    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla, vla_adapter or xr0 (got $ARCH)" >&2; exit 1 ;;
+    lingbot)
+        # python/lingbot_libero.py runs the closed loop in this process over
+        # liblingbot_hip.so (make HIP_ARCH=gfx1151 liblingbot_hip.so). Both GGUFs
+        # are Embodied.cpp's converter output (docs/lingbot-va.md).
+        GGUF=${GGUF:-/home/amd/HF-MODELS/lingbot-va/lingbot_va_transformer_bf16.gguf}
+        VAE_GGUF=${VAE_GGUF:-/home/amd/HF-MODELS/lingbot-va/lingbot_va_vae_encoder_f32.gguf}
+        STATS=
+        TOKENIZER=
+        REPLAY=16 ;;
+    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla, vla_adapter, xr0 or lingbot (got $ARCH)" >&2; exit 1 ;;
 esac
 SUITE=${SUITE:-libero_object}
 N=${N_EPISODES:-20}
@@ -127,6 +139,16 @@ if [[ $ARCH == xr0 ]]; then
         --suite "$SUITE" --task-ids ${TASK_IDS:-0 1 2 3 4 5 6 7 8 9} \
         --n-episodes "$N" --replay "$REPLAY" --noise-seed "${NOISE_SEED:-0}" \
         --output-dir "$OUT" --tag "$TAG" ${SERVER_ARGS:-}
+    exit
+fi
+
+if [[ $ARCH == lingbot ]]; then
+    export MUJOCO_GL=${MUJOCO_GL:-egl} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-egl}
+    [ -n "${CLIENT_THREADS:-}" ] && export OMP_NUM_THREADS=$CLIENT_THREADS MKL_NUM_THREADS=$CLIENT_THREADS
+    # shellcheck disable=SC2086
+    "$LIBERO_PY" python/lingbot_libero.py --gguf "$GGUF" --vae-gguf "$VAE_GGUF" \
+        --suite "$SUITE" ${TASK_IDS:+--task-ids $TASK_IDS} --n-episodes "$N" \
+        --noise-seed "${NOISE_SEED:-0}" --output-dir "$OUT"
     exit
 fi
 

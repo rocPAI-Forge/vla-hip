@@ -46,6 +46,7 @@ DEFAULT_T5 = ROOT / "outputs/lingbot/t5"
 DEFAULT_UPSTREAM = os.environ.get("LINGBOT_VA_DIR", "/home/amd/Repo/lingbot-va")
 CAP_TIMESTEPS = 800
 SETTLE_STEPS = 5
+ENV_SEED = 42  # vla.cpp's eval/run_libero.sh env seed
 LATENT_FRAMES = 4
 STEPS_PER_FRAME = 4
 PX = 128
@@ -70,10 +71,13 @@ def draw_noise(gen):
             an.float().numpy().reshape(30, 4, 4))
 
 
-def run_episode(eng, vae, env_args, init_states, episode, seed, text, timers):
+def run_episode(eng, vae, env_args, init_states, episode, seed, text, timers, trace=None, env_seed=ENV_SEED):
     import torch
     from libero.libero.envs import OffScreenRenderEnv
 
+    # LIBERO's reset draws from the global numpy RNG, and the draws reach the physics
+    # (two identical action sequences split at frame 70 without this), so pin it.
+    np.random.seed(env_seed)
     env = OffScreenRenderEnv(**env_args)
     try:
         env.reset()
@@ -97,6 +101,8 @@ def run_episode(eng, vae, env_args, init_states, episode, seed, text, timers):
             noise_lat, noise_act = draw_noise(gen)
             act, _ = eng.predict(init, noise_lat, noise_act)
             predict_ms.append((time.perf_counter() - t0) * 1e3)
+            if trace is not None:
+                trace.append(act.copy())
 
             key = []
             start = 1 if first_chunk else 0
@@ -138,12 +144,14 @@ def main():
     ap.add_argument("--suite", default="libero_10")
     ap.add_argument("--task-ids", type=int, nargs="*", default=None, help="default: every task of the suite")
     ap.add_argument("--n-episodes", type=int, default=20, help="episodes per task (20 x 10 = 200 per suite)")
-    ap.add_argument("--noise-seed", type=int, default=0)
+    ap.add_argument("--noise-seed", type=int, default=0, help="the model's noise (the env seed stays 42)")
+    ap.add_argument("--env-seed", type=int, default=ENV_SEED)
     ap.add_argument("--gguf", default=DEFAULT_GGUF)
     ap.add_argument("--vae-gguf", default=DEFAULT_VAE)
     ap.add_argument("--t5", default=str(DEFAULT_T5), help="dir of UMT5 embeddings (.npy per prompt)")
     ap.add_argument("--upstream", default=DEFAULT_UPSTREAM, help="LingBot-VA tree (norm statistics)")
     ap.add_argument("--output-dir", required=True)
+    ap.add_argument("--trace-dir", default=None, help="save every chunk's actions per episode (npz)")
     args = ap.parse_args()
 
     from libero.libero import benchmark
@@ -193,7 +201,15 @@ def main():
                     continue
                 seed = episode_seed(args.noise_seed, task, episode)
                 t0 = time.perf_counter()
-                r = run_episode(eng, vae, env_args, init_states, episode, seed, (cond, neg), timers)
+                trace = [] if args.trace_dir else None
+                r = run_episode(eng, vae, env_args, init_states, episode, seed, (cond, neg), timers, trace,
+                                args.env_seed)
+                if trace is not None:
+                    tdir = Path(args.trace_dir)
+                    tdir.mkdir(parents=True, exist_ok=True)
+                    np.savez(tdir / f"t{task}_e{episode}_s{args.noise_seed}.npz",
+                             acts=np.stack(trace) if trace else np.zeros((0, 7, 4, 4), np.float32),
+                             steps=r["env_timesteps"])
                 row = {"suite": args.suite, "task": task, "prompt": prompt, "episode": episode,
                        "noise_seed": args.noise_seed, **r}
                 with results.open("a") as fh:
