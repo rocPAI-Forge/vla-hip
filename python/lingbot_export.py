@@ -11,6 +11,8 @@ OUT_DIR/manifest.txt, one line per request in order:
   predict <dir> <frame_st_id>           dir/noise_lat.f32 [48,4,8,16], dir/noise_act.f32 [30,4,4],
                                         dir/init.f32 [48,1,8,16] when frame_st_id == 0,
                                         expected: dir/exp_act.f32 [7,4,4], dir/exp_lat.f32 [48,4,8,16]
+                                        dir/noise_{lat,act}_alt.f32: another (seeded) draw, the
+                                        gate's noise floor (lingbot-hip --alt)
   cache <dir> <latent frames F>         dir/latent.f32 [48,F,8,16], dir/state.f32 [7,4,4]
 Everything is little-endian; the engine writes its own answers next to the
 expected ones as dir/out_act.f32 and dir/out_lat.f32 (lingbot-hip).
@@ -59,6 +61,16 @@ def bf16_bits(x: np.ndarray) -> np.ndarray:
     return (u >> 16).astype("<u2")
 
 
+def bf16_round(x: np.ndarray) -> np.ndarray:
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32).astype(np.uint64)
+    u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
+    return u.astype(np.uint32).view(np.float32)
+
+
+def alt_noise(seed: int, shape) -> bytes:
+    return bf16_round(np.random.default_rng(seed).standard_normal(shape)).astype("<f4").tobytes()
+
+
 def main():
     ref, t5, out = (Path(a) for a in sys.argv[1:4])
     upstream = Path(sys.argv[4]) if len(sys.argv) > 4 else UPSTREAM
@@ -88,6 +100,9 @@ def main():
                 (d / "init.f32").write_bytes(np.ascontiguousarray(z["latent"], "<f4").tobytes())
             (d / "exp_act.f32").write_bytes(np.ascontiguousarray(z["out"], "<f4").tobytes())
             (d / "exp_lat.f32").write_bytes(np.ascontiguousarray(z["video"][0], "<f4").tobytes())
+            rid = int(f.stem.split("_")[1])
+            (d / "noise_lat_alt.f32").write_bytes(alt_noise(1000 + 2 * rid, (48, 4, 8, 16)))
+            (d / "noise_act_alt.f32").write_bytes(alt_noise(1001 + 2 * rid, (30, 4, 4)))
             lines.append(f"predict {d.name} {st}")
         else:
             F = z["latent"].shape[1]

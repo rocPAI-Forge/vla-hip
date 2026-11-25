@@ -21,6 +21,7 @@ __pycache__/
 *.a
 build/
 /vla-hip
+lingbot-hip
 /vla-oracle
 /vla-oracle-rocm
 /tests/test_kernels
