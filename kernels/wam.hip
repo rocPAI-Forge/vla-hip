@@ -21,6 +21,14 @@ __device__ __forceinline__ uint16_t fbv(float f) {
     return (uint16_t)(u >> 16);
 }
 
+/* double -> bf16 with one rounding (to nearest even), as torch's complex128 -> bf16 cast. */
+__device__ __forceinline__ uint16_t fbv_d(double v) {
+    unsigned long long u = (unsigned long long)__double_as_longlong(v);
+    u += 0xFFFFFFFFFFFull + ((u >> 45) & 1ull);
+    u &= ~0x1FFFFFFFFFFFull;
+    return (uint16_t)(__float_as_uint((float)__longlong_as_double((long long)u)) >> 16);
+}
+
 template <int N>
 __device__ __forceinline__ float block_sum(float v, float *red) {
     red[threadIdx.x] = v;
@@ -105,14 +113,16 @@ __global__ void k_rmsnorm(const uint16_t *x, uint16_t *out, const uint16_t *w, i
     __shared__ float red[BS];
     int row = blockIdx.x;
     const uint16_t *xr = x + (size_t)row * D;
+    /* torch 2.5's rms_norm on bf16 runs every op in bf16: x^2, mean, + eps, rsqrt, * x, * w */
     float s = 0.f;
     for (int c = threadIdx.x; c < D; c += BS) {
         float v = bfv(xr[c]);
-        s += v * v;
+        s += bfv(fbv(v * v));
     }
-    float r = 1.0f / sqrtf(block_sum<BS>(s, red) / (float)D + eps);
+    float mean = bfv(fbv(block_sum<BS>(s, red) / (float)D));
+    float r = bfv(fbv(1.0f / sqrtf(bfv(fbv(mean + eps)))));
     for (int c = threadIdx.x; c < D; c += BS) {
-        float t = bfv(fbv(bfv(xr[c]) * r));  /* bf16(x * r) */
+        float t = bfv(fbv(bfv(xr[c]) * r));
         out[(size_t)row * D + c] = fbv(t * bfv(w[c]));
     }
 }
@@ -130,9 +140,9 @@ __global__ void k_rope(uint16_t *x, const float *cos_tab, const float *sin_tab, 
     float c = cos_tab[(size_t)tok * half + pq];
     float s = sin_tab[(size_t)tok * half + pq];
     uint16_t *xp = x + (size_t)row * D + 2 * p;
-    float x0 = bfv(xp[0]), x1 = bfv(xp[1]);
-    xp[0] = fbv(x0 * c - x1 * s);
-    xp[1] = fbv(x0 * s + x1 * c);
+    double x0 = bfv(xp[0]), x1 = bfv(xp[1]); /* upstream rotates in complex128 */
+    xp[0] = fbv_d(x0 * (double)c - x1 * (double)s);
+    xp[1] = fbv_d(x0 * (double)s + x1 * (double)c);
 }
 
 __global__ void k_residual_gate(uint16_t *h, const uint16_t *a, const uint16_t *sst,
@@ -197,29 +207,65 @@ __global__ void k_gather_rows(const uint16_t *pool, const int *valid, uint16_t *
     for (int c = threadIdx.x; c < D; c += BS) d[c] = s[c];
 }
 
-__global__ void k_softmax(const float *S, uint16_t *P, int N, int L, float scale) {
+/* PyTorch's CPU flash attention (the upstream SDPA) on one score row: keys in blocks of
+ * WAM_KVB with a running max m_j; the block's exp(s * scale - m_j) rounded to bf16 for the
+ * P V GEMM, its f32 sum and m_j kept in stat ([H N][WAM_MAXB] each, max then sum). */
+__global__ void k_softmax_flash(const float *S, uint16_t *P, float *stat_m, float *stat_s, int L,
+                                float scale) {
     __shared__ float red[BS];
-    __shared__ float rmax;
     size_t row = blockIdx.x; /* (h, n) */
     const float *sr = S + row * L;
     uint16_t *pr = P + row * L;
-    float m = -INFINITY;
-    for (int j = threadIdx.x; j < L; j += BS) m = fmaxf(m, sr[j] * scale);
-    red[threadIdx.x] = m;
-    __syncthreads();
-    for (int o = BS / 2; o > 0; o >>= 1) {
-        if ((int)threadIdx.x < o) red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + o]);
+    float m_prev = -INFINITY;
+    int nb = (L + WAM_KVB - 1) / WAM_KVB;
+    for (int j = 0; j < nb; j++) {
+        int lo = j * WAM_KVB, hi = min(L, lo + WAM_KVB);
+        float m = -INFINITY;
+        for (int l = lo + threadIdx.x; l < hi; l += BS) m = fmaxf(m, sr[l] * scale);
+        red[threadIdx.x] = m;
         __syncthreads();
+        for (int o = BS / 2; o > 0; o >>= 1) {
+            if ((int)threadIdx.x < o) red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + o]);
+            __syncthreads();
+        }
+        float mn = fmaxf(m_prev, red[0]);
+        __syncthreads();
+        float s = 0.f;
+        for (int l = lo + threadIdx.x; l < hi; l += BS) {
+            float e = expf(sr[l] * scale - mn);
+            s += e;
+            pr[l] = fbv(e);
+        }
+        float bs = block_sum<BS>(s, red);
+        if (threadIdx.x == 0) {
+            stat_m[row * WAM_MAXB + j] = mn;
+            stat_s[row * WAM_MAXB + j] = bs;
+        }
+        m_prev = mn;
     }
-    if (threadIdx.x == 0) rmax = red[0];
-    __syncthreads();
-    float mx = rmax;
-    __syncthreads();
-    float s = 0.f;
-    for (int j = threadIdx.x; j < L; j += BS) s += expf(sr[j] * scale - mx);
-    float sum = block_sum<BS>(s, red);
-    for (int j = threadIdx.x; j < L; j += BS) pr[j] = fbv(expf(sr[j] * scale - mx) / sum);
-    (void)N;
+}
+
+/* dst = dst * exp(m_{j-1} - m_j) + O_j over the key blocks, sum likewise; out = bf16(dst / sum). */
+__global__ void k_flash_combine(const float *O, const float *stat_m, const float *stat_s,
+                                uint16_t *out, int N, int D, int nb) {
+    int n = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
+    size_t row = (size_t)h * N + n;
+    size_t idx = (size_t)n * D + h * DH + d;
+    float dst = 0.f, sum = 0.f, mp = 0.f;
+    for (int j = 0; j < nb; j++) {
+        float m = stat_m[row * WAM_MAXB + j], bs = stat_s[row * WAM_MAXB + j];
+        float o = O[(size_t)j * N * D + idx];
+        if (j == 0) {
+            dst = o;
+            sum = bs;
+        } else {
+            float e = expf(mp - m);
+            dst = dst * e + o;
+            sum = bs + e * sum;
+        }
+        mp = m;
+    }
+    out[idx] = fbv(dst * (1.0f / sum));
 }
 
 __global__ void k_f32_to_bf16(const float *src, uint16_t *dst, int n) {
@@ -295,18 +341,19 @@ void wam_gather_rows(const uint16_t *pool, const int *valid, uint16_t *dst, int 
     k_gather_rows<<<g, BS, 0, s>>>(pool, valid, dst, L, cap, D);
 }
 
-void wam_softmax(const float *S, uint16_t *P, int H, int N, int L, float scale, hipStream_t s) {
-    k_softmax<<<H * N, BS, 0, s>>>(S, P, N, L, scale);
-}
-
 void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s) {
     k_f32_to_bf16<<<(n + BS - 1) / BS, BS, 0, s>>>(src, dst, n);
 }
 
 int wam_attention(void *blasv, const uint16_t *Q, const uint16_t *K, const uint16_t *V,
-                  uint16_t *out, float *S, uint16_t *P, float *O32, int N, int L, int D, int H,
-                  hipStream_t s) {
+                  uint16_t *out, float *S, uint16_t *P, float *O32, float *stat, int N, int L, int D,
+                  int H, hipStream_t s) {
     hipblasHandle_t blas = (hipblasHandle_t)blasv;
+    int nb = (L + WAM_KVB - 1) / WAM_KVB;
+    if (nb > WAM_MAXB) {
+        fprintf(stderr, "wam_attention: %d keys exceed %d blocks\n", L, WAM_MAXB);
+        return -1;
+    }
     CHECK_BLAS_W(hipblasSetStream(blas, s));
     const float alpha = 1.0f, beta = 0.0f;
     /* S[h][n][l] = sum_d K[l][h*DH+d] Q[n][h*DH+d]  (column-major: m = L, n = N, k = DH) */
@@ -314,13 +361,18 @@ int wam_attention(void *blasv, const uint16_t *Q, const uint16_t *K, const uint1
         blas, HIPBLAS_OP_T, HIPBLAS_OP_N, L, N, DH, &alpha, K, HIP_R_16BF, D, DH, Q, HIP_R_16BF, D,
         DH, &beta, S, HIP_R_32F, L, (long long)N * L, H, HIPBLAS_COMPUTE_32F,
         HIPBLAS_GEMM_DEFAULT));
-    wam_softmax(S, P, H, N, L, 1.0f / sqrtf((float)DH), s);
-    /* O[n][h*DH+d] = sum_l P[h][n][l] V[l][h*DH+d]  (m = DH, n = N, k = L) */
-    CHECK_BLAS_W(hipblasGemmStridedBatchedEx(
-        blas, HIPBLAS_OP_N, HIPBLAS_OP_N, DH, N, L, &alpha, V, HIP_R_16BF, D, DH, P, HIP_R_16BF, L,
-        (long long)N * L, &beta, O32, HIP_R_32F, D, DH, H, HIPBLAS_COMPUTE_32F,
-        HIPBLAS_GEMM_DEFAULT));
-    wam_f32_to_bf16(O32, out, N * D, s);
+    float *stat_m = stat, *stat_s = stat + (size_t)H * N * WAM_MAXB;
+    k_softmax_flash<<<H * N, BS, 0, s>>>(S, P, stat_m, stat_s, L, 1.0f / sqrtf((float)DH));
+    /* O_j[n][h*DH+d] = sum_{l in block j} P[h][n][l] V[l][h*DH+d]  (m = DH, n = N, k = block) */
+    for (int j = 0; j < nb; j++) {
+        int lo = j * WAM_KVB, kb = min(L, lo + WAM_KVB) - lo;
+        CHECK_BLAS_W(hipblasGemmStridedBatchedEx(
+            blas, HIPBLAS_OP_N, HIPBLAS_OP_N, DH, N, kb, &alpha, V + (size_t)lo * D, HIP_R_16BF, D,
+            DH, P + lo, HIP_R_16BF, L, (long long)N * L, &beta, O32 + (size_t)j * N * D, HIP_R_32F,
+            D, DH, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+    }
+    dim3 g(N, H);
+    k_flash_combine<<<g, DH, 0, s>>>(O32, stat_m, stat_s, out, N, D, nb);
     return 0;
 }
 

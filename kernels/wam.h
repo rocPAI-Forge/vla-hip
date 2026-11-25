@@ -26,7 +26,7 @@ void wam_ln_affine(const uint16_t *x, uint16_t *out, const uint16_t *w, const ui
 void wam_ln_final(const uint16_t *x, uint16_t *out, const uint16_t *sst_out, const uint16_t *temb,
                   int R, int N, int tpf, int D, hipStream_t s);
 
-/* RMSNorm over D: bf16(bf16(x * rsqrt(mean(x^2) + eps)) * w), in place is allowed. */
+/* RMSNorm over D with every step rounded to bf16 (torch 2.5 on bf16), in place is allowed. */
 void wam_rmsnorm(const uint16_t *x, uint16_t *out, const uint16_t *w, int R, int D, float eps,
                  hipStream_t s);
 
@@ -57,17 +57,19 @@ void wam_scatter_rows(const uint16_t *src, uint16_t *pool, const int *slots, int
 void wam_gather_rows(const uint16_t *pool, const int *valid, uint16_t *dst, int B, int L, int cap,
                      int D, hipStream_t s);
 
-/* P = bf16(softmax_row(S * scale)) for S [H][N][L] f32. */
-void wam_softmax(const float *S, uint16_t *P, int H, int N, int L, float scale, hipStream_t s);
-
 /* dst = bf16(src) for n values. */
 void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s);
 
-/* Strided-batched attention on one batch element: Q [N][D], K/V [L][D] (bf16, row stride D),
- * out [N][D] bf16. S and P are scratch [H][N][L] (f32 / bf16), O32 scratch [N][D] f32. */
+/* Key blocks of PyTorch's CPU flash attention (kv_split_size) and the most a call may have. */
+#define WAM_KVB 512
+#define WAM_MAXB 8
+
+/* Attention on one batch element as PyTorch's CPU flash attention computes it: Q [N][D],
+ * K/V [L][D] (bf16, row stride D), out [N][D] bf16. Scratch: S [H][N][L] f32, P [H][N][L]
+ * bf16, O32 [WAM_MAXB][N][D] f32, stat [2][H][N][WAM_MAXB] f32. */
 int wam_attention(void *blas, const uint16_t *Q, const uint16_t *K, const uint16_t *V,
-                  uint16_t *out, float *S, uint16_t *P, float *O32, int N, int L, int D, int H,
-                  hipStream_t s);
+                  uint16_t *out, float *S, uint16_t *P, float *O32, float *stat, int N, int L,
+                  int D, int H, hipStream_t s);
 
 #ifdef __cplusplus
 }

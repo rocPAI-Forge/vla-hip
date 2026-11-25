@@ -298,6 +298,75 @@ def cmd_session(a):
     env.close()
 
 
+def cmd_probe(a):
+    """The first transformer call of a recorded first-chunk predict (video step 0, CFG
+    batch of 2, cache write undone), with every block's output and block 0's attn1 /
+    attn2 / ffn outputs: OUT.npz for lingbot-hip's LINGBOT_DUMP layer comparison."""
+    import torch
+    z = np.load(a.req)
+    assert str(z["kind"]) == "predict" and int(z["frame_st_id"]) == 0, a.req
+    prompt = str(z["prompt"])
+    srv, S = upstream_server(Path(a.t5), prompt, a.threads)
+    srv._reset(prompt=prompt)
+    cfg = srv.job_config
+    srv.scheduler.set_timesteps(cfg.num_inference_steps)
+    t = srv.scheduler.timesteps[0]
+    lat = torch.from_numpy(z["latent_noise"]).to(srv.dtype)
+    cond = torch.from_numpy(z["latent"])[None].to(srv.dtype)
+    inp = srv._prepare_latent_input(lat, None, t, t, cond[:, :, 0:1], None, frame_st_id=0)
+    rec = {}
+    tr = srv.transformer
+    hooks = [b.register_forward_hook(lambda m, i, o, n=n: rec.__setitem__(f"blk{n:02d}", o.float().numpy()))
+             for n, b in enumerate(tr.blocks)]
+    for name in ("attn1", "attn2", "ffn"):
+        hooks.append(getattr(tr.blocks[0], name).register_forward_hook(
+            lambda m, i, o, n=name: rec.__setitem__(f"b0_{n}", o.float().numpy())))
+    at = tr.blocks[0].attn1
+
+    def keep(name, use_input=False):
+        def f(m, i, o):
+            rec[name] = (i[0] if use_input else o).float().numpy()
+        return f
+    hooks += [at.to_q.register_forward_hook(keep("b0_n1", True)),
+              at.to_q.register_forward_hook(keep("b0_q")),
+              at.to_k.register_forward_hook(keep("b0_k")),
+              at.to_v.register_forward_hook(keep("b0_v")),
+              at.norm_q.register_forward_hook(keep("b0_qn")),
+              at.norm_k.register_forward_hook(keep("b0_kn")),
+              at.to_out[0].register_forward_hook(keep("b0_ao", True))]
+    hooks.append(tr.patch_embedding_mlp.register_forward_hook(
+        lambda m, i, o: rec.__setitem__("embed", o.float().numpy())))
+    with torch.no_grad():
+        out = tr(srv._repeat_input_for_cfg(inp["latent_res_lst"]), update_cache=0,
+                 cache_name=srv.cache_name, action_mode=False)
+    for h in hooks:
+        h.remove()
+    rec["out"] = out.float().numpy()
+    np.savez(a.out, t=float(t), **rec)
+    print(f"{a.out}: t {float(t):.3f}, {len(rec)} tensors", flush=True)
+
+
+def cmd_replay(a):
+    """A recorded first-chunk predict again (same noise and initial latent, the VAE skipped),
+    e.g. with another thread count: the reference's own run-to-run floor. Writes OUT.npz
+    with out [7, 4, 4] and video [1, 48, 4, 8, 16]."""
+    import torch
+    z = np.load(a.req)
+    assert str(z["kind"]) == "predict" and int(z["frame_st_id"]) == 0, a.req
+    prompt = str(z["prompt"])
+    srv, S = upstream_server(Path(a.t5), prompt, a.threads)
+    srv._reset(prompt=prompt)
+    init = torch.from_numpy(z["latent"])[None].to(srv.dtype)
+    srv._encode_obs = lambda obs: init
+    draws = [torch.from_numpy(z["latent_noise"]).to(srv.dtype),
+             torch.from_numpy(z["action_noise"]).to(srv.dtype)]
+    t0 = time.time()
+    with FixedNoise(torch, draws):
+        act, lat = srv._infer(dict(obs=None), frame_st_id=0)
+    np.savez(a.out, out=np.asarray(act, np.float32), video=lat.float().numpy())
+    print(f"{a.out}: {a.threads} threads, {time.time() - t0:.1f} s", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -315,8 +384,18 @@ def main():
     s.add_argument("--threads", type=int, default=16)
     s.add_argument("--t5", required=True)
     s.add_argument("--out", required=True)
+    p = sub.add_parser("probe")
+    p.add_argument("--req", required=True)
+    p.add_argument("--threads", type=int, default=16)
+    p.add_argument("--t5", required=True)
+    p.add_argument("--out", required=True)
+    r = sub.add_parser("replay")
+    r.add_argument("--req", required=True)
+    r.add_argument("--threads", type=int, default=16)
+    r.add_argument("--t5", required=True)
+    r.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"t5": cmd_t5, "session": cmd_session}[a.cmd](a)
+    {"t5": cmd_t5, "session": cmd_session, "probe": cmd_probe, "replay": cmd_replay}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -34,9 +34,15 @@ LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o src/turbovla.o src/vla_adapter.o src/xr0.o \
 	kernels/vla_kernels.o kernels/vla_wmma.o
 
+# LingBot-VA (world-action model): its own graph family and kernels (kernels/wam.hip).
+WAM_OBJ := src/lingbot.o kernels/wam.o
+
 .PHONY: all clean oracle oracle-rocm xr0-oracle test bench
 
-all: vla-hip libvla_hip.so
+all: vla-hip libvla_hip.so lingbot-hip
+
+lingbot-hip: src/lingbot_cli.o src/gguf.o $(WAM_OBJ)
+	$(HIPCC) -o $@ $^ $(LDLIBS)
 
 vla-hip: src/vla_cli.o $(LIB_OBJ)
 	$(HIPCC) -o $@ $^ $(LDLIBS)
@@ -101,7 +107,7 @@ bench/gpu_keepalive: bench/gpu_keepalive.hip
 	$(HIPCC) -std=c++17 -O2 -Wall --offload-arch=$(HIP_ARCH) -o $@ $<
 
 clean:
-	rm -f vla-hip vla-oracle vla-oracle-rocm libvla_hip.so libxr0_oracle.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
+	rm -f vla-hip lingbot-hip vla-oracle vla-oracle-rocm libvla_hip.so libxr0_oracle.so tests/test_kernels src/*.o src/*.d kernels/*.o kernels/*.d tools/*.o \
 		tests/*.o tests/*.d bench/gpu_keepalive
 
 -include $(wildcard src/*.d kernels/*.d tests/*.d)

@@ -39,7 +39,7 @@
 #define LB_MAXR   (2 * LB_MAXN)
 #define LB_VGS    5.0f          /* video guidance_scale (va_libero_cfg) */
 /* action_guidance_scale 1: the conditional action prediction alone (batch 0) */
-#define LB_EPS    1e-6f
+#define LB_RMS_EPS 1e-6f
 
 /* ---- bf16 on the host (round to nearest even, as the device kernels) ---- */
 static inline float bf2f(uint16_t u) {
@@ -92,7 +92,7 @@ struct lingbot {
     /* device activations (bf16 bit patterns) */
     uint16_t *din, *h, *n1, *q, *k, *v, *ao, *a, *u, *nout, *tmpo, *tmpT;
     uint16_t *text_in, *th1, *text_h, *tsin, *t1, *temb, *tp, *kall, *vall, *P;
-    float *acc, *S, *O32, *cosd, *sind;
+    float *acc, *S, *O32, *stat, *cosd, *sind;
     int *slots_d, *valid_d;
     /* host scratch */
     float *lat, *pv, *pa, *cbuf, *act, *cos_h, *sin_h;
@@ -193,7 +193,7 @@ static void lb_free_all(lingbot *m) {
     void *ptrs[] = {m->pw, m->pb, m->aw, m->ab, m->oss, m->ow, m->ob, m->aow, m->aob, m->din, m->h,
                     m->n1, m->q, m->k, m->v, m->ao, m->a, m->u, m->nout, m->tmpo, m->tmpT, m->text_in,
                     m->th1, m->text_h, m->tsin, m->t1, m->temb, m->tp, m->kall, m->vall, m->P,
-                    m->acc, m->S, m->O32, m->cosd, m->sind, m->slots_d, m->valid_d,
+                    m->acc, m->S, m->O32, m->stat, m->cosd, m->sind, m->slots_d, m->valid_d,
                     m->vc.l1w, m->vc.l1b, m->vc.l2w, m->vc.l2b, m->vc.pw, m->vc.pb,
                     m->vc.tw1, m->vc.tb1, m->vc.tw2, m->vc.tb2,
                     m->ac.l1w, m->ac.l1b, m->ac.l2w, m->ac.l2b, m->ac.pw, m->ac.pb};
@@ -298,7 +298,9 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         if (!dalloc(&m->kall, (size_t)2 * LB_CAP * D * 2) || !dalloc(&m->vall, (size_t)2 * LB_CAP * D * 2))
             goto fail;
         size_t accn = R * F > T * D ? R * F : T * D;
-        if (!dalloc(&m->acc, accn * 4) || !dalloc(&m->O32, (size_t)LB_MAXN * D * 4)) goto fail;
+        if (!dalloc(&m->acc, accn * 4) || !dalloc(&m->O32, (size_t)WAM_MAXB * LB_MAXN * D * 4) ||
+            !dalloc(&m->stat, (size_t)2 * LB_NH * LB_MAXN * WAM_MAXB * 4))
+            goto fail;
         if (!dalloc(&m->S, (size_t)LB_NH * LB_MAXN * LB_CAP * 4)) goto fail;
         if (!dalloc(&m->P, (size_t)LB_NH * LB_MAXN * LB_CAP * 2)) goto fail;
         if (!dalloc(&m->cosd, (size_t)LB_MAXN * LB_HALF * 4) || !dalloc(&m->sind, (size_t)LB_MAXN * LB_HALF * 4))
@@ -474,6 +476,27 @@ static int lb_alloc(lingbot *m, int N, int *slots, int is_pred) {
     return (int)nid;
 }
 
+/* ---- debugging: LINGBOT_DUMP=DIR writes the first forward pass's activations as f32 ---- */
+static const char *g_dump;
+
+static void dump_bf16(const char *name, const uint16_t *dptr, size_t n) {
+    if (!g_dump) return;
+    uint16_t *hb = malloc(n * 2);
+    float *hf = malloc(n * 4);
+    char path[1024];
+    if (hb && hf && hipMemcpy(hb, dptr, n * 2, hipMemcpyDeviceToHost) == hipSuccess) {
+        for (size_t i = 0; i < n; i++) hf[i] = bf2f(hb[i]);
+        snprintf(path, sizeof path, "%s/%s.f32", g_dump, name);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(hf, 4, n, f);
+            fclose(f);
+        }
+    }
+    free(hb);
+    free(hf);
+}
+
 /* ---- one forward pass ----
  * mode 0: video, x [48][F][128] f32 (bf16 values), N = 32 F tokens; out [2][48][F][128].
  * mode 1: action, x [30][4][4] (c, f, n), N = 16; out [2][30][4][4].
@@ -486,6 +509,8 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
     const int ch = mode == 0 ? 192 : LB_ACH;
     int slots[LB_MAXN];
     static int valid[LB_CAP];
+    static int calls;
+    g_dump = calls++ == 0 ? getenv("LINGBOT_DUMP") : NULL;
 
     /* input tokens */
     if (mode == 0) {
@@ -510,6 +535,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
     } else {
         if (lin(m, m->aw, m->ab, m->din, R, LB_ACH, D, 0, m->h)) return -1;
     }
+    dump_bf16("embed", m->h, (size_t)R * D);
 
     const lb_cond *c = mode == 0 ? &m->vc : &m->ac;
     if (lb_time(m, c, tf, F)) return -1;
@@ -530,8 +556,18 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         if (lin(m, b->qw, b->qb, m->n1, R, D, D, 0, m->q)) return -1;
         if (lin(m, b->kw, b->kb, m->n1, R, D, D, 0, m->k)) return -1;
         if (lin(m, b->vw, b->vb, m->n1, R, D, D, 0, m->v)) return -1;
-        wam_rmsnorm(m->q, m->q, b->qn, R, D, LB_EPS, 0);
-        wam_rmsnorm(m->k, m->k, b->kn, R, D, LB_EPS, 0);
+        if (l == 0) {
+            dump_bf16("b0_n1", m->n1, (size_t)R * D);
+            dump_bf16("b0_q", m->q, (size_t)R * D);
+            dump_bf16("b0_k", m->k, (size_t)R * D);
+            dump_bf16("b0_v", m->v, (size_t)R * D);
+        }
+        wam_rmsnorm(m->q, m->q, b->qn, R, D, LB_RMS_EPS, 0);
+        wam_rmsnorm(m->k, m->k, b->kn, R, D, LB_RMS_EPS, 0);
+        if (l == 0) {
+            dump_bf16("b0_qn", m->q, (size_t)R * D);
+            dump_bf16("b0_kn", m->k, (size_t)R * D);
+        }
         wam_rope(m->q, m->cosd, m->sind, R, N, D, LB_DH, 0);
         wam_rope(m->k, m->cosd, m->sind, R, N, D, LB_DH, 0);
         wam_scatter_rows(m->k, b->kp, m->slots_d, 2, N, LB_CAP, D, 0);
@@ -541,26 +577,35 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         for (int bb = 0; bb < 2; bb++)
             if (wam_attention(m->blas, m->q + (size_t)bb * N * D, m->kall + (size_t)bb * L * D,
                               m->vall + (size_t)bb * L * D, m->ao + (size_t)bb * N * D, m->S, m->P,
-                              m->O32, N, L, D, LB_NH, 0))
+                              m->O32, m->stat, N, L, D, LB_NH, 0))
                 return -1;
+        if (l == 0) dump_bf16("b0_ao", m->ao, (size_t)R * D);
         if (lin(m, b->ow, b->ob, m->ao, R, D, D, 0, m->a)) return -1;
+        if (l == 0) dump_bf16("b0_attn1", m->a, (size_t)R * D);
         wam_residual_gate(m->h, m->a, b->sst, m->tp, R, N, tpf, 2, D, 0);
         /* cross-attention to the prompt */
         wam_ln_affine(m->h, m->n1, b->n2w, b->n2b, R, D, 0);
         if (lin(m, b->cqw, b->cqb, m->n1, R, D, D, 0, m->q)) return -1;
-        wam_rmsnorm(m->q, m->q, b->cqn, R, D, LB_EPS, 0);
+        wam_rmsnorm(m->q, m->q, b->cqn, R, D, LB_RMS_EPS, 0);
         for (int bb = 0; bb < 2; bb++)
             if (wam_attention(m->blas, m->q + (size_t)bb * N * D, b->tk + (size_t)bb * LB_TXT * D,
                               b->tv + (size_t)bb * LB_TXT * D, m->ao + (size_t)bb * N * D, m->S, m->P,
-                              m->O32, N, LB_TXT, D, LB_NH, 0))
+                              m->O32, m->stat, N, LB_TXT, D, LB_NH, 0))
                 return -1;
         if (lin(m, b->cow, b->cob, m->ao, R, D, D, 0, m->a)) return -1;
+        if (l == 0) dump_bf16("b0_attn2", m->a, (size_t)R * D);
         wam_residual_add(m->h, m->a, R * D, 0);
         /* feed-forward */
         wam_ln_adaln(m->h, m->n1, b->sst, m->tp, R, N, tpf, 4, 3, D, 0);
         if (lin(m, b->uw, b->ub, m->n1, R, D, LB_FFN, 1, m->u)) return -1;
         if (lin(m, b->dw, b->db, m->u, R, LB_FFN, D, 0, m->a)) return -1;
+        if (l == 0) dump_bf16("b0_ffn", m->a, (size_t)R * D);
         wam_residual_gate(m->h, m->a, b->sst, m->tp, R, N, tpf, 5, D, 0);
+        if (g_dump) {
+            char nm[16];
+            snprintf(nm, sizeof nm, "blk%02d", l);
+            dump_bf16(nm, m->h, (size_t)R * D);
+        }
     }
 
     /* head */
@@ -571,6 +616,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         if (lin(m, m->aow, m->aob, m->nout, R, D, LB_ACH, 0, m->tmpo)) return -1;
     }
     CKH(hipMemcpy(m->hout, m->tmpo, (size_t)R * ch * 2, hipMemcpyDeviceToHost));
+    dump_bf16("out", m->tmpo, (size_t)R * ch);
     if (mode == 0) {
         for (int bb = 0; bb < 2; bb++)
             for (int t = 0; t < N; t++) {
@@ -608,7 +654,7 @@ int lingbot_reset(lingbot *m, const uint16_t *text_cond, const uint16_t *text_un
     for (int l = 0; l < LB_NL; l++) {
         lb_block *b = &m->blk[l];
         if (lin(m, b->ckw, b->ckb, m->text_h, T, D, D, 0, m->tmpT)) return -1;
-        wam_rmsnorm(m->tmpT, b->tk, b->ckn, T, D, LB_EPS, 0);
+        wam_rmsnorm(m->tmpT, b->tk, b->ckn, T, D, LB_RMS_EPS, 0);
         if (lin(m, b->cvw, b->cvb, m->text_h, T, D, D, 0, b->tv)) return -1;
     }
     CKH(hipDeviceSynchronize());

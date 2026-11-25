@@ -1,0 +1,150 @@
+/* lingbot-hip: LingBot-VA's transformer on the GPU over a recorded session.
+ *
+ *   lingbot-hip --gguf lingbot_va_transformer_bf16.gguf --session DIR [--quiet]
+ *
+ * DIR is python/lingbot_export.py's output (manifest.txt, norm_stat.f32, the
+ * text embeddings, one directory per request). Each predict writes
+ * DIR/<req>/out_act.f32 and out_lat.f32 next to the reference's exp_*;
+ * tests/compare_lingbot.py scores them. */
+#include "lingbot.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CH 48
+#define PX 128
+#define TXT_BYTES ((size_t)512 * 4096 * 2)
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+static void *read_exact(const char *dir, const char *name, size_t bytes) {
+    char path[1600];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "lingbot-hip: cannot open %s\n", path);
+        return NULL;
+    }
+    void *p = malloc(bytes);
+    if (p && fread(p, 1, bytes, f) != bytes) {
+        fprintf(stderr, "lingbot-hip: %s is shorter than %zu bytes\n", path, bytes);
+        free(p);
+        p = NULL;
+    }
+    fclose(f);
+    return p;
+}
+
+static int write_file(const char *dir, const char *name, const void *p, size_t bytes) {
+    char path[1600];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t n = fwrite(p, 1, bytes, f);
+    fclose(f);
+    return n == bytes ? 0 : -1;
+}
+
+static int run_predict(lingbot *m, const char *dir, int st, int quiet, double *ms) {
+    float *nl = read_exact(dir, "noise_lat.f32", (size_t)CH * 4 * PX * 4);
+    float *na = read_exact(dir, "noise_act.f32", (size_t)30 * 16 * 4);
+    float *init = st == 0 ? read_exact(dir, "init.f32", (size_t)CH * PX * 4) : NULL;
+    float oa[7 * 16];
+    float *ol = malloc(sizeof(float) * CH * 4 * PX);
+    int rc = -1;
+    if (nl && na && (st != 0 || init) && ol) {
+        double t0 = now_ms();
+        rc = lingbot_predict(m, init, nl, na, oa, ol);
+        *ms = now_ms() - t0;
+        if (rc == 0 && (write_file(dir, "out_act.f32", oa, sizeof oa) ||
+                        write_file(dir, "out_lat.f32", ol, sizeof(float) * CH * 4 * PX)))
+            rc = -1;
+        if (!quiet) printf("predict %s  st %d  %.1f ms\n", dir, st, *ms);
+    }
+    free(nl);
+    free(na);
+    free(init);
+    free(ol);
+    return rc;
+}
+
+static int run_cache(lingbot *m, const char *dir, int F, int quiet, double *ms) {
+    float *lat = read_exact(dir, "latent.f32", (size_t)CH * F * PX * 4);
+    float *state = read_exact(dir, "state.f32", (size_t)7 * 16 * 4);
+    int rc = -1;
+    if (lat && state) {
+        double t0 = now_ms();
+        rc = lingbot_cache_update(m, lat, F, state);
+        *ms = now_ms() - t0;
+        if (!quiet) printf("cache   %s  F %d  %.1f ms  -> st %d\n", dir, F, *ms, lingbot_frame_st(m));
+    }
+    free(lat);
+    free(state);
+    return rc;
+}
+
+int main(int argc, char **argv) {
+    const char *gguf = NULL, *session = NULL;
+    int quiet = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--gguf") && i + 1 < argc) gguf = argv[++i];
+        else if (!strcmp(argv[i], "--session") && i + 1 < argc) session = argv[++i];
+        else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+        else gguf = NULL, session = NULL, i = argc;
+    }
+    if (!gguf || !session) {
+        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--quiet]\n");
+        return 2;
+    }
+    char path[1200];
+    snprintf(path, sizeof path, "%s/norm_stat.f32", session);
+    const char *err = NULL;
+    lingbot *m = lingbot_open(gguf, path, &err);
+    if (!m) {
+        fprintf(stderr, "lingbot-hip: %s\n", err ? err : "open failed");
+        return 1;
+    }
+    snprintf(path, sizeof path, "%s/manifest.txt", session);
+    FILE *man = fopen(path, "r");
+    if (!man) {
+        fprintf(stderr, "lingbot-hip: no manifest at %s\n", path);
+        lingbot_close(m);
+        return 1;
+    }
+    char line[1024], kind[32], a[256], b[256], dir[1200];
+    int rc = 0, np = 0, nc = 0;
+    double tp = 0, tc = 0, ms = 0;
+    while (rc == 0 && fgets(line, sizeof line, man)) {
+        if (sscanf(line, "%31s %255s %255s", kind, a, b) != 3) continue;
+        if (!strcmp(kind, "text")) {
+            uint16_t *c = read_exact(session, a, TXT_BYTES);
+            uint16_t *u = read_exact(session, b, TXT_BYTES);
+            rc = !c || !u || lingbot_reset(m, c, u) != 0;
+            free(c);
+            free(u);
+            continue;
+        }
+        snprintf(dir, sizeof dir, "%s/%s", session, a);
+        if (!strcmp(kind, "predict")) {
+            rc = run_predict(m, dir, atoi(b), quiet, &ms) != 0;
+            tp += ms;
+            np++;
+        } else if (!strcmp(kind, "cache")) {
+            rc = run_cache(m, dir, atoi(b), quiet, &ms) != 0;
+            tc += ms;
+            nc++;
+        }
+    }
+    fclose(man);
+    if (np) printf("predict mean %.1f ms over %d, cache update mean %.1f ms over %d\n", tp / np, np,
+                   nc ? tc / nc : 0.0, nc);
+    lingbot_close(m);
+    if (rc) fprintf(stderr, "lingbot-hip: failed\n");
+    return rc ? 1 : 0;
+}
