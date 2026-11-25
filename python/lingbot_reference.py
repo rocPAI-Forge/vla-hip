@@ -13,6 +13,8 @@ runtime-KV self-attention are CUDA-only.
            negative), as VA_Server._get_t5_prompt_embeds makes them, weights
            from the text-encoder GGUF. Needs transformers with torch (run it
            with Embodied.cpp's venv); writes OUT/<task>.npy [512, 4096] f32.
+  vae_f32  the upstream VAE in f32 on the frames of sessions (OUT/vae_f32.npz), the
+           yardstick of tests/gate_lingbot_vae.py: how far bf16 is from f32.
   session  a LIBERO-10 rollout the way evaluation/libero/client.py drives the
            server: reset, then per chunk a predict on the episode's first
            frame (the server encodes it only on chunk 0), the [7, 4, 4] chunk
@@ -367,6 +369,44 @@ def cmd_replay(a):
     print(f"{a.out}: {a.threads} threads, {time.time() - t0:.1f} s", flush=True)
 
 
+def cmd_vae_f32(a):
+    """The upstream streaming VAE encoder in f32 on the sessions' frames: the yardstick for
+    the VAE's bf16 rounding (how far the reference's own bf16 latents sit from f32). Each
+    session (OUT of cmd_session) is one episode: a fresh stream, every request with frames
+    encoded in order, as VA_Server._encode_obs. Writes OUT/vae_f32.npz keyed "<dir>/<req>"."""
+    import torch
+    import diffusers.utils  # noqa: F401  probes for flash_attn before the stubs exist
+    for m in ("flash_attn_interface", "flash_attn"):
+        mod = types.ModuleType(m)
+        mod.__spec__ = importlib.machinery.ModuleSpec(m, None)
+        mod.flash_attn_func = None
+        sys.modules.setdefault(m, mod)
+    sys.path.insert(0, str(UPSTREAM / "wan_va"))
+    from modules.utils import WanVAEStreamingWrapper, load_vae
+    torch.set_num_threads(a.threads)
+    vae = load_vae(str(MODELS / "up" / "vae"), torch_dtype=torch.float32, torch_device="cpu")
+    sw = WanVAEStreamingWrapper(vae)
+    mean = torch.tensor(vae.config.latents_mean)
+    inv_std = 1.0 / torch.tensor(vae.config.latents_std)
+    out = {}
+    for d in a.sessions:
+        d = Path(d)
+        sw.clear_cache()
+        for f in sorted(d.glob("req_*.npz")):
+            z = np.load(f)
+            if z["frames"].size == 0:
+                continue
+            with torch.no_grad():
+                x = torch.from_numpy(z["frames"]).float().permute(0, 4, 1, 2, 3)
+                x = x / 255.0 * 2.0 - 1.0
+                mu, _ = torch.chunk(sw.encode_chunk(x), 2, dim=1)
+                mu = ((mu.float() - mean.view(1, -1, 1, 1, 1)) * inv_std.view(1, -1, 1, 1, 1))
+                lat = torch.cat(mu.split(1, dim=0), dim=-1)[0].numpy()
+            out[f"{d.name}/{f.name}"] = lat
+            print(f"{d.name}/{f.name}: {lat.shape[1]} latent frames", flush=True)
+    np.savez(Path(a.out) / "vae_f32.npz", **out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -394,8 +434,13 @@ def main():
     r.add_argument("--threads", type=int, default=16)
     r.add_argument("--t5", required=True)
     r.add_argument("--out", required=True)
+    v = sub.add_parser("vae_f32")
+    v.add_argument("sessions", nargs="+")
+    v.add_argument("--threads", type=int, default=16)
+    v.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"t5": cmd_t5, "session": cmd_session, "probe": cmd_probe, "replay": cmd_replay}[a.cmd](a)
+    {"t5": cmd_t5, "session": cmd_session, "probe": cmd_probe, "replay": cmd_replay,
+     "vae_f32": cmd_vae_f32}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -90,6 +90,32 @@ void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s)
 int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out, float *S,
                   uint16_t *P, float *O32, float *stat, int N, int L, int D, int H, hipStream_t s);
 
+/* ---- video VAE encoder (lingbot_vae.c). Channel-last activations [B][T][H][W][C], B = 2. ---- */
+
+/* [B][T][64][64][12] bf16 patches from uint8 frames [B][T][128][128][3]. */
+void wam_vae_stage(const uint8_t *fr, uint16_t *out, int B, int T, hipStream_t s);
+
+/* Channel RMSNorm of V rows of C (F.normalize * sqrt(C) * gamma, bf16 steps). */
+void wam_vae_rmsnorm(const uint16_t *x, uint16_t *out, const uint16_t *g, int V, int C,
+                     hipStream_t s);
+
+/* im2col rows [row0, row0 + rows) of a conv over src [B][Tb][H][W][C] (K = C*KT*KH*KW padded
+ * to Kp columns; the caller zeroes X). */
+void wam_vae_im2col(const uint16_t *src, uint16_t *X, int row0, int rows, int Tb, int H, int W,
+                    int C, int To, int Ho, int Wo, int KT, int KH, int KW, int st_t, int st_h,
+                    int st_w, int ph, int pw, int Kp, hipStream_t s);
+
+/* The shortcut AvgDown3D of a residual down block (see the kernel). */
+void wam_vae_avgdown(const uint16_t *src, uint16_t *dst, int B, int T, int H, int W, int C,
+                     int Cout, int ft, int fs, int padT, int To, int Ho, int Wo, hipStream_t s);
+
+/* Spatial attention per frame over HW <= 64 positions: qkv [V][3C] -> out [V][C]. */
+void wam_vae_attn(const uint16_t *qkv, uint16_t *out, int V, int HW, int C, hipStream_t s);
+
+/* Latent [48][T][8][16] f32 (bf16 values) from mu of [B][T][8][8][96] bf16. */
+void wam_vae_latent(const uint16_t *mu, float *lat, const float *mean, const float *inv, int T,
+                    hipStream_t s);
+
 #ifdef __cplusplus
 }
 #endif

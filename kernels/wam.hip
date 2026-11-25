@@ -641,8 +641,200 @@ __global__ void k_wam_splitk(const float *__restrict__ ws, int nz, const uint16_
     Y[(i / N) * ldy + i % N] = fbv(v);
 }
 
+/* ---- video VAE encoder (Wan 2.2 AutoencoderKLWan.encoder, streaming) ----
+ * Activations are channel-last [B][T][H][W][C] bf16, B = the two cameras. Convolutions are
+ * im2col (k_vae_im2col) followed by the WMMA GEMM, with the causal time cache kept by the
+ * host. */
+
+/* [B][T][64][64][12] from uint8 frames [B][T][128][128][3]: 2 x 2 pixel patches, channel
+ * c * 4 + pw * 2 + ph (diffusers' patchify order), x = v / 255 * 2 - 1 in f32. */
+__global__ void k_vae_stage(const uint8_t *__restrict__ fr, uint16_t *__restrict__ out, int T,
+                            size_t n) {
+    const size_t i = (size_t)blockIdx.x * BS + threadIdx.x;
+    if (i >= n) return;
+    const int k = (int)(i % 12);
+    size_t p = i / 12;
+    const int w = (int)(p % 64);
+    p /= 64;
+    const int h = (int)(p % 64);
+    p /= 64;
+    const int t = (int)(p % T);
+    const int b = (int)(p / T);
+    const int c = k >> 2, pw = (k >> 1) & 1, ph = k & 1;
+    const int y = h * 2 + ph, x = w * 2 + pw;
+    const float v = (float)fr[((((size_t)b * T + t) * 128 + y) * 128 + x) * 3 + c];
+    out[i] = fbv(v / 255.0f * 2.0f - 1.0f);
+}
+
+/* WanRMS_norm over the channels of one row: F.normalize(x, dim=1) * sqrt(C) * gamma, each
+ * step rounded to bf16 as torch's bf16 ops are (the norm's reduction in f32). */
+__global__ void k_vae_rmsnorm(const uint16_t *__restrict__ x, uint16_t *__restrict__ out,
+                              const uint16_t *__restrict__ g, int C) {
+    __shared__ float red[BS];
+    const uint16_t *xr = x + (size_t)blockIdx.x * C;
+    uint16_t *o = out + (size_t)blockIdx.x * C;
+    float s = 0.f;
+    for (int c = threadIdx.x; c < C; c += BS) {
+        const float v = bfv(xr[c]);
+        s += v * v;
+    }
+    const float ss = block_sum<BS>(s, red);
+    const float den = bfv(fbv(fmaxf(bfv(fbv(sqrtf(ss))), 1e-12f)));
+    const float scale = (float)sqrt((double)C);
+    for (int c = threadIdx.x; c < C; c += BS) {
+        float q = bfv(fbv(bfv(xr[c]) / den));
+        q = bfv(fbv(q * scale));
+        o[c] = fbv(q * bfv(g[c]));
+    }
+}
+
+/* im2col rows [row0, row0 + rows) of a convolution over src [B][Tb][H][W][C]: output frame to,
+ * row ho, column wo read taps (to * st_t + kt, ho * st_h + kh - ph, wo * st_w + kw - pw);
+ * zero outside. Column c * KT*KH*KW + kt*KH*KW + kh*KW + kw (torch's weight order). The
+ * caller zeroes X first (the K padding). */
+__global__ void k_vae_im2col(const uint16_t *__restrict__ src, uint16_t *__restrict__ X, int row0,
+                             int rows, int Tb, int H, int W, int C, int To, int Ho, int Wo, int KT,
+                             int KH, int KW, int st_t, int st_h, int st_w, int ph, int pw, int Kp) {
+    const size_t i = (size_t)blockIdx.x * BS + threadIdx.x;
+    if (i >= (size_t)rows * C) return;
+    const int r = (int)(i / C), c = (int)(i % C);
+    int row = row0 + r;
+    const int wo = row % Wo;
+    row /= Wo;
+    const int ho = row % Ho;
+    row /= Ho;
+    const int to = row % To, b = row / To;
+    const int KHW = KH * KW;
+    uint16_t *d = X + (size_t)r * Kp + (size_t)c * KT * KHW;
+    for (int kt = 0; kt < KT; ++kt)
+        for (int kh = 0; kh < KH; ++kh)
+            for (int kw = 0; kw < KW; ++kw) {
+                const int tb = to * st_t + kt, hh = ho * st_h + kh - ph, ww = wo * st_w + kw - pw;
+                uint16_t v = 0;
+                if (hh >= 0 && hh < H && ww >= 0 && ww < W)
+                    v = src[((((size_t)b * Tb + tb) * H + hh) * W + ww) * C + c];
+                d[kt * KHW + kh * KW + kw] = v;
+            }
+}
+
+/* The shortcut's AvgDown3D: time zero-padded at the front by padT, then the mean over
+ * groups of the stacked (channel, time, h, w) factors, as the upstream reshape orders them. */
+__global__ void k_vae_avgdown(const uint16_t *__restrict__ src, uint16_t *__restrict__ dst, int T,
+                              int H, int W, int C, int Cout, int ft, int fs, int padT, int To,
+                              int Ho, int Wo, size_t n) {
+    const size_t i = (size_t)blockIdx.x * BS + threadIdx.x;
+    if (i >= n) return;
+    const int o = (int)(i % Cout);
+    size_t q = i / Cout;
+    const int wo = (int)(q % Wo);
+    q /= Wo;
+    const int ho = (int)(q % Ho);
+    q /= Ho;
+    const int to = (int)(q % To), b = (int)(q / To);
+    const int factor = ft * fs * fs, group = C * factor / Cout, fss = fs * fs;
+    float sum = 0.f;
+    for (int g = 0; g < group; ++g) {
+        const int s = o * group + g;
+        const int c = s / factor, qq = s % factor;
+        const int dt = qq / fss, dh = (qq / fs) % fs, dw = qq % fs;
+        const int tp = to * ft + dt - padT;
+        if (tp < 0) continue;
+        const int hh = ho * fs + dh, ww = wo * fs + dw;
+        sum += bfv(src[((((size_t)b * T + tp) * H + hh) * W + ww) * C + c]);
+    }
+    dst[i] = fbv(sum / (float)group);
+}
+
+/* Single-head spatial attention per frame (HW <= 64 keys): qkv rows [V][3C] (q | k | v),
+ * one block per query row, scores in f32. */
+__global__ void k_vae_attn(const uint16_t *__restrict__ qkv, uint16_t *__restrict__ out, int HW,
+                           int C) {
+    __shared__ float p[64];
+    const int q = blockIdx.x, g = q / HW;
+    const uint16_t *qr = qkv + (size_t)q * 3 * C;
+    const float scale = 1.0f / sqrtf((float)C);
+    for (int j = threadIdx.x; j < HW; j += BS) {
+        const uint16_t *kr = qkv + (size_t)(g * HW + j) * 3 * C + C;
+        float s = 0.f;
+        for (int d = 0; d < C; ++d) s += bfv(qr[d]) * bfv(kr[d]);
+        p[j] = s * scale;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float m = p[0];
+        for (int j = 1; j < HW; ++j) m = fmaxf(m, p[j]);
+        float sum = 0.f;
+        for (int j = 0; j < HW; ++j) {
+            p[j] = expf(p[j] - m);
+            sum += p[j];
+        }
+        for (int j = 0; j < HW; ++j) p[j] /= sum;
+    }
+    __syncthreads();
+    uint16_t *o = out + (size_t)q * C;
+    for (int d = threadIdx.x; d < C; d += BS) {
+        float acc = 0.f;
+        for (int j = 0; j < HW; ++j) acc += p[j] * bfv(qkv[(size_t)(g * HW + j) * 3 * C + 2 * C + d]);
+        o[d] = fbv(acc);
+    }
+}
+
+/* Latent [48][T][8][16] from mu = the first 48 of the 96 encoder channels, [B][T][8][8][96]
+ * (cameras side by side along the width), normalised as VA_Server.normalize_latents. */
+__global__ void k_vae_latent(const uint16_t *__restrict__ mu, float *__restrict__ lat,
+                             const float *__restrict__ mean, const float *__restrict__ inv, int T,
+                             size_t n) {
+    const size_t i = (size_t)blockIdx.x * BS + threadIdx.x;
+    if (i >= n) return;
+    const int wall = (int)(i % 16);
+    size_t q = i / 16;
+    const int h = (int)(q % 8);
+    q /= 8;
+    const int t = (int)(q % T), c = (int)(q / T);
+    const int b = wall / 8, w = wall % 8;
+    const float v = bfv(mu[((((size_t)b * T + t) * 8 + h) * 8 + w) * 96 + c]);
+    lat[i] = bfv(fbv((v - mean[c]) * inv[c]));
+}
+
 
 extern "C" {
+
+void wam_vae_stage(const uint8_t *fr, uint16_t *out, int B, int T, hipStream_t s) {
+    size_t n = (size_t)B * T * 64 * 64 * 12;
+    k_vae_stage<<<(unsigned)((n + BS - 1) / BS), BS, 0, s>>>(fr, out, T, n);
+}
+
+void wam_vae_rmsnorm(const uint16_t *x, uint16_t *out, const uint16_t *g, int V, int C,
+                     hipStream_t s) {
+    k_vae_rmsnorm<<<V, BS, 0, s>>>(x, out, g, C);
+}
+
+void wam_vae_im2col(const uint16_t *src, uint16_t *X, int row0, int rows, int Tb, int H, int W,
+                    int C, int To, int Ho, int Wo, int KT, int KH, int KW, int st_t, int st_h,
+                    int st_w, int ph, int pw, int Kp, hipStream_t s) {
+    size_t n = (size_t)rows * C;
+    k_vae_im2col<<<(unsigned)((n + BS - 1) / BS), BS, 0, s>>>(src, X, row0, rows, Tb, H, W, C, To,
+                                                             Ho, Wo, KT, KH, KW, st_t, st_h, st_w,
+                                                             ph, pw, Kp);
+}
+
+void wam_vae_avgdown(const uint16_t *src, uint16_t *dst, int B, int T, int H, int W, int C,
+                     int Cout, int ft, int fs, int padT, int To, int Ho, int Wo, hipStream_t s) {
+    size_t n = (size_t)B * To * Ho * Wo * Cout;
+    k_vae_avgdown<<<(unsigned)((n + BS - 1) / BS), BS, 0, s>>>(src, dst, T, H, W, C, Cout, ft, fs,
+                                                              padT, To, Ho, Wo, n);
+}
+
+void wam_vae_attn(const uint16_t *qkv, uint16_t *out, int V, int HW, int C, hipStream_t s) {
+    k_vae_attn<<<V, BS, 0, s>>>(qkv, out, HW, C);
+}
+
+void wam_vae_latent(const uint16_t *mu, float *lat, const float *mean, const float *inv, int T,
+                    hipStream_t s) {
+    size_t n = (size_t)48 * T * 8 * 16;
+    k_vae_latent<<<(unsigned)((n + BS - 1) / BS), BS, 0, s>>>(mu, lat, mean, inv, T, n);
+}
+
 
 void wam_ln_adaln(const uint16_t *x, uint16_t *out, const uint16_t *sst, const uint16_t *tp,
                   int R, int N, int tpf, int ia, int ib, int D, hipStream_t s) {
