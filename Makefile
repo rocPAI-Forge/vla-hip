@@ -95,7 +95,7 @@ tests/test_kernels.o: tests/test_kernels.hip
 tests/test_kernels: tests/test_kernels.o kernels/vla_kernels.o kernels/vla_wmma.o
 	$(HIPCC) -o $@ $^ $(LDLIBS)
 
-test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
+test: vla-hip libvla_hip.so tests/test_kernels vla-oracle lingbot-hip liblingbot_hip.so
 	./tests/test_kernels
 	./tests/run_gate.sh
 	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh tests/run_gate_gr00t_sonic.sh tests/run_gate_vlajepa.sh \
@@ -108,6 +108,9 @@ test: vla-hip libvla_hip.so tests/test_kernels vla-oracle
 	./tests/run_gate_vla_adapter.sh
 	./tests/run_gate_xr0.sh
 	./tests/run_gate_xr1.sh
+	chmod +x tests/run_gate_lingbot.sh tests/run_gate_lingbot_vae.sh
+	./tests/run_gate_lingbot.sh
+	./tests/run_gate_lingbot_vae.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh

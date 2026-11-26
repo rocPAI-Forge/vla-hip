@@ -134,5 +134,21 @@ at once: 314 s wall, predict 15.3 s mean and cache update 1.1 s, which is about
 was 8.4 to 8.9 s (includes the first-frame VAE), above the 5.6 s the engine
 takes on the recorded sessions; that gap is not explained yet.
 
+### LIBERO-10, one seed (BF16)
+
+`python/lingbot_libero.py --suite libero_10 --n-episodes 20 --noise-seed 0`
+(200 episodes, env seed 42, 800 env timesteps, GPU transformer and VAE):
+**196/200 (98.0%)**. Per task: 20, 20, 19, 19, 20, 19, 20, 20, 19, 20. The four
+failures all reached the 800-step cap (50 chunks); none crashed. Successful
+episodes take 170 to 599 steps (median 256). Mean predict 8.27 s per chunk
+(includes the first-frame VAE), cache update 0.60 s, 9.2 h of episode wall
+time. Published LingBot-VA on LIBERO-10 is 98.5 +/- 0.5. One seed of 200
+episodes cannot separate the two (the binomial standard error alone is about
+1%), and this is not yet the AGENTS.md comparison: vla.cpp's CPU engine through
+the same loop and the noise floor are still to do. Results and summary are in
+`outputs/lingbot/libero_10_seed0/` (`results.jsonl`, `summary.json`).
+
+Seed 1 is the second draw of the same protocol (`outputs/lingbot/libero_10_seed1/`).
+
 Per AGENTS.md's latency rules, the ledger row (vla-hip vs vla.cpp CPU and ROCm
 on the same inputs, the phase split, and the int8 path) is not yet written.
