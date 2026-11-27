@@ -597,7 +597,11 @@ static void dump_bf16(const char *name, const uint16_t *dptr, size_t n) {
 static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int F, int update, float *out) {
     const int D = LB_D;
     const int N = mode == 0 ? F * LB_TPF : LB_NA;
-    const int R = 2 * N;
+    /* An action denoise step uses the conditional prompt's output only (guidance 1, and its
+     * slots are freed afterwards), so it skips the empty prompt's batch element; every row
+     * is independent, so the rest is bitwise what the two-batch step gives. */
+    const int NB = mode == 1 && update == 0 ? 1 : 2;
+    const int R = NB * N;
     const int tpf = N / F;
     const int ch = mode == 0 ? 192 : LB_ACH;
     int slots[LB_MAXN];
@@ -621,7 +625,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
             for (int c = 0; c < LB_ACH; c++)
                 m->hin[t * ch + c] = c < LB_USED ? f2bf(x[c * LB_NA + t]) : 0;
     }
-    memcpy(m->hin + (size_t)N * ch, m->hin, (size_t)N * ch * 2);
+    if (NB == 2) memcpy(m->hin + (size_t)N * ch, m->hin, (size_t)N * ch * 2);
     CKH(hipMemcpy(m->din, m->hin, (size_t)R * ch * 2, hipMemcpyHostToDevice));
     if (mode == 0) {
         if (lin(m, m->pw, m->pb, m->din, R, 192, D, 0, m->h)) return -1;
@@ -683,16 +687,16 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         }
         wam_rope(m->q, m->cosd, m->sind, R, N, D, LB_DH, 0);
         wam_rope(m->k, m->cosd, m->sind, R, N, D, LB_DH, 0);
-        wam_scatter_rows(m->k, b->kp, m->slots_d, 2, N, LB_CAP, D, 0);
-        wam_scatter_rows(m->v, b->vp, m->slots_d, 2, N, LB_CAP, D, 0);
+        wam_scatter_rows(m->k, b->kp, m->slots_d, NB, N, LB_CAP, D, 0);
+        wam_scatter_rows(m->v, b->vp, m->slots_d, NB, N, LB_CAP, D, 0);
         if (reuse) {
-            wam_scatter_rows(m->k, b->kc, m->pos_d, 2, N, L, D, 0);
-            wam_scatter_vt(m->v, b->vc, m->pos_d, 2, N, Lp, D, 0);
+            wam_scatter_rows(m->k, b->kc, m->pos_d, NB, N, L, D, 0);
+            wam_scatter_vt(m->v, b->vc, m->pos_d, NB, N, Lp, D, 0);
         } else {
             wam_gather_rows(b->kp, m->valid_d, b->kc, 2, L, LB_CAP, D, 0);
             wam_gather_vt(b->vp, m->valid_d, b->vc, 2, L, Lp, LB_CAP, D, 0);
         }
-        for (int bb = 0; bb < 2; bb++)
+        for (int bb = 0; bb < NB; bb++)
             if (wam_attention(m->q + (size_t)bb * N * D, b->kc + (size_t)bb * L * D,
                               b->vc + (size_t)bb * D * Lp, m->ao + (size_t)bb * N * D, m->S, m->P,
                               m->O32, m->stat, N, L, D, LB_NH, 0))
@@ -705,7 +709,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         wam_ln_affine(m->h, m->n1, b->n2w, b->n2b, R, D, 0);
         if (lin_q(m, b->cqw, &b->q8[4], b->cqb, m->n1, R, D, D, 0, m->q)) return -1;
         wam_rmsnorm(m->q, m->q, b->cqn, R, D, LB_RMS_EPS, 0);
-        for (int bb = 0; bb < 2; bb++)
+        for (int bb = 0; bb < NB; bb++)
             if (wam_attention(m->q + (size_t)bb * N * D, b->tk + (size_t)bb * LB_TXT * D,
                               b->tv + (size_t)bb * D * LB_TXT, m->ao + (size_t)bb * N * D, m->S, m->P,
                               m->O32, m->stat, N, LB_TXT, D, LB_NH, 0))
@@ -741,7 +745,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
     CKH(hipMemcpy(m->hout, m->tmpo, (size_t)R * ch * 2, hipMemcpyDeviceToHost));
     dump_bf16("out", m->tmpo, (size_t)R * ch);
     if (mode == 0) {
-        for (int bb = 0; bb < 2; bb++)
+        for (int bb = 0; bb < NB; bb++)
             for (int t = 0; t < N; t++) {
                 int fl = t / LB_TPF, hh = (t % LB_TPF) / 8, ww = t % 8;
                 for (int n = 0; n < 4; n++)
@@ -752,7 +756,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
                     }
             }
     } else {
-        for (int bb = 0; bb < 2; bb++)
+        for (int bb = 0; bb < NB; bb++)
             for (int t = 0; t < N; t++)
                 for (int cc = 0; cc < LB_ACH; cc++)
                     out[((size_t)bb * LB_ACH + cc) * LB_NA + t] =
