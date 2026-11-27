@@ -8,10 +8,11 @@ shares no kernels with the VLA models; the engine is planned as `src/lingbot.c`
 with `kernels/wam_*.hip`.
 
 Status (2026-11-25): weights and reference in place. The transformer runs on
-the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; about
-5.6 s per chunk), and so does the VAE encoder (`src/lingbot_vae.c`, gated on
-task 0; see Plan). The LIBERO closed loop runs in process
-(`python/lingbot_libero.py`) with one seed; results below are the ones measured
+the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 5 s per
+chunk on the first chunks, rising to 11 s as the KV cache fills), and so does the
+VAE encoder (`src/lingbot_vae.c`, gated on task 0; see Plan). The LIBERO closed loop
+runs in process (`python/lingbot_libero.py`) on LIBERO-10 with two seeds; results
+below are the ones measured
 so far.
 
 ## Weights
@@ -131,8 +132,8 @@ chunks, 297 steps, success).
 Measured on gfx1151: the closed loop, task 0 episode 0 (seed 0), two processes
 at once: 314 s wall, predict 15.3 s mean and cache update 1.1 s, which is about
 2x the single-process figure because the GPU is shared. The single-process predict
-was 8.4 to 8.9 s (includes the first-frame VAE), above the 5.6 s the engine
-takes on the recorded sessions; that gap is not explained yet.
+was 8.4 to 8.9 s (includes the first-frame VAE). The gap to the engine's first
+chunks is the KV-cache growth described under LIBERO-10 above, not the loop.
 
 ### LIBERO-10, one seed (BF16)
 
@@ -148,7 +149,25 @@ episodes cannot separate the two (the binomial standard error alone is about
 the same loop and the noise floor are still to do. Results and summary are in
 `outputs/lingbot/libero_10_seed0/` (`results.jsonl`, `summary.json`).
 
-Seed 1 is the second draw of the same protocol (`outputs/lingbot/libero_10_seed1/`).
+Seed 1 is the second draw of the same protocol (`outputs/lingbot/libero_10_seed1/`):
+**193/200 (96.5%)**. Per task: 20, 19, 20, 19, 19, 19, 20, 20, 17, 20. Mean predict
+8.33 s, 9.6 h of episode wall time. One MuJoCo instability warning in the log, no
+crash. Both seeds together: **389/400 (97.25%)**, about 1.25 points under the
+published 98.5. With 400 episodes the standard error is about 0.8 points, so the
+gap is suggestive, not conclusive.
+
+Other suites: the released checkpoint is `lingbot-va-posttrain-libero-long`
+(LIBERO-LONG, which is LIBERO-10), and no checkpoint is published for spatial,
+object or goal. As for XR1, LIBERO is run on LIBERO-10 only; the other three are
+not applicable to this checkpoint.
+
+Predict time is not constant over an episode. Timed on the idle GPU with random
+inputs, 20 consecutive chunks: predict 5.1 s on chunk 0, rising to 11.1 s by chunk
+13 and flat after that; cache update 0.2 s rising to 0.36 s. The attention over
+the KV cache grows until the window is full. The 5.6 s per chunk in the earlier
+commit message was an average over the first chunks, not a per-chunk figure. Idle
+gaps between predicts make no difference (a 3 s gap per chunk gives the same curve).
+The closed loop's 8.3 s mean is this curve averaged over an episode.
 
 Per AGENTS.md's latency rules, the ledger row (vla-hip vs vla.cpp CPU and ROCm
 on the same inputs, the phase split, and the int8 path) is not yet written.
