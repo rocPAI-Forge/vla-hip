@@ -135,6 +135,39 @@ at once: 314 s wall, predict 15.3 s mean and cache update 1.1 s, which is about
 was 8.4 to 8.9 s (includes the first-frame VAE). The gap to the engine's first
 chunks is the KV-cache growth described under LIBERO-10 above, not the loop.
 
+### int8 (W8A16, opt-in: `VLA_HIP_EXPERT_I8=1`)
+
+The FFN pair (`ffn_up`, `ffn_down`) of every block runs int8 at M <= 32 (the action
+rows, through `wam_gemm_i8_ld`). Weights are quantized at load: per output row and
+128-wide k group, `S = max|W| / 127`, `Q = clamp(rint(W / S))`; the GEMM dequantizes
+in registers to `bf16(Q * S)`, so the WMMA and the f32 accumulation are those of the
+bf16 kernel (the kernel is bitwise equal to it on the dequantized weights, checked
+with random inputs). Activations stay bf16. The bf16 weights stay for the video rows.
+Not shared with VLA: the int8 kernels are in `kernels/wam.hip`.
+
+Gate (`tests/run_gate_lingbot.sh`, worst of three predicts per session, bar 0.333
+times the noise draw's move, PASS if under it):
+
+| Int8 on | t0 | t1 | t2 | t3 | t4 | t5 | t6 | t7 | |
+|---------|----|----|----|----|----|----|----|----|--|
+| none (bf16) | 0.172 | 0.274 | 0.172 | 0.222 | 0.093 | 0.295 | 0.178 | 0.259 | PASS |
+| all 8 block GEMMs, per row scale | 0.237 | 0.285 | 0.341 | 0.186 | 0.072 | 0.248 | 0.165 | 0.257 | FAIL (t2) |
+| all 8, per 128-group scale | 0.236 | 0.280 | 0.246 | 0.192 | 0.085 | 0.390 | 0.184 | 0.260 | FAIL (t5) |
+| FFN pair (default) | 0.193 | 0.281 | 0.271 | 0.197 | 0.095 | 0.239 | 0.149 | 0.259 | PASS |
+
+The per-row scale let one outlier set the step of a whole row, so the 128-group
+scale replaced it. Even so, quantizing the attention GEMMs as well fails one session,
+so only the FFN pair is int8.
+
+Speed (20 chunks on the idle GPU, random inputs; the timing script is not kept in the repo):
+predict 11.2 s late in the episode with bf16, 10.9 s with the FFN pair int8, mean
+8.8 s and 8.5 s. About 4%: the action GEMMs are not limited by weight bandwidth at
+this shape, and the in-register dequantize costs about what the halved bytes save.
+A bigger gain would need the stream kernel itself reworked, not the number format.
+
+`VLA_I8_MASK` (hex, bit i = weight i of `qw kw vw ow cqw cow uw dw`, default `c0`)
+selects the int8 weights for experiments.
+
 ### LIBERO-10, one seed (BF16)
 
 `python/lingbot_libero.py --suite libero_10 --n-episodes 20 --noise-seed 0`

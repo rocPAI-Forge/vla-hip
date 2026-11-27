@@ -110,6 +110,7 @@ test: vla-hip libvla_hip.so tests/test_kernels vla-oracle lingbot-hip liblingbot
 	./tests/run_gate_xr1.sh
 	chmod +x tests/run_gate_lingbot.sh tests/run_gate_lingbot_vae.sh
 	./tests/run_gate_lingbot.sh
+	VLA_HIP_EXPERT_I8=1 ./tests/run_gate_lingbot.sh
 	./tests/run_gate_lingbot_vae.sh
 
 bench: vla-hip vla-oracle

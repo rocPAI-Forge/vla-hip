@@ -897,6 +897,151 @@ void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s) {
     k_f32_to_bf16<<<(n + BS - 1) / BS, BS, 0, s>>>(src, dst, n);
 }
 
+}  /* extern "C": the int8 kernels are C++ templates */
+
+/* ---- int8 weights (W8A16, opt-in: VLA_HIP_EXPERT_I8=1 in lingbot.c) ----
+ * Scales per output row n and 128-wide k group g: S[n][g] = max |W[n][g*128 .. +128)| / 127,
+ * Q[n][k] = clamp(rint(W[n][k] / S[n][k / 128])). A per-row scale let one outlier set the
+ * step of a whole row (the gate failed on it). The GEMM dequantizes in registers to bf16
+ * (bf16(Q * S)), so the WMMA sees bf16 weights as before and the accumulation stays f32. */
+#define WAM_I8_GROUP 128
+__global__ void __launch_bounds__(WAM_I8_GROUP) k_wam_quant_i8(const uint16_t *__restrict__ W, int ldw,
+                                                               int8_t *__restrict__ Q,
+                                                               float *__restrict__ S, int K) {
+    __shared__ float red[WAM_I8_GROUP];
+    const int n = blockIdx.x, g = blockIdx.y, t = threadIdx.x;
+    const int G = K / WAM_I8_GROUP;
+    const int k = g * WAM_I8_GROUP + t;
+    const float w = bfv(W[(size_t)n * ldw + k]);
+    red[t] = fabsf(w);
+    __syncthreads();
+    for (int st = WAM_I8_GROUP / 2; st > 0; st >>= 1) {
+        if (t < st) red[t] = fmaxf(red[t], red[t + st]);
+        __syncthreads();
+    }
+    const float sc = red[0] > 0.0f ? red[0] / 127.0f : 1.0f;
+    if (t == 0) S[(size_t)n * G + g] = sc;
+    float q = nearbyintf(w / sc);
+    q = fminf(127.0f, fmaxf(-127.0f, q));
+    Q[(size_t)n * K + k] = (int8_t)q;
+}
+
+/* bf16 bits of Q * s for one int8 byte */
+__device__ __forceinline__ uint32_t wam_i8_bf(uint32_t byte, float s) {
+    const float f = (float)(int8_t)(byte & 0xffu) * s;
+    return fbv(f);
+}
+
+/* 8 int8 (two 32-bit words, little endian) scaled by s -> 8 bf16 as v4u */
+__device__ __forceinline__ v4u wam_i8x8_bf(uint2 p, float s) {
+    v4u r;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const uint32_t w = j < 2 ? p.x : p.y;
+        const int sh = (j & 1) * 16;
+        const uint32_t e0 = (w >> sh) & 0xffu, e1 = (w >> (sh + 8)) & 0xffu;
+        r[j] = wam_i8_bf(e0, s) | (wam_i8_bf(e1, s) << 16);
+    }
+    return r;
+}
+
+/* k_wam_gemm_stream with int8 weights Wq [N][K] (dense rows) and per-row scales S[N]. The
+ * fragment layout and the K split are those of k_wam_gemm_stream; the weight load is 8
+ * bytes per lane per 16-k step, half the bytes of the bf16 kernel. */
+template <int RF, int KS, int U>
+__global__ void __launch_bounds__(KS * 32)
+k_wam_gemm_stream_i8(const int8_t *__restrict__ Wq, const float *__restrict__ S,
+                     const uint16_t *__restrict__ X, int ldx, const uint16_t *__restrict__ bias,
+                     uint16_t *__restrict__ Y, int ldy, int N, int K, int T, int act) {
+    constexpr int KW = 32;
+    __shared__ float red[KS][RF * 16][16];
+    const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int n0 = blockIdx.x * 16;
+    const int half = (lane >> 4) * 8;
+    const int nr = min(n0 + (lane & 15), N - 1);
+    const int G = K / WAM_I8_GROUP;
+    const int8_t *wp = Wq + (size_t)nr * K + half;
+    const float *sp = S + (size_t)nr * G;
+    const uint16_t *xp[RF];
+#pragma unroll
+    for (int f = 0; f < RF; ++f) xp[f] = X + (size_t)min(f * 16 + (lane & 15), T - 1) * ldx + half;
+    v8f acc[RF];
+#pragma unroll
+    for (int f = 0; f < RF; ++f) acc[f] = (v8f){};
+    const int nslab = (K + KS * KW - 1) / (KS * KW);
+    const int rot = (int)((blockIdx.x * 7u) % (unsigned)nslab);
+    for (int it = 0; it < nslab; it += U) {
+        uint2 wb[U][2];
+        float sc[U];
+        int ks[U];
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            int sl = it + u + rot;
+            sl = sl >= nslab ? sl - nslab : sl;
+            ks[u] = (it + u < nslab) ? sl * KS * KW + wave * KW : K;
+            if (ks[u] < K) {
+                wb[u][0] = *reinterpret_cast<const uint2 *>(wp + ks[u]);
+                wb[u][1] = *reinterpret_cast<const uint2 *>(wp + ks[u] + 16);
+                sc[u] = sp[ks[u] / WAM_I8_GROUP];  /* a 32-wide slab lies in one 128-group */
+            }
+        }
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            if (ks[u] >= K) continue;
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const v16s fb = wam_x16(wam_i8x8_bf(wb[u][h], sc[u]));
+#pragma unroll
+                for (int f = 0; f < RF; ++f) {
+                    const v16s fa = wam_x16(*reinterpret_cast<const v4u *>(xp[f] + ks[u] + 16 * h));
+                    acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(fa, fb, acc[f]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int f = 0; f < RF; ++f)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) red[wave][f * 16 + 2 * e + (lane >> 4)][lane & 15] = acc[f][e];
+    __syncthreads();
+    for (int idx = threadIdx.x; idx < RF * 16 * 16; idx += KS * 32) {
+        const int r = idx / 16, c = idx % 16, n = n0 + c;
+        if (r >= T || n >= N) continue;
+        float sum = red[0][r][c];
+#pragma unroll
+        for (int w = 1; w < KS; ++w) sum += red[w][r][c];
+        float v = bfv(fbv(sum + bfv(bias[n])));
+        if (act == 1) {
+            float u = v + 0.044715f * v * v * v;
+            v = bfv(fbv(0.5f * v * (1.0f + tanhf(0.7978845608028654f * u))));
+        } else if (act == 2) {
+            v = bfv(fbv(v / (1.0f + expf(-v))));
+        }
+        Y[(size_t)r * ldy + n] = fbv(v);
+    }
+}
+
+extern "C" {
+
+int wam_quant_i8(const uint16_t *W, int ldw, int8_t *Q, float *S, int N, int K, hipStream_t s) {
+    if (K % WAM_I8_GROUP != 0 || ldw % 8 != 0) return -1;
+    k_wam_quant_i8<<<dim3(N, K / WAM_I8_GROUP), WAM_I8_GROUP, 0, s>>>(W, ldw, Q, S, K);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
+/* Y[T][N] = act(bf16(X W^T + b)) with W = bf16(Q * S[n][k/128]); Wq dense [N][K], T <= 32. */
+int wam_gemm_i8_ld(const int8_t *Wq, const float *S, const uint16_t *X, int ldx, const uint16_t *bias,
+                   uint16_t *Y, int ldy, int T, int K, int N, int act, hipStream_t s) {
+    if (K % 32 != 0 || ldx % 8 != 0 || T > 32) return -1;
+    const int nb = (N + 15) / 16;
+    if (T <= 16) {
+        k_wam_gemm_stream_i8<1, 8, 4><<<nb, 256, 0, s>>>(Wq, S, X, ldx, bias, Y, ldy, N, K, T, act);
+    } else {
+        k_wam_gemm_stream_i8<2, 8, 4><<<nb, 256, 0, s>>>(Wq, S, X, ldx, bias, Y, ldy, N, K, T, act);
+    }
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+}
+
 int wam_gemm_ld(const uint16_t *W, int ldw, const uint16_t *X, int ldx, const uint16_t *bias,
                 uint16_t *Y, int ldy, int T, int K, int N, int act, hipStream_t s) {
     if (K % 32 != 0 || ldw % 8 != 0 || ldx % 8 != 0) return -1;

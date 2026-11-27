@@ -67,6 +67,12 @@ typedef struct {
     uint16_t *tw1, *tb1, *tw2, *tb2;           /* text projection (video conditioner only) */
 } lb_cond;
 
+/* int8 copy of a block weight (W8A16, VLA_HIP_EXPERT_I8=1): Q [N][K], scales S [N][K/128] */
+typedef struct {
+    int8_t *w;
+    float *s;
+} lb_q8;
+
 typedef struct {
     uint16_t *sst;                                   /* [6][D] */
     uint16_t *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *qn, *kn;
@@ -75,10 +81,12 @@ typedef struct {
     uint16_t *uw, *ub, *dw, *db;                     /* ffn_up, ffn_down */
     uint16_t *tk, *tv;                               /* text keys [2][TXT][D], values [2][D][TXT] */
     uint16_t *kp, *vp;                               /* [2][CAP][D] self-attention cache */
+    lb_q8 q8[8];   /* int8 copies, in order: qw kw vw ow cqw cow uw dw (see lb_quant_block) */
 } lb_block;
 
 struct lingbot {
     gguf_file g;
+    int i8;                                          /* VLA_HIP_EXPERT_I8=1: int8 GEMMs at M <= 32 */
     lb_cond vc, ac;                                  /* video and action conditioners */
     lb_block blk[LB_NL];
     uint16_t *pw, *pb, *aw, *ab;                     /* patch embed, action embed */
@@ -185,6 +193,29 @@ static uint16_t *upwi(lingbot *m, const char *fmt, int i, size_t n) {
 
 #define LD(dst, expr) do { if (!((dst) = (expr))) goto fail; } while (0)
 
+/* int8 copies of the block's linear weights used at M <= 32 (see lin_ld_q); the bf16 weights stay. */
+static int lb_quant_block(lingbot *m, lb_block *b) {
+    const size_t D = LB_D, F = LB_FFN;
+    (void)m;
+    const struct { const uint16_t *W; int ldw, N, K; } src[8] = {
+        {b->qw, D, D, D}, {b->kw, D, D, D}, {b->vw, D, D, D}, {b->ow, D, D, D},
+        {b->cqw, D, D, D}, {b->cow, D, D, D}, {b->uw, D, F, D}, {b->dw, LB_LDU, D, F},
+    };
+    /* VLA_I8_MASK (hex, bit i = weight i of qw kw vw ow cqw cow uw dw). Default c0: the FFN
+     * pair only. All eight failed the gate (t5 0.39 > 0.333); the FFN pair passes. */
+    const char *mk = getenv("VLA_I8_MASK");
+    const unsigned mask = mk ? (unsigned)strtoul(mk, NULL, 16) : 0xc0u;
+    for (int i = 0; i < 8; i++) {
+        if (!((mask >> i) & 1u)) continue;
+        lb_q8 *q = &b->q8[i];
+        if (!dalloc(&q->w, (size_t)src[i].N * src[i].K) ||
+            !dalloc(&q->s, (size_t)src[i].N * (src[i].K / 128) * 4))
+            return -1;
+        if (wam_quant_i8(src[i].W, src[i].ldw, q->w, q->s, src[i].N, src[i].K, 0) != 0) return -1;
+    }
+    return 0;
+}
+
 /* Loads the time conditioner (and the text projection when has_text). */
 static int load_cond(lingbot *m, lb_cond *c, const char *pre, int has_text) {
     char nm[128];
@@ -226,6 +257,10 @@ static void lb_free_all(lingbot *m) {
                       b->cqn, b->ckn, b->uw, b->ub, b->dw, b->db, b->tk, b->tv, b->kp, b->vp};
         for (size_t i = 0; i < sizeof bp / sizeof bp[0]; i++)
             if (bp[i]) hipFree(bp[i]);
+        for (int i = 0; i < 8; i++) {
+            if (b->q8[i].w) hipFree(b->q8[i].w);
+            if (b->q8[i].s) hipFree(b->q8[i].s);
+        }
     }
     if (m->blas) hipblasDestroy(m->blas);
     free(m->lat);
@@ -258,6 +293,10 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
     }
     const size_t D = LB_D;
     const size_t F = LB_FFN;
+    {
+        const char *e = getenv("VLA_HIP_EXPERT_I8");
+        m->i8 = e && e[0] == '1';
+    }
     if (load_cond(m, &m->ac, "wvm.action_cond", 0) != 0) goto fail;
     if (load_cond(m, &m->vc, "wvm.cond", 1) != 0) goto fail;
     LD(m->pw, upw(m, "wvm.patch_embd_mlp.weight", D * 192));
@@ -302,6 +341,7 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
             LD(b->dw, upw_ld(m, nm, LB_D, LB_FFN, LB_LDU));
         }
         LD(b->db, upwi(m, "wvm.blk.%d.ffn_down.bias", l, D));
+        if (m->i8 && lb_quant_block(m, b)) goto fail;
         if (!dalloc(&b->tk, (size_t)2 * LB_TXT * D * 2)) goto fail;
         if (!dalloc(&b->tv, (size_t)2 * LB_TXT * D * 2)) goto fail;
         if (!dalloc(&b->kp, (size_t)2 * LB_CAP * D * 2)) goto fail;
@@ -375,8 +415,11 @@ int lingbot_frame_st(const lingbot *m) { return m->st; }
 
 /* ---- linear layers: Y = act(X W^T + b), W [out][in] row-major (torch layout), row
  * strides ldw / ldx / ldy; WMMA kernels, hipBLAS only where in is not a multiple of 32 ---- */
-static int lin_ld(lingbot *m, const uint16_t *W, int ldw, const uint16_t *b, const uint16_t *X,
-                  int ldx, int M, int in, int out, int act, uint16_t *Y, int ldy) {
+/* q: the int8 copy of W (dense [out][in]) or NULL; used for M <= 32 (the action rows). */
+static int lin_ld_q(lingbot *m, const uint16_t *W, const lb_q8 *q, int ldw, const uint16_t *b,
+                    const uint16_t *X, int ldx, int M, int in, int out, int act, uint16_t *Y, int ldy) {
+    if (q && q->w && M <= 32 && wam_gemm_i8_ld(q->w, q->s, X, ldx, b, Y, ldy, M, in, out, act, 0) == 0)
+        return 0;
     if (wam_gemm_ld(W, ldw, X, ldx, b, Y, ldy, M, in, out, act, 0) == 0) return 0;
     if (ldy != out) {
         fprintf(stderr, "lingbot: no GEMM for in %d with a strided output\n", in);
@@ -393,9 +436,19 @@ static int lin_ld(lingbot *m, const uint16_t *W, int ldw, const uint16_t *b, con
     return 0;
 }
 
+static int lin_ld(lingbot *m, const uint16_t *W, int ldw, const uint16_t *b, const uint16_t *X,
+                  int ldx, int M, int in, int out, int act, uint16_t *Y, int ldy) {
+    return lin_ld_q(m, W, NULL, ldw, b, X, ldx, M, in, out, act, Y, ldy);
+}
+
 static int lin(lingbot *m, const uint16_t *W, const uint16_t *b, const uint16_t *X, int M, int in,
                int out, int act, uint16_t *Y) {
     return lin_ld(m, W, in, b, X, in, M, in, out, act, Y, out);
+}
+
+static int lin_q(lingbot *m, const uint16_t *W, const lb_q8 *q, const uint16_t *b, const uint16_t *X,
+                 int M, int in, int out, int act, uint16_t *Y) {
+    return lin_ld_q(m, W, q, in, b, X, in, M, in, out, act, Y, out);
 }
 
 /* ---- timestep embedding: temb [F][D] (bf16) and the block modulation tp [F][6][D] ---- */
@@ -589,9 +642,9 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         lb_block *b = &m->blk[l];
         /* self-attention */
         wam_ln_adaln(m->h, m->n1, b->sst, m->tp, R, N, tpf, 1, 0, D, 0);
-        if (lin(m, b->qw, b->qb, m->n1, R, D, D, 0, m->q)) return -1;
-        if (lin(m, b->kw, b->kb, m->n1, R, D, D, 0, m->k)) return -1;
-        if (lin(m, b->vw, b->vb, m->n1, R, D, D, 0, m->v)) return -1;
+        if (lin_q(m, b->qw, &b->q8[0], b->qb, m->n1, R, D, D, 0, m->q)) return -1;
+        if (lin_q(m, b->kw, &b->q8[1], b->kb, m->n1, R, D, D, 0, m->k)) return -1;
+        if (lin_q(m, b->vw, &b->q8[2], b->vb, m->n1, R, D, D, 0, m->v)) return -1;
         if (l == 0) {
             dump_bf16("b0_n1", m->n1, (size_t)R * D);
             dump_bf16("b0_q", m->q, (size_t)R * D);
@@ -616,25 +669,25 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
                               m->O32, m->stat, N, L, D, LB_NH, 0))
                 return -1;
         if (l == 0) dump_bf16("b0_ao", m->ao, (size_t)R * D);
-        if (lin(m, b->ow, b->ob, m->ao, R, D, D, 0, m->a)) return -1;
+        if (lin_q(m, b->ow, &b->q8[3], b->ob, m->ao, R, D, D, 0, m->a)) return -1;
         if (l == 0) dump_bf16("b0_attn1", m->a, (size_t)R * D);
         wam_residual_gate(m->h, m->a, b->sst, m->tp, R, N, tpf, 2, D, 0);
         /* cross-attention to the prompt */
         wam_ln_affine(m->h, m->n1, b->n2w, b->n2b, R, D, 0);
-        if (lin(m, b->cqw, b->cqb, m->n1, R, D, D, 0, m->q)) return -1;
+        if (lin_q(m, b->cqw, &b->q8[4], b->cqb, m->n1, R, D, D, 0, m->q)) return -1;
         wam_rmsnorm(m->q, m->q, b->cqn, R, D, LB_RMS_EPS, 0);
         for (int bb = 0; bb < 2; bb++)
             if (wam_attention(m->q + (size_t)bb * N * D, b->tk + (size_t)bb * LB_TXT * D,
                               b->tv + (size_t)bb * D * LB_TXT, m->ao + (size_t)bb * N * D, m->S, m->P,
                               m->O32, m->stat, N, LB_TXT, D, LB_NH, 0))
                 return -1;
-        if (lin(m, b->cow, b->cob, m->ao, R, D, D, 0, m->a)) return -1;
+        if (lin_q(m, b->cow, &b->q8[5], b->cob, m->ao, R, D, D, 0, m->a)) return -1;
         if (l == 0) dump_bf16("b0_attn2", m->a, (size_t)R * D);
         wam_residual_add(m->h, m->a, R * D, 0);
         /* feed-forward */
         wam_ln_adaln(m->h, m->n1, b->sst, m->tp, R, N, tpf, 4, 3, D, 0);
-        if (lin_ld(m, b->uw, D, b->ub, m->n1, D, R, D, LB_FFN, 1, m->u, LB_LDU)) return -1;
-        if (lin_ld(m, b->dw, LB_LDU, b->db, m->u, LB_LDU, R, LB_FFN, D, 0, m->a, D)) return -1;
+        if (lin_ld_q(m, b->uw, &b->q8[6], D, b->ub, m->n1, D, R, D, LB_FFN, 1, m->u, LB_LDU)) return -1;
+        if (lin_ld_q(m, b->dw, &b->q8[7], LB_LDU, b->db, m->u, LB_LDU, R, LB_FFN, D, 0, m->a, D)) return -1;
         if (l == 0) dump_bf16("b0_ffn", m->a, (size_t)R * D);
         wam_residual_gate(m->h, m->a, b->sst, m->tp, R, N, tpf, 5, D, 0);
         if (g_dump) {

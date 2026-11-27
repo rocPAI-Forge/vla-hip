@@ -67,6 +67,14 @@ int wam_gemm(const uint16_t *W, const uint16_t *X, const uint16_t *bias, uint16_
 int wam_gemm_ld(const uint16_t *W, int ldw, const uint16_t *X, int ldx, const uint16_t *bias,
                 uint16_t *Y, int ldy, int T, int K, int N, int act, hipStream_t s);
 
+/* int8 weights (W8A16): S[n][g] = max |W[n][128g .. +128)| / 127 (S holds N * K/128 floats),
+ * Q[n][k] = clamp(rint(W[n][k] / S[n][k/128])), from a bf16 [N][K] matrix with row stride ldw;
+ * K % 128 == 0. */
+int wam_quant_i8(const uint16_t *W, int ldw, int8_t *Q, float *S, int N, int K, hipStream_t s);
+/* Y[T][N] = act(bf16(X W^T + bias)), W = bf16(Q * S), T <= 32, Q dense [N][K]. */
+int wam_gemm_i8_ld(const int8_t *Wq, const float *S, const uint16_t *X, int ldx, const uint16_t *bias,
+                   uint16_t *Y, int ldy, int T, int K, int N, int act, hipStream_t s);
+
 /* dst = bf16(src) for n values. */
 void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s);
 
