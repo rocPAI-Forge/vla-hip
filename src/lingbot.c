@@ -81,6 +81,7 @@ typedef struct {
     uint16_t *uw, *ub, *dw, *db;                     /* ffn_up, ffn_down */
     uint16_t *tk, *tv;                               /* text keys [2][TXT][D], values [2][D][TXT] */
     uint16_t *kp, *vp;                               /* [2][CAP][D] self-attention cache */
+    uint16_t *kc, *vc;                               /* its valid rows compacted: keys [2][L][D], values^T [2][D][Lp] */
     lb_q8 q8[8];   /* int8 copies, in order: qw kw vw ow cqw cow uw dw (see lb_quant_block) */
 } lb_block;
 
@@ -101,9 +102,11 @@ struct lingbot {
     hipblasHandle_t blas;
     /* device activations (bf16 bit patterns) */
     uint16_t *din, *h, *n1, *q, *k, *v, *ao, *a, *u, *nout, *tmpo, *tmpT;
-    uint16_t *text_in, *th1, *text_h, *tsin, *t1, *temb, *tp, *kall, *vall, *P;
+    uint16_t *text_in, *th1, *text_h, *tsin, *t1, *temb, *tp, *P;
     float *acc, *S, *O32, *stat, *cosd, *sind;
-    int *slots_d, *valid_d;
+    int *slots_d, *valid_d, *pos_d;
+    int cL;                                          /* length of the valid list the kc / vc rows match, -1: none */
+    int cvalid[LB_CAP];                              /* that list */
     /* host scratch */
     float *lat, *pv, *pa, *cbuf, *act, *cos_h, *sin_h;
     uint16_t *hin, *hout;
@@ -243,8 +246,8 @@ fail:
 static void lb_free_all(lingbot *m) {
     void *ptrs[] = {m->pw, m->pb, m->aw, m->ab, m->oss, m->ow, m->ob, m->aow, m->aob, m->din, m->h,
                     m->n1, m->q, m->k, m->v, m->ao, m->a, m->u, m->nout, m->tmpo, m->tmpT, m->text_in,
-                    m->th1, m->text_h, m->tsin, m->t1, m->temb, m->tp, m->kall, m->vall, m->P,
-                    m->acc, m->S, m->O32, m->stat, m->cosd, m->sind, m->slots_d, m->valid_d,
+                    m->th1, m->text_h, m->tsin, m->t1, m->temb, m->tp, m->P,
+                    m->acc, m->S, m->O32, m->stat, m->cosd, m->sind, m->slots_d, m->valid_d, m->pos_d,
                     m->vc.l1w, m->vc.l1b, m->vc.l2w, m->vc.l2b, m->vc.pw, m->vc.pb,
                     m->vc.tw1, m->vc.tb1, m->vc.tw2, m->vc.tb2,
                     m->ac.l1w, m->ac.l1b, m->ac.l2w, m->ac.l2b, m->ac.pw, m->ac.pb};
@@ -254,7 +257,7 @@ static void lb_free_all(lingbot *m) {
         lb_block *b = &m->blk[l];
         void *bp[] = {b->sst, b->qw, b->qb, b->kw, b->kb, b->vw, b->vb, b->ow, b->ob, b->qn, b->kn,
                       b->n2w, b->n2b, b->cqw, b->cqb, b->ckw, b->ckb, b->cvw, b->cvb, b->cow, b->cob,
-                      b->cqn, b->ckn, b->uw, b->ub, b->dw, b->db, b->tk, b->tv, b->kp, b->vp};
+                      b->cqn, b->ckn, b->uw, b->ub, b->dw, b->db, b->tk, b->tv, b->kp, b->vp, b->kc, b->vc};
         for (size_t i = 0; i < sizeof bp / sizeof bp[0]; i++)
             if (bp[i]) hipFree(bp[i]);
         for (int i = 0; i < 8; i++) {
@@ -285,6 +288,7 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
     static char msg[256];
     if (err) *err = msg;
     lingbot *m = calloc(1, sizeof *m);
+    if (m) m->cL = -1;
     if (!m) return NULL;
     if (gguf_open(&m->g, gguf) != 0) {
         snprintf(msg, sizeof msg, "cannot open %s", gguf);
@@ -346,6 +350,7 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         if (!dalloc(&b->tv, (size_t)2 * LB_TXT * D * 2)) goto fail;
         if (!dalloc(&b->kp, (size_t)2 * LB_CAP * D * 2)) goto fail;
         if (!dalloc(&b->vp, (size_t)2 * LB_CAP * D * 2)) goto fail;
+        if (!dalloc(&b->kc, (size_t)2 * LB_CAP * D * 2) || !dalloc(&b->vc, (size_t)2 * LB_CAPP * D * 2)) goto fail;
     }
     {
         size_t R = LB_MAXR, T = 2 * LB_TXT;
@@ -359,8 +364,6 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         if (!dalloc(&m->tsin, LB_MAXF * LB_FREQ * 2) || !dalloc(&m->t1, LB_MAXF * D * 2) ||
             !dalloc(&m->temb, LB_MAXF * D * 2) || !dalloc(&m->tp, LB_MAXF * 6 * D * 2))
             goto fail;
-        if (!dalloc(&m->kall, (size_t)2 * LB_CAP * D * 2) || !dalloc(&m->vall, (size_t)2 * LB_CAPP * D * 2))
-            goto fail;
         size_t accn = R * F > T * D ? R * F : T * D;
         if (!dalloc(&m->acc, accn * 4) || !dalloc(&m->O32, (size_t)WAM_MAXB * LB_MAXN * D * 4) ||
             !dalloc(&m->stat, (size_t)2 * LB_NH * LB_MAXN * WAM_MAXB * 4))
@@ -369,7 +372,9 @@ lingbot *lingbot_open(const char *gguf, const char *norm, const char **err) {
         if (!dalloc(&m->P, (size_t)LB_NH * LB_MAXN * LB_CAPP * 2)) goto fail;
         if (!dalloc(&m->cosd, (size_t)LB_MAXN * LB_HALF * 4) || !dalloc(&m->sind, (size_t)LB_MAXN * LB_HALF * 4))
             goto fail;
-        if (!dalloc(&m->slots_d, (size_t)LB_MAXN * 4) || !dalloc(&m->valid_d, (size_t)LB_CAP * 4)) goto fail;
+        if (!dalloc(&m->slots_d, (size_t)LB_MAXN * 4) || !dalloc(&m->valid_d, (size_t)LB_CAP * 4) ||
+            !dalloc(&m->pos_d, (size_t)LB_MAXN * 4))
+            goto fail;
     }
     m->lat = malloc(sizeof(float) * LB_CH * LB_MAXF * LB_PX);
     m->pv = malloc(sizeof(float) * 2 * LB_CH * LB_MAXF * LB_PX);
@@ -636,7 +641,26 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         if (m->mask[i]) valid[L++] = i;
     const int Lp = WAM_LPAD(L);
     CKH(hipMemcpy(m->slots_d, slots, (size_t)N * 4, hipMemcpyHostToDevice));
-    CKH(hipMemcpy(m->valid_d, valid, (size_t)L * 4, hipMemcpyHostToDevice));
+    /* The compacted keys and values (kc / vc of every block) match the valid list of the
+     * forward that built them. Within a denoise loop the list is the same, so a step only
+     * writes its own N rows into them at their ranks; any other list rebuilds them. */
+    const int reuse = m->cL == L && !memcmp(m->cvalid, valid, (size_t)L * sizeof(int));
+    if (reuse) {
+        int pos[LB_MAXN];
+        for (int j = 0; j < N; j++) {
+            int lo = 0, hi = L - 1; /* valid is ascending, slots[j] is in it */
+            while (lo < hi) {
+                int mid = (lo + hi) / 2;
+                if (valid[mid] < slots[j]) lo = mid + 1;
+                else hi = mid;
+            }
+            pos[j] = lo;
+        }
+        CKH(hipMemcpy(m->pos_d, pos, (size_t)N * 4, hipMemcpyHostToDevice));
+    } else {
+        m->cL = -1;
+        CKH(hipMemcpy(m->valid_d, valid, (size_t)L * 4, hipMemcpyHostToDevice));
+    }
 
     for (int l = 0; l < LB_NL; l++) {
         lb_block *b = &m->blk[l];
@@ -661,11 +685,16 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         wam_rope(m->k, m->cosd, m->sind, R, N, D, LB_DH, 0);
         wam_scatter_rows(m->k, b->kp, m->slots_d, 2, N, LB_CAP, D, 0);
         wam_scatter_rows(m->v, b->vp, m->slots_d, 2, N, LB_CAP, D, 0);
-        wam_gather_rows(b->kp, m->valid_d, m->kall, 2, L, LB_CAP, D, 0);
-        wam_gather_vt(b->vp, m->valid_d, m->vall, 2, L, Lp, LB_CAP, D, 0);
+        if (reuse) {
+            wam_scatter_rows(m->k, b->kc, m->pos_d, 2, N, L, D, 0);
+            wam_scatter_vt(m->v, b->vc, m->pos_d, 2, N, Lp, D, 0);
+        } else {
+            wam_gather_rows(b->kp, m->valid_d, b->kc, 2, L, LB_CAP, D, 0);
+            wam_gather_vt(b->vp, m->valid_d, b->vc, 2, L, Lp, LB_CAP, D, 0);
+        }
         for (int bb = 0; bb < 2; bb++)
-            if (wam_attention(m->q + (size_t)bb * N * D, m->kall + (size_t)bb * L * D,
-                              m->vall + (size_t)bb * D * Lp, m->ao + (size_t)bb * N * D, m->S, m->P,
+            if (wam_attention(m->q + (size_t)bb * N * D, b->kc + (size_t)bb * L * D,
+                              b->vc + (size_t)bb * D * Lp, m->ao + (size_t)bb * N * D, m->S, m->P,
                               m->O32, m->stat, N, L, D, LB_NH, 0))
                 return -1;
         if (l == 0) dump_bf16("b0_ao", m->ao, (size_t)R * D);
@@ -695,6 +724,11 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
             snprintf(nm, sizeof nm, "blk%02d", l);
             dump_bf16(nm, m->h, (size_t)R * D);
         }
+    }
+
+    if (!reuse) {
+        memcpy(m->cvalid, valid, (size_t)L * sizeof(int));
+        m->cL = L;
     }
 
     /* head */
@@ -755,6 +789,7 @@ int lingbot_reset(lingbot *m, const uint16_t *text_cond, const uint16_t *text_un
     memset(m->id, 0xff, sizeof m->id);
     m->st = 0;
     m->has_init = 0;
+    m->cL = -1;
     return 0;
 }
 

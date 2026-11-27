@@ -18,6 +18,7 @@
 #include "lingbot.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -128,12 +129,15 @@ static int run_bench(lingbot *m, const char *session, int fill, int n) {
     int total = fill + n;
     double *tp = calloc(total, sizeof(double)), *tc = calloc(total, sizeof(double));
     float oa[7 * 16];
+    uint64_t h = 1469598103934665603ull; /* FNV-1a of every chunk's outputs: equal builds print equal sums */
     int rc = nl && na && init && ol && lat && tp && tc ? 0 : -1;
     for (int c = 0; rc == 0 && c < total; c++) {
         double t0 = now_ms();
         rc = lingbot_predict(m, c == 0 ? init : NULL, nl, na, oa, ol);
         tp[c] = now_ms() - t0;
         if (rc) break;
+        for (size_t i = 0; i < sizeof oa; i++) h = (h ^ ((const uint8_t *)oa)[i]) * 1099511628211ull;
+        for (size_t i = 0; i < sizeof(float) * CH * 4 * PX; i++) h = (h ^ ((const uint8_t *)ol)[i]) * 1099511628211ull;
         int F = c == 0 ? 3 : 4; /* the first update carries 3 frames, then 4, as the client's */
         for (int ch = 0; ch < CH; ch++) memcpy(lat + (size_t)ch * F * PX, ol + (size_t)ch * 4 * PX, sizeof(float) * F * PX);
         t0 = now_ms();
@@ -144,8 +148,8 @@ static int run_bench(lingbot *m, const char *session, int fill, int n) {
         double *t = tp + fill, mean = 0, cm = 0, first = tp[0];
         for (int i = 0; i < n; i++) mean += t[i], cm += tc[fill + i];
         qsort(t, n, sizeof(double), cmp_d);
-        printf("lingbot_ms p50=%.1f p95=%.1f mean=%.1f first=%.1f cache=%.1f chunks=%d+%d\n", t[n / 2],
-               t[(int)(0.95 * (n - 1) + 0.5)], mean / n, first, cm / n, fill, n);
+        printf("lingbot_ms p50=%.1f p95=%.1f mean=%.1f first=%.1f cache=%.1f chunks=%d+%d sum=%016llx\n", t[n / 2],
+               t[(int)(0.95 * (n - 1) + 0.5)], mean / n, first, cm / n, fill, n, (unsigned long long)h);
     }
     free(nl); free(na); free(init); free(ol); free(lat); free(tp); free(tc);
     return rc;

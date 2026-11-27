@@ -88,6 +88,10 @@ void wam_f32_to_bf16(const float *src, uint16_t *dst, int n, hipStream_t s);
 void wam_gather_vt(const uint16_t *pool, const int *valid, uint16_t *VT, int B, int L, int Lp,
                    int cap, int D, hipStream_t s);
 
+/* VT[b][c][pos[i]] = src[b][i][c] for i < N: rows of a step into the transposed values. */
+void wam_scatter_vt(const uint16_t *src, uint16_t *VT, const int *pos, int B, int N, int Lp, int D,
+                    hipStream_t s);
+
 /* VT[c][l] = V[l][c] for V [L][D], L and D multiples of 32. */
 void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s);
 

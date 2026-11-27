@@ -612,6 +612,15 @@ __global__ void k_gather_vt(const uint16_t *__restrict__ pool, const int *__rest
     }
 }
 
+/* VT[b][c][pos[i]] = src[b][i][c]: the rows of a step into the transposed values. */
+__global__ void k_scatter_vt(const uint16_t *__restrict__ src, uint16_t *__restrict__ VT,
+                             const int *__restrict__ pos, int N, int Lp, int D) {
+    const int b = blockIdx.y, i = blockIdx.x;
+    const uint16_t *s = src + ((size_t)b * N + i) * D;
+    uint16_t *d = VT + (size_t)b * D * Lp + pos[i];
+    for (int c = threadIdx.x; c < D; c += BS) d[(size_t)c * Lp] = s[c];
+}
+
 /* VT[c][l] = V[l][c] for a [L][D] matrix (the prompt's values, once per episode). */
 __global__ void k_transpose(const uint16_t *__restrict__ V, uint16_t *__restrict__ VT, int L, int D) {
     __shared__ uint16_t tile[32][33];
@@ -1086,6 +1095,12 @@ void wam_gather_vt(const uint16_t *pool, const int *valid, uint16_t *VT, int B, 
                    int cap, int D, hipStream_t s) {
     dim3 g((Lp + 31) / 32, D / 32, B), t(32, 8);
     k_gather_vt<<<g, t, 0, s>>>(pool, valid, VT, L, Lp, cap, D);
+}
+
+void wam_scatter_vt(const uint16_t *src, uint16_t *VT, const int *pos, int B, int N, int Lp, int D,
+                    hipStream_t s) {
+    dim3 g(N, B);
+    k_scatter_vt<<<g, BS, 0, s>>>(src, VT, pos, N, Lp, D);
 }
 
 void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s) {
