@@ -44,7 +44,7 @@ MD = ROOT / "docs/perf/history.md"
 FIELDS = ["date", "engine", "commit", "version", "model", "case", "cameras", "tokens", "steps",
           "actions", "precision", "metric", "value", "unit", "method", "rocm", "source"]
 MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA", "TurboVLA", "VLA-Adapter",
-          "Xiaomi-Robotics-0", "Xiaomi-Robotics-1"]
+          "Xiaomi-Robotics-0", "Xiaomi-Robotics-1", "LingBot-VA"]
 
 # case: model, cameras, token ids fed to vla-hip, flow steps, actions
 CASES = {
@@ -70,6 +70,8 @@ CASES = {
     "vla_adapter_1v": ("VLA-Adapter", 1, 48, 1, 8),
     "xr0_2v": ("Xiaomi-Robotics-0", 2, 148, 5, 30),
     "xr1_3v": ("Xiaomi-Robotics-1", 3, 257, 5, 10),
+    # LingBot-VA: 2 views, 128 video tokens per chunk, 20 video steps, 16 action tokens
+    "lingbot_2v": ("LingBot-VA", 2, 128, 20, 16),
 }
 
 
@@ -230,7 +232,9 @@ def cmd_record(a):
             sys.exit(f"case {name} is not in CASES of {Path(__file__).name}; add it")
         pi05 = base.startswith("pi05")
         how = ("eager, 20 calls, events at the phase boundaries" if phases else
-               "eager, 50 calls" if pi05 else "HIP graph, 30 replays")
+               "eager, 50 calls" if pi05 else
+               "lingbot-hip, predict + cache update, 10 chunks timed after 15 that fill the KV cache"
+               if base.startswith("lingbot") else "HIP graph, 30 replays")
         method = f"bench/ab.sh: {how}; median of {len(rs)} runs, {idle} s idle before each"
         for k in (["vision", "prefix", "denoise"] if phases else ["p50", "p95"]):
             xs = [r[k] for r in rs if k in r]

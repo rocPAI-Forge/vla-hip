@@ -29,6 +29,10 @@
 #   vla_adapter  VLA-Adapter, 2 views and 1 view (no int8 path); phases
 #   xr0          Xiaomi-Robotics-0, 2 views, BF16 and int8 DiT; phases
 #   xr1          Xiaomi-Robotics-1, 3 views (257 tokens), BF16 and int8 DiT; phases
+#   lingbot      LingBot-VA (not in the default sets), BF16 and FFN-int8: one lingbot-hip
+#                process beside each BIN (<dir of BIN>/lingbot-hip) runs 15 chunks to fill
+#                the KV cache, then 10 timed, each a predict (video 20 steps with CFG,
+#                actions 50) and a cache update on its own output; p50 / p95 of the 10
 # Inputs that tests/data lacks are built in AB_INPUTS (.cache/ab_inputs) from
 # the fixtures, as the docs describe them: extra views copy the first view,
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
@@ -62,6 +66,8 @@ G=${GR00T_GGUF:-/home/amd/HF-MODELS/gr00tn1d7/gr00tn1d7-libero-object.gguf}
 GS=${GR00T_SONIC_GGUF:-${SONIC_CKPT:-/home/amd/HF-MODELS/gr00t-sonic}/gr00t-sonic.gguf}
 J=${VLA_JEPA_GGUF:-/home/amd/HF-MODELS/vla-jepa/vla-jepa.gguf}
 TV=${TURBOVLA_GGUF:-/home/amd/HF-MODELS/turbovla/turbovla-libero-f32.gguf}
+LB=${LINGBOT_GGUF:-/home/amd/HF-MODELS/lingbot-va/lingbot_va_transformer_bf16.gguf}
+LBS=${LINGBOT_GATE:-outputs/lingbot/gate}/t0
 VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object.gguf}
 X0=${XR0_GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
 X1=${XR1_GGUF:-/home/amd/HF-MODELS/xr1/xr1.gguf}
@@ -106,7 +112,8 @@ GF=tests/data/gr00t_gate/front GO=tests/data/gr00t_gate/oneview
 GSQ=tests/data/gr00t_sonic/squat GSL=tests/data/gr00t_sonic/do_a_forward_lunge
 SON=VLA_GR00T_EMBODIMENT=unitree_g1_sonic S2=VLA_HIP_STEPS=2 FFN=VLA_HIP_GR00T_I8_FFN=1
 JF=tests/data/vlajepa_gate/front JO=tests/data/vlajepa_gate/oneview
-# name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases
+# name|set|gguf|inputs|env|mode: g = graph p50, e = eager p50, p = phases,
+# l = lingbot-hip (inputs are its session)
 cases=(
     "smol_1v|smolvla|$S|tests/data/front||g"
     "smol_1v_i8|smolvla|$S|tests/data/front|$I8|g"
@@ -178,6 +185,8 @@ cases=(
     "xr1_3v_i8|xr1|$X1|tests/data/xr1_gate/syn0|$I8|g"
     "xr1_3v_phase|xr1|$X1|tests/data/xr1_gate/syn0||p"
     "xr1_3v_i8_phase|xr1|$X1|tests/data/xr1_gate/syn0|$I8|p"
+    "lingbot_2v|lingbot|$LB|$LBS||l"
+    "lingbot_2v_i8|lingbot|$LB|$LBS|$I8|l"
 )
 
 kfd_users() { fuser /dev/kfd 2> /dev/null | xargs || true; }
@@ -213,13 +222,19 @@ for c in "${cases[@]}"; do
         g) args=(--bench 30) ;;
         e) args=(--bench 50) ;;
         p) args=(--bench 20 --no-graph --phase) ;;
+        l) args=(--bench 10) ;;
     esac
     for r in $(seq "$R"); do
         for i in "${!BINS[@]}"; do
             if [ "$WAIT" -gt 0 ]; then wait_idle; else sleep "$IDLE"; fi
             busy=$(kfd_users)
             # shellcheck disable=SC2086
-            o=$(env $env "${BINS[$i]}" --gguf "$gguf" --inputs "$dir" "${args[@]}" 2> /dev/null || true)
+            if [ "$mode" = l ]; then
+                o=$(env $env "$(dirname "${BINS[$i]}")/lingbot-hip" --gguf "$gguf" --session "$dir" "${args[@]}" 2> /dev/null || true)
+                o=${o//lingbot_ms/vla_hip_ms}
+            else
+                o=$(env $env "${BINS[$i]}" --gguf "$gguf" --inputs "$dir" "${args[@]}" 2> /dev/null || true)
+            fi
             if [ "$mode" = p ]; then
                 v=$(grep -m1 vla_hip_phase_ms <<< "$o" | grep -oE "(vision|prefix|denoise)=[0-9.]+" | xargs || true)
             else

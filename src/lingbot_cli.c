@@ -7,13 +7,25 @@
  * DIR/<req>/out_act.f32 and out_lat.f32 next to the reference's exp_*;
  * tests/compare_lingbot.py scores them. --variant V runs every predict on the request's
  * noise_*_V.f32 and writes out_*_V.f32: alt (another draw) and ulp (one element one ulp
- * up) are the gate's noise floor and sensitivity. */
+ * up) are the gate's noise floor and sensitivity.
+ *
+ *   lingbot-hip --gguf G --session DIR --bench N [--fill K]
+ *
+ * times the steady state: the session's text and its first request's inputs, then K + N
+ * chunks (default K = 15, when the KV cache is full), each a predict followed by a cache
+ * update with the predicted latent and actions (no VAE, no environment). Prints the
+ * predict time's p50, p95 and mean over the last N, and the first chunk's. */
 #include "lingbot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+static int cmp_d(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
 
 #define CH 48
 #define PX 128
@@ -105,18 +117,54 @@ static int run_cache(lingbot *m, const char *dir, int F, int quiet, double *ms) 
     return rc;
 }
 
+/* K + N chunks of predict + cache update on one request's inputs. */
+static int run_bench(lingbot *m, const char *session, int fill, int n) {
+    char dir[1200];
+    snprintf(dir, sizeof dir, "%s/req_000", session);
+    float *nl = read_exact(dir, "noise_lat.f32", (size_t)CH * 4 * PX * 4);
+    float *na = read_exact(dir, "noise_act.f32", (size_t)30 * 16 * 4);
+    float *init = read_exact(dir, "init.f32", (size_t)CH * PX * 4);
+    float *ol = malloc(sizeof(float) * CH * 4 * PX), *lat = malloc(sizeof(float) * CH * 4 * PX);
+    int total = fill + n;
+    double *tp = calloc(total, sizeof(double)), *tc = calloc(total, sizeof(double));
+    float oa[7 * 16];
+    int rc = nl && na && init && ol && lat && tp && tc ? 0 : -1;
+    for (int c = 0; rc == 0 && c < total; c++) {
+        double t0 = now_ms();
+        rc = lingbot_predict(m, c == 0 ? init : NULL, nl, na, oa, ol);
+        tp[c] = now_ms() - t0;
+        if (rc) break;
+        int F = c == 0 ? 3 : 4; /* the first update carries 3 frames, then 4, as the client's */
+        for (int ch = 0; ch < CH; ch++) memcpy(lat + (size_t)ch * F * PX, ol + (size_t)ch * 4 * PX, sizeof(float) * F * PX);
+        t0 = now_ms();
+        rc = lingbot_cache_update(m, lat, F, oa);
+        tc[c] = now_ms() - t0;
+    }
+    if (rc == 0) {
+        double *t = tp + fill, mean = 0, cm = 0, first = tp[0];
+        for (int i = 0; i < n; i++) mean += t[i], cm += tc[fill + i];
+        qsort(t, n, sizeof(double), cmp_d);
+        printf("lingbot_ms p50=%.1f p95=%.1f mean=%.1f first=%.1f cache=%.1f chunks=%d+%d\n", t[n / 2],
+               t[(int)(0.95 * (n - 1) + 0.5)], mean / n, first, cm / n, fill, n);
+    }
+    free(nl); free(na); free(init); free(ol); free(lat); free(tp); free(tc);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     const char *gguf = NULL, *session = NULL;
-    int quiet = 0;
+    int quiet = 0, bench = 0, fill = 15;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gguf") && i + 1 < argc) gguf = argv[++i];
         else if (!strcmp(argv[i], "--session") && i + 1 < argc) session = argv[++i];
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+        else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--fill") && i + 1 < argc) fill = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--variant") && i + 1 < argc) snprintf(g_sfx, sizeof g_sfx, "_%s", argv[++i]);
         else gguf = NULL, session = NULL, i = argc;
     }
     if (!gguf || !session) {
-        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--variant V] [--quiet]\n");
+        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--variant V] [--quiet] [--bench N [--fill K]]\n");
         return 2;
     }
     char path[1200];
@@ -145,6 +193,10 @@ int main(int argc, char **argv) {
             rc = !c || !u || lingbot_reset(m, c, u) != 0;
             free(c);
             free(u);
+            if (bench && rc == 0) {
+                rc = run_bench(m, session, fill, bench) != 0;
+                break;
+            }
             continue;
         }
         snprintf(dir, sizeof dir, "%s/%s", session, a);
