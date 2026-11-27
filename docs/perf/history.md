@@ -32,6 +32,8 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-23 | `v0.3.4-27-gf8aa9a6` | 7.2.1 | 3 | `outputs/ab/20261123-091254.log` |
 | 2026-11-23 | `v0.3.4-28-gbc947b7` | 7.2.1 | 3 | `outputs/ab/20261123-094441.log` |
 | 2026-11-24 | `v0.3.4-29-g6e56c4f` | 7.2.1 | 3 | `outputs/ab/20261124-141356.log` |
+| 2026-11-27 | `v0.3.4-45-gacf0737` | 7.2.1 | 3 | `outputs/ab/lingbot-20261127.log` |
+| 2026-11-27 | `v0.3.4-47-gf7eb76c` | 7.2.1 | 3 | `outputs/ab/lingbot-20261127-b.log` |
 
 ## SmolVLA
 
@@ -286,3 +288,10 @@ Phases, 2026-11-23 v0.3.4-28-gbc947b7 (eager, events at the phase boundaries):
 |----------|-----------|-------:|-------:|--------:|
 | 3 views, 257 tokens, 5 steps x 10 | bf16 | 18.74 | 69.61 | 46.23 |
 | 3 views, 257 tokens, 5 steps x 10 | int8 | 18.91 | 70.13 | 32.22 |
+
+## LingBot-VA
+
+| workload | precision | 2026-11-27 v0.3.4-45-gacf0737 | 2026-11-27 v0.3.4-47-gf7eb76c | change |
+|----------|-----------|------:|------:|-------:|
+| 2 views, 128 tokens, 20 steps x 16 | bf16 | 11189.70 | 6652.00 | -40.6% |
+| 2 views, 128 tokens, 20 steps x 16 | int8 | 10864.40 | 6215.20 | -42.8% |

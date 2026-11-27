@@ -8,8 +8,8 @@ shares no kernels with the VLA models; the engine is planned as `src/lingbot.c`
 with `kernels/wam_*.hip`.
 
 Status (2026-11-25): weights and reference in place. The transformer runs on
-the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 5 s per
-chunk on the first chunks, rising to 11 s as the KV cache fills), and so does the
+the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 4.8 s per
+chunk on the first chunk, rising to 6.7 s once the KV cache is full), and so does the
 VAE encoder (`src/lingbot_vae.c`, gated on task 0; see Plan). The LIBERO closed loop
 runs in process (`python/lingbot_libero.py`) on LIBERO-10 with two seeds; results
 below are the ones measured
@@ -104,9 +104,10 @@ PYTHONPATH=.cache/lingbot-pydeps MUJOCO_GL=egl .cache/libero/.venv/bin/python \
    bf16 GEMMs and attention, the KV cache with upstream's slot order, the two
    flow-matching schedulers, CFG. `lingbot_predict` and `lingbot_cache_update`
    are gated against the recorded requests (`tests/run_gate_lingbot.sh`).
-2. Gate: action cosine / max|delta| and video latents against the reference,
-   graph == eager bitwise. Still to do: the int8 path (W8A16 on the block GEMMs)
-   and the noise-floor check on recorded requests.
+2. Gate (done: `tests/run_gate_lingbot.sh`, BF16 and the FFN-int8 path): action
+   distance against the reference as a fraction of a noise draw's, video latents
+   alongside. Still to do: the noise-floor check on recorded requests
+   (`bench/noise_floor.py`).
 3. VAE encoder on the GPU (done, `src/lingbot_vae.c`). `tests/gate_lingbot_vae.py`
    scores it against the f32 upstream encoder (`python/lingbot_reference.py
    vae_f32`): cosine >= 0.9999 and the GPU's distance to the bf16 reference at
@@ -159,11 +160,12 @@ The per-row scale let one outlier set the step of a whole row, so the 128-group
 scale replaced it. Even so, quantizing the attention GEMMs as well fails one session,
 so only the FFN pair is int8.
 
-Speed (20 chunks on the idle GPU, random inputs; the timing script is not kept in the repo):
-predict 11.2 s late in the episode with bf16, 10.9 s with the FFN pair int8, mean
-8.8 s and 8.5 s. About 4%: the action GEMMs are not limited by weight bandwidth at
-this shape, and the in-register dequantize costs about what the halved bytes save.
-A bigger gain would need the stream kernel itself reworked, not the number format.
+Speed: see Latency below; with the cache full the FFN pair int8 takes 0.44 s off a
+6.65 s predict (6.5%), 11.19 s to 10.86 s (3%) before the KV gather was removed. The
+action GEMMs read every weight once per step, so they sit at the memory-bandwidth floor
+(profile below) and the FFN pair, 61% of those weights, is the share int8 halves:
+0.44 s of the 0.6 s that would give. An earlier version of this paragraph blamed the
+dequantize; the 4% was the small share of the predict the action GEMMs were then.
 
 `VLA_I8_MASK` (hex, bit i = weight i of `qw kw vw ow cqw cow uw dw`, default `c0`)
 selects the int8 weights for experiments.
@@ -195,12 +197,60 @@ object or goal. As for XR1, LIBERO is run on LIBERO-10 only; the other three are
 not applicable to this checkpoint.
 
 Predict time is not constant over an episode. Timed on the idle GPU with random
-inputs, 20 consecutive chunks: predict 5.1 s on chunk 0, rising to 11.1 s by chunk
-13 and flat after that; cache update 0.2 s rising to 0.36 s. The attention over
+inputs, 20 consecutive chunks, before the KV gather was removed (see Latency): predict
+5.1 s on chunk 0, rising to 11.1 s by chunk 13 and flat after that (now 4.8 s rising to
+6.7 s); cache update 0.2 s rising to 0.36 s. The attention over
 the KV cache grows until the window is full. The 5.6 s per chunk in the earlier
 commit message was an average over the first chunks, not a per-chunk figure. Idle
 gaps between predicts make no difference (a 3 s gap per chunk gives the same curve).
 The closed loop's 8.3 s mean is this curve averaged over an episode.
 
-Per AGENTS.md's latency rules, the ledger row (vla-hip vs vla.cpp CPU and ROCm
-on the same inputs, the phase split, and the int8 path) is not yet written.
+## Latency
+
+`bench/ab.sh -s lingbot` (`lingbot_2v`, `lingbot_2v_i8`; docs/perf/history.csv):
+one `lingbot-hip --bench 10` process runs 15 chunks to fill the KV cache, then 10 timed
+chunks, each a predict (21 video steps with CFG on 256 rows, 51 action steps) and a cache
+update on its own output, so no VAE and no environment. Task 0's request inputs, 15 s
+idle before each run, median of 3 runs, predict p50 in ms with the cache full:
+
+| Build | BF16 | int8 FFN pair | p95 BF16 |
+|-------|------|---------------|----------|
+| `acf0737` (gather every step) | 11189.7 | 10864.4 | 11195.5 |
+| `f7eb76c` | 6652.0 | 6215.2 | 6654.9 |
+| speedup | 1.68x | 1.75x | |
+
+The first chunk takes 4.8 s (empty cache); a cache update is 0.36 s with the cache full.
+The reference on CPU (upstream PyTorch, 16 threads) is 41 to 45 s per predict, so the
+BF16 predict is 6.2x to 6.8x faster and int8 6.6x to 7.2x. vla.cpp has no LingBot-VA, so
+AGENTS.md's rows against vla.cpp's CPU engine and ROCm backend do not exist for this
+model; the same holds for the LIBERO closed loop against it.
+
+What changed between the two builds, outputs bitwise unchanged (the 48 gate outputs, and
+the FNV sum of 25 chunks of `--bench` with the cache full and evicting, BF16 and int8):
+
+- Every forward gathered all valid cache rows (K, and V transposed) into one buffer:
+  1.6 GB of traffic per step at a full cache, 20% of the time in `k_gather_vt` alone. The
+  valid list is the same for all steps of a denoise loop, so each block keeps its compacted
+  K / V (`kc`, `vc`, 1.6 GB of device memory in all) and a step only writes its own rows at
+  their ranks (`wam_scatter_vt`); a changed list (4 times per chunk) rebuilds them.
+  11.19 s to 7.23 s.
+- An action denoise step computes the conditional prompt's batch element only: guidance is
+  1, so the empty prompt's output is unused and its slots are freed. The padding step and
+  the cache updates still run both. 7.23 s to 6.65 s.
+
+Where the 6.65 s goes (`rocprofv3 --kernel-trace`, 16 chunks; times are the profiled run's
+shares): action GEMMs (`k_wam_gemm_stream`, 51 steps x 8.6 GB of weights) 35%: 2.05 s per
+chunk is 430 GB at about 210 GB/s, the bandwidth floor, so only fewer bytes (int8) help;
+video and cache-update GEMMs (`k_wam_gemm`, 256 rows and the cache updates' 1024) 33%,
+roughly 25 to 30 TFLOP/s by the model's 47 TFLOP of video steps per chunk (the WMMA peak
+was not measured here), the largest compute headroom; attention (`k_attn_qk`, `softmax`,
+`k_attn_pv`) 22%, by estimate about twice what reading K and V once per call would take;
+the rest (norms, rope, residuals,
+the 4 rebuilds per chunk) under 10%. int8 on the attention GEMMs fails the gate (above), so
+the remaining levers are the 256-row GEMM kernel and the attention kernels, neither a
+change that can stay bitwise without care.
+
+Not done: vla-hip rows in the README tables (no vla.cpp columns to fill), a
+`build_lingbot()` in `bench/roofline/roofline.py`, the phase split (the engine has no
+vision / prefix / denoise phases), and the noise-floor check on recorded requests (the
+changes since the gate were all bitwise, so it would repeat the gate's).
