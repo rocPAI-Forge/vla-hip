@@ -137,6 +137,13 @@ at once: 314 s wall, predict 15.3 s mean and cache update 1.1 s, which is about
 was 8.4 to 8.9 s (includes the first-frame VAE). The gap to the engine's first
 chunks is the KV-cache growth described under LIBERO-10 above, not the loop.
 
+With the engine of `bad11d1` (compacted KV, one batch element for actions, fused attention)
+the same episode, alone on the GPU: 297 steps, 19 chunks, success, the actions bitwise those
+of the recorded trace of the earlier engine (`--trace-dir`), 116 s wall, predict 5.4 s mean
+(4.7 s on chunk 0 to 5.8 s when the cache is full), cache update 0.59 s. The engines give
+the same actions on every input tried, so the LIBERO-10 counts below, measured with the
+earlier one, stand.
+
 ### int8 (W8A16, opt-in: `VLA_HIP_EXPERT_I8=1`)
 
 The FFN pair (`ffn_up`, `ffn_down`) of every block runs int8 at M <= 32 (the action
