@@ -458,9 +458,43 @@ def build_xr0(m, a, arch='xr0'):
     return ops, f'{arch} views={V} lang={lang} T={T} queries={Q} steps={steps}'
 
 
+def build_lingbot_va(m, a):
+    """LingBot-VA as vla-hip runs it (src/lingbot.c, steady state with the KV cache
+    full): a 30-block DiT, dim 3072 (24 heads of 128), FFN 14336, one block = six
+    3072x3072 GEMMs (q k v o and the cross-attention's q o), self-attention over the 2160
+    cache slots, cross-attention over the 512 text tokens, FFN up and down. The video
+    pass is 21 steps (20 + the cache pad) of 128 tokens, both CFG batch elements (256
+    rows); the action pass is 51 steps of 16 tokens (the conditional element only, 16
+    rows; the pad step's second element is not counted). 'prefix' is the cache update:
+    4 frames (512 tokens, 1024 rows) and the chunk's actions (32 rows). The cross keys
+    and values come from the prompt once per episode and are not counted. --steps
+    replaces the video step count."""
+    D, FF, L, H, hd = 3072, 14336, 30, 24, 128
+    cap, txt = 2160, 512
+    vsteps = a.steps or 21
+    asteps = 51
+    ops = []
+
+    def block(phase, name, count, rows, tq, batch):
+        ops.extend([
+            gemm(phase, name + '_qkvo', count * L * 6, rows, D, D),
+            attn(phase, name + '_self', count * L * batch, tq, cap, hd, H, H, qbytes=2, kvbytes=2),
+            attn(phase, name + '_cross', count * L * batch, tq, txt, hd, H, H, qbytes=2, kvbytes=2),
+            gemm(phase, name + '_ffn_up', count * L, rows, FF, D, ybytes=2),
+            gemm(phase, name + '_ffn_down', count * L, rows, D, FF, ybytes=2),
+        ])
+
+    block('prefix', 'cache_video', 1, 1024, 512, 2)
+    block('prefix', 'cache_action', 1, 32, 16, 2)
+    block('denoise', 'video', vsteps, 256, 128, 2)
+    block('denoise', 'action', asteps, 16, 16, 1)
+    return ops, f'lingbot_va cache={cap} video_steps={vsteps} action_steps={asteps}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
             'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter,
-            'xr0': build_xr0, 'xr1': lambda m, a: build_xr0(m, a, 'xr1')}
+            'xr0': build_xr0, 'xr1': lambda m, a: build_xr0(m, a, 'xr1'),
+            'lingbot_va': build_lingbot_va}
 
 
 # --------------------------------------------------------------------------- model

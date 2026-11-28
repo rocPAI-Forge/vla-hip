@@ -242,15 +242,23 @@ Where the 6.65 s goes (`rocprofv3 --kernel-trace`, 16 chunks; times are the prof
 shares): action GEMMs (`k_wam_gemm_stream`, 51 steps x 8.6 GB of weights) 35%: 2.05 s per
 chunk is 430 GB at about 210 GB/s, the bandwidth floor, so only fewer bytes (int8) help;
 video and cache-update GEMMs (`k_wam_gemm`, 256 rows and the cache updates' 1024) 33%,
-roughly 25 to 30 TFLOP/s by the model's 47 TFLOP of video steps per chunk (the WMMA peak
-was not measured here), the largest compute headroom; attention (`k_attn_qk`, `softmax`,
-`k_attn_pv`) 22%, by estimate about twice what reading K and V once per call would take;
-the rest (norms, rope, residuals,
+25 to 28 TFLOP/s per shape against the measured 48.8 (`tests/bench_wam_gemm`; the other
+tile shapes tried, 128x64, 64x128, 256x64, 256x128, are slower); attention (`k_attn_qk`,
+`softmax`, `k_attn_pv`) 22%, three quarters of it in the video steps (N = 128 queries):
+there S (f32) and P (bf16) go through memory between the three kernels, about 80 MB per
+call; the rest (norms, rope, residuals,
 the 4 rebuilds per chunk) under 10%. int8 on the attention GEMMs fails the gate (above), so
 the remaining levers are the 256-row GEMM kernel and the attention kernels, neither a
 change that can stay bitwise without care.
 
+`bench/roofline/roofline.py` has `build_lingbot_va` (`python3 bench/roofline/roofline.py
+lingbot_va_transformer_bf16.gguf --e2e-ms 6652`): floor 3.53 s (action GEMMs 1.9 s at
+the 235 GB/s read bandwidth, video GEMMs 1.0 s, attention 0.4 s, cache update 0.25 s), so
+the BF16 predict is at 53% of its roofline. Against their floors the action GEMMs are at
+about 100%, the video GEMMs at about 65%, and the attention at about 25% in the video
+steps: the video attention is the largest gap, about 0.8 s.
+
 Not done: vla-hip rows in the README tables (no vla.cpp columns to fill), a
-`build_lingbot()` in `bench/roofline/roofline.py`, the phase split (the engine has no
+phase split (the engine has no
 vision / prefix / denoise phases), and the noise-floor check on recorded requests (the
 changes since the gate were all bitwise, so it would repeat the gate's).
