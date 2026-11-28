@@ -7,7 +7,9 @@
  * DIR/<req>/out_act.f32 and out_lat.f32 next to the reference's exp_*;
  * tests/compare_lingbot.py scores them. --variant V runs every predict on the request's
  * noise_*_V.f32 and writes out_*_V.f32: alt (another draw) and ulp (one element one ulp
- * up) are the gate's noise floor and sensitivity.
+ * up) are the gate's noise floor and sensitivity. --out PREFIX writes PREFIX_<req>_act.T.f32
+ * and PREFIX_<req>_lat.T.f32 instead (T from --tag, 0 by default), leaving the session alone:
+ * tests/bitwise.sh uses it.
  *
  *   lingbot-hip --gguf G --session DIR --bench N [--fill K]
  *
@@ -57,8 +59,9 @@ static void *read_exact(const char *dir, const char *name, size_t bytes) {
 }
 
 static int write_file(const char *dir, const char *name, const void *p, size_t bytes) {
-    char path[1600];
-    snprintf(path, sizeof path, "%s/%s", dir, name);
+    char path[1900];
+    if (dir[0]) snprintf(path, sizeof path, "%s/%s", dir, name);
+    else snprintf(path, sizeof path, "%s", name);
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
     size_t n = fwrite(p, 1, bytes, f);
@@ -67,6 +70,7 @@ static int write_file(const char *dir, const char *name, const void *p, size_t b
 }
 
 static char g_sfx[40]; /* "" or "_<variant>" */
+static const char *g_out, *g_tag; /* --out PREFIX [--tag T]: PREFIX_<request>_<act|lat>.T.f32 */
 
 static void *read_v(const char *dir, const char *stem, size_t bytes) {
     char nm[96];
@@ -76,6 +80,12 @@ static void *read_v(const char *dir, const char *stem, size_t bytes) {
 
 static int write_v(const char *dir, const char *stem, const void *p, size_t bytes) {
     char nm[96];
+    if (g_out) {
+        const char *req = strrchr(dir, '/');
+        char path[1800];
+        snprintf(path, sizeof path, "%s_%s_%s.%s.f32", g_out, req ? req + 1 : dir, stem + 4, g_tag ? g_tag : "0");
+        return write_file("", path, p, bytes);
+    }
     snprintf(nm, sizeof nm, "%s%s.f32", stem, g_sfx);
     return write_file(dir, nm, p, bytes);
 }
@@ -163,12 +173,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--session") && i + 1 < argc) session = argv[++i];
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) g_out = argv[++i];
+        else if (!strcmp(argv[i], "--tag") && i + 1 < argc) g_tag = argv[++i];
         else if (!strcmp(argv[i], "--fill") && i + 1 < argc) fill = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--variant") && i + 1 < argc) snprintf(g_sfx, sizeof g_sfx, "_%s", argv[++i]);
         else gguf = NULL, session = NULL, i = argc;
     }
     if (!gguf || !session) {
-        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--variant V] [--quiet] [--bench N [--fill K]]\n");
+        fprintf(stderr, "usage: lingbot-hip --gguf G --session DIR [--variant V] [--quiet] [--bench N [--fill K]] [--out PREFIX [--tag T]]\n");
         return 2;
     }
     char path[1200];

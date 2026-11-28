@@ -2,7 +2,8 @@
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
 # DiT weights: OUTDIR/<model>_<set>.<0|1>.f32 (SmolVLA 2 sets,
 # pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8 and
-# VLA-Adapter 8, which have no int8 path; XR0 8 and XR1 8, BF16 and int8): 100 outputs.
+# VLA-Adapter 8, which have no int8 path; XR0 8 and XR1 8, BF16 and int8): 100 outputs;
+# LingBot-VA's 8 recorded sessions, 6 outputs each, BF16 and FFN int8: 96 more.
 # With REFDIR it compares each output with the file of the same
 # name there and fails on any difference: the check behind "bitwise unchanged"
 # in the ledgers. Outputs REFDIR does not have (a model added since) are
@@ -55,6 +56,20 @@ for d in tests/data/turbovla_gate/*/; do d=${d%/}; run1 "$TV" "$d" "turbovla_$(b
 for d in tests/data/vla_adapter_gate/*/; do d=${d%/}; run1 "$VA" "$d" "vla_adapter_$(basename "$d")"; done
 for d in tests/data/xr0_gate/*/; do d=${d%/}; run "$X0" "$d" "xr0_$(basename "$d")"; done
 for d in tests/data/xr1_gate/*/; do d=${d%/}; run "$X1" "$d" "xr1_$(basename "$d")"; done
+# LingBot-VA: lingbot-hip beside BIN over the recorded LIBERO-10 sessions (BF16 and FFN int8):
+# lingbot_<task>_<request>_<act|lat>.<0|1>.f32. Skipped when its GGUF or the sessions are missing.
+LB=${LINGBOT_GGUF:-/home/amd/HF-MODELS/lingbot-va/lingbot_va_transformer_bf16.gguf}
+LBS=${LINGBOT_GATE:-outputs/lingbot/gate}
+LBBIN=${LBBIN:-$(dirname "$BIN")/lingbot-hip}
+if [ -f "$LB" ] && [ -x "$LBBIN" ] && ls "$LBS"/t*/manifest.txt > /dev/null 2>&1; then
+    for d in "$LBS"/t*/; do
+        d=${d%/}
+        for i8 in 0 1; do
+            VLA_HIP_EXPERT_I8=$i8 "$LBBIN" --gguf "$LB" --session "$d" --out "$OUT/lingbot_$(basename "$d")" \
+                --tag $i8 --quiet > /dev/null 2>&1 || { echo "run failed: lingbot $d, int8 $i8" >&2; exit 1; }
+        done
+    done
+fi
 n=$(find "$OUT" -maxdepth 1 -name '*.f32' | wc -l)
 echo "$n outputs in $OUT"
 [ -z "$REF" ] && exit 0
