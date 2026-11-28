@@ -595,6 +595,172 @@ k_attn_pv(const uint16_t *__restrict__ P, const uint16_t *__restrict__ VT, float
     }
 }
 
+/* The three attention kernels above and k_flash_combine in one, for 16 query rows per
+ * workgroup of 16 waves, so S and P never leave the chip. Bitwise what they give: S by the
+ * same WMMA chains, the softmax's per-row f32 sums in the order of k_softmax_flash (256
+ * virtual threads, thread t summing keys t and t + 256 of the block, then the halving
+ * tree), P V in k_attn_pv's four key slices, and the block combine of k_flash_combine.
+ * One block of WAM_KVB keys at a time:
+ *   S tile (16 x 512 f32) -> row softmax (wave w owns row w) -> P tile (bf16) -> P V.
+ * Grid (ceil(N / 16), H, B); K [B][L][D], VT [B][D][Lp], Q and out [B][N][D]. */
+__global__ void __launch_bounds__(512)
+k_attn_fused(const uint16_t *__restrict__ Q, const uint16_t *__restrict__ K,
+             const uint16_t *__restrict__ VT, uint16_t *__restrict__ out, int N, int L, int Lp,
+             int D, float scale) {
+    constexpr int SS = WAM_KVB + 16, PS = WAM_KVB + 8, KS = 4, FD = 2;
+    __shared__ __align__(16) union {
+        float s[16][SS];
+        float red[KS][16][DH];
+    } u;
+    __shared__ __align__(16) uint16_t pt[16][PS];
+    __shared__ float rm[16], rsum[16];
+    const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y, b = blockIdx.z, n0 = blockIdx.x * 16;
+    const int half = (lane >> 4) * 8, r = lane & 15;
+    Q += (size_t)b * N * D;
+    K += (size_t)b * L * D;
+    VT += (size_t)b * D * Lp;
+    out += (size_t)b * N * D;
+
+    v4u qa[DH / 16];
+    {
+        const uint16_t *qp = Q + (size_t)min(n0 + r, N - 1) * D + h * DH + half;
+#pragma unroll
+        for (int k = 0; k < DH / 16; ++k) qa[k] = *reinterpret_cast<const v4u *>(qp + 16 * k);
+    }
+    const int dg = wave & 3, ks = wave >> 2, d0 = dg * 16 * FD;
+    float dst[4], sumr[4], mpr[4];
+    float m_prev = -INFINITY; /* row `wave`'s running max, uniform over the wave */
+    const int nb = (L + WAM_KVB - 1) / WAM_KVB;
+    for (int j = 0; j < nb; j++) {
+        const int lo = j * WAM_KVB, hi = min(L, lo + WAM_KVB), blen = hi - lo;
+        /* S tile: wave w takes keys lo + 32 w .. +32 */
+        {
+            const int lb = lo + 32 * wave;
+            if (lb < hi) {
+                v4u kb[2][DH / 16];
+#pragma unroll
+                for (int t = 0; t < 2; ++t) {
+                    const uint16_t *kp = K + (size_t)min(lb + 16 * t + r, L - 1) * D + h * DH + half;
+#pragma unroll
+                    for (int k = 0; k < DH / 16; ++k) kb[t][k] = *reinterpret_cast<const v4u *>(kp + 16 * k);
+                }
+#pragma unroll
+                for (int t = 0; t < 2; ++t) {
+                    v8f acc = (v8f){};
+#pragma unroll
+                    for (int k = 0; k < DH / 16; ++k)
+                        acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(wam_x16(qa[k]), wam_x16(kb[t][k]), acc);
+#pragma unroll
+                    for (int e = 0; e < 8; ++e) u.s[2 * e + (lane >> 4)][32 * wave + 16 * t + r] = acc[e];
+                }
+            }
+        }
+        __syncthreads();
+        /* softmax of row `wave` over the block */
+        {
+            float m = -INFINITY;
+            for (int c = lane; c < blen; c += 32) m = fmaxf(m, u.s[wave][c] * scale);
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor(m, o));
+            const float mn = fmaxf(m_prev, m);
+            float p[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int c0 = lane + 32 * i, c1 = c0 + 256;
+                float sum = 0.f;
+                if (c0 < blen) {
+                    float e = expf(u.s[wave][c0] * scale - mn);
+                    sum += e;
+                    pt[wave][c0] = fbv(e);
+                } else {
+                    pt[wave][c0] = 0;
+                }
+                if (c1 < blen) {
+                    float e = expf(u.s[wave][c1] * scale - mn);
+                    sum += e;
+                    pt[wave][c1] = fbv(e);
+                } else {
+                    pt[wave][c1] = 0;
+                }
+                p[i] = sum;
+            }
+            /* block_sum<256>'s tree: offsets 128, 64, 32 inside a lane, then 16 .. 1 across lanes */
+            float q0 = p[0] + p[4], q1 = p[1] + p[5], q2 = p[2] + p[6], q3 = p[3] + p[7];
+            q0 += q2;
+            q1 += q3;
+            float bsum = q0 + q1;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) bsum += __shfl_xor(bsum, o);
+            bsum = __shfl(bsum, 0);
+            if (lane == 0) {
+                rm[wave] = mn;
+                rsum[wave] = bsum;
+            }
+            m_prev = mn;
+        }
+        __syncthreads(); /* P and the stats complete; S is dead, u is free for red */
+        /* P V on this block: wave (dg, ks), four key slices summed in order below */
+        {
+            const int kbk = (blen + 15) & ~15;
+            const int steps = kbk / 16, per = (steps + KS - 1) / KS;
+            const int k_begin = min(steps, ks * per) * 16, k_end = min(steps, (ks + 1) * per) * 16;
+            const uint16_t *vp[FD];
+#pragma unroll
+            for (int f = 0; f < FD; ++f) vp[f] = VT + (size_t)(h * DH + d0 + 16 * f + r) * Lp + lo + half;
+            v8f acc[FD];
+#pragma unroll
+            for (int f = 0; f < FD; ++f) acc[f] = (v8f){};
+            v4u pa[2], vb[2][FD];
+            if (k_begin < k_end) {
+                pa[0] = *reinterpret_cast<const v4u *>(&pt[r][k_begin + half]);
+#pragma unroll
+                for (int f = 0; f < FD; ++f) vb[0][f] = *reinterpret_cast<const v4u *>(vp[f] + k_begin);
+            }
+            for (int k = k_begin, c = 0; k < k_end; k += 16, c ^= 1) {
+                if (k + 16 < k_end) {
+                    pa[c ^ 1] = *reinterpret_cast<const v4u *>(&pt[r][k + 16 + half]);
+#pragma unroll
+                    for (int f = 0; f < FD; ++f) vb[c ^ 1][f] = *reinterpret_cast<const v4u *>(vp[f] + k + 16);
+                }
+                const v16s a = wam_x16(pa[c]);
+#pragma unroll
+                for (int f = 0; f < FD; ++f)
+                    acc[f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, wam_x16(vb[c][f]), acc[f]);
+            }
+#pragma unroll
+            for (int f = 0; f < FD; ++f)
+#pragma unroll
+                for (int e = 0; e < 8; ++e) u.red[ks][2 * e + (lane >> 4)][d0 + 16 * f + r] = acc[f][e];
+        }
+        __syncthreads();
+        /* combine into the running (dst, sum, max) as k_flash_combine; 4 (row, d) per thread */
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int rr = (threadIdx.x >> 7) + 4 * i, d = threadIdx.x & 127;
+            float o = u.red[0][rr][d];
+#pragma unroll
+            for (int w = 1; w < KS; ++w) o += u.red[w][rr][d];
+            const float m = rm[rr], bs = rsum[rr];
+            if (j == 0) {
+                dst[i] = o;
+                sumr[i] = bs;
+            } else {
+                const float e = expf(mpr[i] - m);
+                dst[i] = dst[i] * e + o;
+                sumr[i] = bs + e * sumr[i];
+            }
+            mpr[i] = m;
+        }
+        __syncthreads(); /* red is read; the next S tile may overwrite u */
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int rr = (threadIdx.x >> 7) + 4 * i, d = threadIdx.x & 127, n = n0 + rr;
+        if (n < N) out[(size_t)n * D + h * DH + d] = fbv(dst[i] * (1.0f / sumr[i]));
+    }
+}
+
 /* VT[b][c][l] = pool[b][valid[l]][c] for l < L, 0 for L <= l < Lp (32 x 32 tiles via LDS). */
 __global__ void k_gather_vt(const uint16_t *__restrict__ pool, const int *__restrict__ valid,
                             uint16_t *__restrict__ VT, int L, int Lp, int cap, int D) {
@@ -1106,6 +1272,17 @@ void wam_scatter_vt(const uint16_t *src, uint16_t *VT, const int *pos, int B, in
 void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s) {
     dim3 g((L + 31) / 32, D / 32), t(32, 8);
     k_transpose<<<g, t, 0, s>>>(V, VT, L, D);
+}
+
+int wam_attention_fused(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out,
+                        int B, int N, int L, int D, int H, hipStream_t s) {
+    if ((L + WAM_KVB - 1) / WAM_KVB > WAM_MAXB) {
+        fprintf(stderr, "wam_attention_fused: %d keys exceed %d blocks\n", L, WAM_MAXB);
+        return -1;
+    }
+    dim3 g((N + 15) / 16, H, B);
+    k_attn_fused<<<g, 512, 0, s>>>(Q, K, VT, out, N, L, WAM_LPAD(L), D, 1.0f / sqrtf((float)DH));
+    return 0;
 }
 
 int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out, float *S,

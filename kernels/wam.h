@@ -99,6 +99,11 @@ void wam_transpose(const uint16_t *V, uint16_t *VT, int L, int D, hipStream_t s)
  * K [L][D] (bf16, row stride D), VT [D][WAM_LPAD(L)] (values transposed, zero past L),
  * out [N][D] bf16. Scratch: S [H][N][L] f32, P [H][N][WAM_LPAD(L)] bf16,
  * O32 [WAM_MAXB][N][D] f32, stat [2][H][N][WAM_MAXB] f32. */
+/* The same result, bitwise, in one kernel with no scratch, for B batch elements at once
+ * (Q and out [B][N][D], K [B][L][D], VT [B][D][WAM_LPAD(L)]). */
+int wam_attention_fused(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out,
+                        int B, int N, int L, int D, int H, hipStream_t s);
+
 int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint16_t *out, float *S,
                   uint16_t *P, float *O32, float *stat, int N, int L, int D, int H, hipStream_t s);
 

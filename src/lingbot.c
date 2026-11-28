@@ -696,11 +696,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
             wam_gather_rows(b->kp, m->valid_d, b->kc, 2, L, LB_CAP, D, 0);
             wam_gather_vt(b->vp, m->valid_d, b->vc, 2, L, Lp, LB_CAP, D, 0);
         }
-        for (int bb = 0; bb < NB; bb++)
-            if (wam_attention(m->q + (size_t)bb * N * D, b->kc + (size_t)bb * L * D,
-                              b->vc + (size_t)bb * D * Lp, m->ao + (size_t)bb * N * D, m->S, m->P,
-                              m->O32, m->stat, N, L, D, LB_NH, 0))
-                return -1;
+        if (wam_attention_fused(m->q, b->kc, b->vc, m->ao, NB, N, L, D, LB_NH, 0)) return -1;
         if (l == 0) dump_bf16("b0_ao", m->ao, (size_t)R * D);
         if (lin_q(m, b->ow, &b->q8[3], b->ob, m->ao, R, D, D, 0, m->a)) return -1;
         if (l == 0) dump_bf16("b0_attn1", m->a, (size_t)R * D);
@@ -709,11 +705,7 @@ static int lb_forward(lingbot *m, int mode, const float *x, const float *tf, int
         wam_ln_affine(m->h, m->n1, b->n2w, b->n2b, R, D, 0);
         if (lin_q(m, b->cqw, &b->q8[4], b->cqb, m->n1, R, D, D, 0, m->q)) return -1;
         wam_rmsnorm(m->q, m->q, b->cqn, R, D, LB_RMS_EPS, 0);
-        for (int bb = 0; bb < NB; bb++)
-            if (wam_attention(m->q + (size_t)bb * N * D, b->tk + (size_t)bb * LB_TXT * D,
-                              b->tv + (size_t)bb * D * LB_TXT, m->ao + (size_t)bb * N * D, m->S, m->P,
-                              m->O32, m->stat, N, LB_TXT, D, LB_NH, 0))
-                return -1;
+        if (wam_attention_fused(m->q, b->tk, b->tv, m->ao, NB, N, LB_TXT, D, LB_NH, 0)) return -1;
         if (lin_q(m, b->cow, &b->q8[5], b->cob, m->ao, R, D, D, 0, m->a)) return -1;
         if (l == 0) dump_bf16("b0_attn2", m->a, (size_t)R * D);
         wam_residual_add(m->h, m->a, R * D, 0);
