@@ -10,7 +10,7 @@ with `kernels/wam_*.hip`.
 Status (2026-11-25): weights and reference in place. The transformer runs on
 the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 4.7 s per
 chunk on the first chunk, rising to 5.8 s once the KV cache is full), and so does the
-VAE encoder (`src/lingbot_vae.c`, gated on task 0; see Plan). The LIBERO closed loop
+VAE encoder (`src/lingbot_vae.c`, gated on all eight tasks; see Plan). The LIBERO closed loop
 runs in process (`python/lingbot_libero.py`) on LIBERO-10 with two seeds; results
 below are the ones measured
 so far.
@@ -111,9 +111,10 @@ PYTHONPATH=.cache/lingbot-pydeps MUJOCO_GL=egl .cache/libero/.venv/bin/python \
 3. VAE encoder on the GPU (done, `src/lingbot_vae.c`). `tests/gate_lingbot_vae.py`
    scores it against the f32 upstream encoder (`python/lingbot_reference.py
    vae_f32`): cosine >= 0.9999 and the GPU's distance to the bf16 reference at
-   most the bf16 reference's own distance to f32. Task 0 (four requests) passes:
-   worst cosine 0.9999857, worst ratio 0.667, max |delta| 0.03125 (one bf16 ulp
-   at |x| in [4, 8)). Tasks 1-7 are not scored yet. Cost: a first frame about
+   most the bf16 reference's own distance to f32. All eight tasks (32 requests,
+   a yardstick per session from `vae_f32`, about 10 s each on the CPU) pass:
+   worst cosine 0.9999768, worst ratio 0.859, worst max |delta| 0.0508 (task 2;
+   one bf16 ulp at |x| in [4, 8) is 0.03125). Cost: a first frame about
    28 ms, a 16-frame cache update about 340 ms. UMT5 is still run once per
    prompt by the reference's text embeddings (the GPU UMT5 is not started).
 4. LIBERO-10 closed loop (`python/lingbot_libero.py`, one seed first). Suite
