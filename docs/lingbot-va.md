@@ -233,7 +233,8 @@ BF16 predict is 7.1x to 7.8x faster and int8 7.7x to 8.4x. vla.cpp has no LingBo
 AGENTS.md's rows against vla.cpp's CPU engine and ROCm backend do not exist for this
 model; the same holds for the LIBERO closed loop against it.
 
-What changed between the two builds, outputs bitwise unchanged (the 48 gate outputs, and
+What changed between the builds, outputs bitwise unchanged (`tests/bitwise.sh`: the 96 LingBot
+outputs of the 8 recorded sessions, BF16 and int8, equal those of `acf0737`'s engine; the 48 gate outputs, and
 the FNV sum of 25 chunks of `--bench` with the cache full and evicting, BF16 and int8):
 
 - Every forward gathered all valid cache rows (K, and V transposed) into one buffer:
