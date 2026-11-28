@@ -29,3 +29,5 @@ lingbot-hip
 .DS_Store
 /MUJOCO_LOG.TXT
 /tests/bench_wam_gemm
+/tests/bench_wam_gemm
+/tests/test_wam_attn

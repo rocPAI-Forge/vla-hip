@@ -8,8 +8,8 @@ shares no kernels with the VLA models; the engine is planned as `src/lingbot.c`
 with `kernels/wam_*.hip`.
 
 Status (2026-11-25): weights and reference in place. The transformer runs on
-the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 4.8 s per
-chunk on the first chunk, rising to 6.7 s once the KV cache is full), and so does the
+the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 4.7 s per
+chunk on the first chunk, rising to 5.8 s once the KV cache is full), and so does the
 VAE encoder (`src/lingbot_vae.c`, gated on task 0; see Plan). The LIBERO closed loop
 runs in process (`python/lingbot_libero.py`) on LIBERO-10 with two seeds; results
 below are the ones measured
@@ -155,16 +155,22 @@ times the noise draw's move, PASS if under it):
 | all 8 block GEMMs, per row scale | 0.237 | 0.285 | 0.341 | 0.186 | 0.072 | 0.248 | 0.165 | 0.257 | FAIL (t2) |
 | all 8, per 128-group scale | 0.236 | 0.280 | 0.246 | 0.192 | 0.085 | 0.390 | 0.184 | 0.260 | FAIL (t5) |
 | FFN pair (default) | 0.193 | 0.281 | 0.271 | 0.197 | 0.095 | 0.239 | 0.149 | 0.259 | PASS |
+| `VLA_I8_MASK=f0` (cross q o + FFN) | 0.187 | 0.284 | 0.249 | 0.154 | 0.076 | 0.358 | 0.148 | 0.259 | FAIL (t5) |
+| `f8` (+ ow) | 0.192 | 0.281 | 0.206 | 0.238 | 0.077 | 0.286 | 0.232 | 0.261 | PASS |
+| `fc` (+ vw) | 0.202 | 0.282 | 0.192 | 0.176 | 0.097 | 0.290 | 0.160 | 0.266 | PASS |
 
 The per-row scale let one outlier set the step of a whole row, so the 128-group
 scale replaced it. Even so, quantizing the attention GEMMs as well fails one session,
-so only the FFN pair is int8.
+so only the FFN pair is int8 by default. The score moves by 0.05 or more between masks in
+no order (`f0` fails t5 at 0.358 while its superset `f8` passes at 0.286), so a pass with a
+margin this thin is weak evidence; `f8` and `fc` pass, and the extra weights buy little
+(predict 5.33 s with `c0`, 5.25 s `f8`, 5.22 s `fc` on the same bench), so the default stays.
 
-Speed: see Latency below; with the cache full the FFN pair int8 takes 0.44 s off a
-6.65 s predict (6.5%), 11.19 s to 10.86 s (3%) before the KV gather was removed. The
+Speed: see Latency below; with the cache full the FFN pair int8 takes 0.45 s off a
+5.79 s predict (7.8%), 11.19 s to 10.86 s (3%) before the KV gather was removed. The
 action GEMMs read every weight once per step, so they sit at the memory-bandwidth floor
 (profile below) and the FFN pair, 61% of those weights, is the share int8 halves:
-0.44 s of the 0.6 s that would give. An earlier version of this paragraph blamed the
+0.45 s of the 0.6 s that would give. An earlier version of this paragraph blamed the
 dequantize; the 4% was the small share of the predict the action GEMMs were then.
 
 `VLA_I8_MASK` (hex, bit i = weight i of `qw kw vw ow cqw cow uw dw`, default `c0`)
@@ -198,8 +204,8 @@ not applicable to this checkpoint.
 
 Predict time is not constant over an episode. Timed on the idle GPU with random
 inputs, 20 consecutive chunks, before the KV gather was removed (see Latency): predict
-5.1 s on chunk 0, rising to 11.1 s by chunk 13 and flat after that (now 4.8 s rising to
-6.7 s); cache update 0.2 s rising to 0.36 s. The attention over
+5.1 s on chunk 0, rising to 11.1 s by chunk 13 and flat after that (now 4.7 s rising to
+5.8 s); cache update 0.2 s rising to 0.36 s. The attention over
 the KV cache grows until the window is full. The 5.6 s per chunk in the earlier
 commit message was an average over the first chunks, not a per-chunk figure. Idle
 gaps between predicts make no difference (a 3 s gap per chunk gives the same curve).
@@ -216,12 +222,13 @@ idle before each run, median of 3 runs, predict p50 in ms with the cache full:
 | Build | BF16 | int8 FFN pair | p95 BF16 |
 |-------|------|---------------|----------|
 | `acf0737` (gather every step) | 11189.7 | 10864.4 | 11195.5 |
-| `f7eb76c` | 6652.0 | 6215.2 | 6654.9 |
-| speedup | 1.68x | 1.75x | |
+| `f7eb76c` (compacted KV, one batch element for actions) | 6652.0 | 6215.2 | 6654.9 |
+| `bad11d1` (fused attention) | 5790.5 | 5341.4 | 5795.7 |
+| speedup over `acf0737` | 1.93x | 2.03x | |
 
-The first chunk takes 4.8 s (empty cache); a cache update is 0.36 s with the cache full.
+The first chunk takes 4.7 s (empty cache); a cache update is 0.31 s with the cache full.
 The reference on CPU (upstream PyTorch, 16 threads) is 41 to 45 s per predict, so the
-BF16 predict is 6.2x to 6.8x faster and int8 6.6x to 7.2x. vla.cpp has no LingBot-VA, so
+BF16 predict is 7.1x to 7.8x faster and int8 7.7x to 8.4x. vla.cpp has no LingBot-VA, so
 AGENTS.md's rows against vla.cpp's CPU engine and ROCm backend do not exist for this
 model; the same holds for the LIBERO closed loop against it.
 
@@ -237,26 +244,35 @@ the FNV sum of 25 chunks of `--bench` with the cache full and evicting, BF16 and
 - An action denoise step computes the conditional prompt's batch element only: guidance is
   1, so the empty prompt's output is unused and its slots are freed. The padding step and
   the cache updates still run both. 7.23 s to 6.65 s.
+- Attention in one kernel (`k_attn_fused`, `wam_attention_fused`): the S tile (16 queries x
+  one 512-key block), the row softmax, P and P V of the block and the combine across blocks
+  run in one workgroup of 16 waves, so S and P never go through memory and both batch
+  elements share a launch. It reproduces the three kernels' arithmetic: the same WMMA
+  chains, the softmax's f32 sums in the order of 256 virtual threads and the halving
+  tree, the same four key slices in P V, the same combine. `tests/test_wam_attn` compares
+  it with `wam_attention` bit for bit on 13 shapes (N 16 to 512, L 1 to 2160) and is in
+  `make test`. 6.65 s to 5.78 s. Held to 192 VGPRs (8 waves per SIMD, so two workgroups
+  per CU) with K loaded one tile at a time: 1.42 to 1.18 ms for N = 128, L = 2160, two
+  batch elements.
 
-Where the 6.65 s goes (`rocprofv3 --kernel-trace`, 16 chunks; times are the profiled run's
-shares): action GEMMs (`k_wam_gemm_stream`, 51 steps x 8.6 GB of weights) 35%: 2.05 s per
-chunk is 430 GB at about 210 GB/s, the bandwidth floor, so only fewer bytes (int8) help;
-video and cache-update GEMMs (`k_wam_gemm`, 256 rows and the cache updates' 1024) 33%,
-25 to 28 TFLOP/s per shape against the measured 48.8 (`tests/bench_wam_gemm`; the other
-tile shapes tried, 128x64, 64x128, 256x64, 256x128, are slower); attention (`k_attn_qk`,
-`softmax`, `k_attn_pv`) 22%, three quarters of it in the video steps (N = 128 queries):
-there S (f32) and P (bf16) go through memory between the three kernels, about 80 MB per
-call; the rest (norms, rope, residuals,
-the 4 rebuilds per chunk) under 10%. int8 on the attention GEMMs fails the gate (above), so
-the remaining levers are the 256-row GEMM kernel and the attention kernels, neither a
-change that can stay bitwise without care.
+Where the 5.78 s goes (`rocprofv3 --kernel-trace`, 16 chunks; shares of the profiled run):
+action GEMMs (`k_wam_gemm_stream`, 51 steps x 8.6 GB of weights) 38%: 2.0 s per chunk is
+430 GB at about 215 GB/s, the bandwidth floor, so only fewer bytes (int8) help; video and
+cache-update GEMMs (`k_wam_gemm`, 256 rows and the cache updates' 1024) 34%, 25 to 28
+TFLOP/s per shape against the measured 48.8 (`tests/bench_wam_gemm`; the other tile
+shapes tried, 128x64, 64x128, 256x64, 256x128, are slower); `k_attn_fused` 18%, 0.95 s per
+chunk, mostly the video steps (about 0.6 ms per batch element at N = 128, L = 2160; the
+floor is 0.1 ms of K and V reads); the rest (norms, rope, residuals, the 4 cache rebuilds
+per chunk) under 10%. The remaining levers are the attention kernel's latency (one
+workgroup walks the five 512-key blocks in turn; two fit per CU), the 256-row GEMM, and
+fewer weight bytes in the action GEMMs.
 
 `bench/roofline/roofline.py` has `build_lingbot_va` (`python3 bench/roofline/roofline.py
-lingbot_va_transformer_bf16.gguf --e2e-ms 6652`): floor 3.53 s (action GEMMs 1.9 s at
+lingbot_va_transformer_bf16.gguf --e2e-ms 5790`): floor 3.53 s (action GEMMs 1.9 s at
 the 235 GB/s read bandwidth, video GEMMs 1.0 s, attention 0.4 s, cache update 0.25 s), so
-the BF16 predict is at 53% of its roofline. Against their floors the action GEMMs are at
-about 100%, the video GEMMs at about 65%, and the attention at about 25% in the video
-steps: the video attention is the largest gap, about 0.8 s.
+the BF16 predict is at 61% of its roofline (53% before the fused attention). Against
+their floors the action GEMMs are at about 100%, the video GEMMs at about 65% and the
+attention at about 40%.
 
 Not done: vla-hip rows in the README tables (no vla.cpp columns to fill), a
 phase split (the engine has no
