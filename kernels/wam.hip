@@ -603,7 +603,7 @@ k_attn_pv(const uint16_t *__restrict__ P, const uint16_t *__restrict__ VT, float
  * One block of WAM_KVB keys at a time:
  *   S tile (16 x 512 f32) -> row softmax (wave w owns row w) -> P tile (bf16) -> P V.
  * Grid (ceil(N / 16), H, B); K [B][L][D], VT [B][D][Lp], Q and out [B][N][D]. */
-__global__ void __launch_bounds__(512)
+__global__ void __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8, 8)))
 k_attn_fused(const uint16_t *__restrict__ Q, const uint16_t *__restrict__ K,
              const uint16_t *__restrict__ VT, uint16_t *__restrict__ out, int N, int L, int Lp,
              int D, float scale) {
@@ -638,19 +638,16 @@ k_attn_fused(const uint16_t *__restrict__ Q, const uint16_t *__restrict__ K,
         {
             const int lb = lo + 32 * wave;
             if (lb < hi) {
-                v4u kb[2][DH / 16];
 #pragma unroll
                 for (int t = 0; t < 2; ++t) {
+                    v4u kb[DH / 16];
                     const uint16_t *kp = K + (size_t)min(lb + 16 * t + r, L - 1) * D + h * DH + half;
 #pragma unroll
-                    for (int k = 0; k < DH / 16; ++k) kb[t][k] = *reinterpret_cast<const v4u *>(kp + 16 * k);
-                }
-#pragma unroll
-                for (int t = 0; t < 2; ++t) {
+                    for (int k = 0; k < DH / 16; ++k) kb[k] = *reinterpret_cast<const v4u *>(kp + 16 * k);
                     v8f acc = (v8f){};
 #pragma unroll
                     for (int k = 0; k < DH / 16; ++k)
-                        acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(wam_x16(qa[k]), wam_x16(kb[t][k]), acc);
+                        acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(wam_x16(qa[k]), wam_x16(kb[k]), acc);
 #pragma unroll
                     for (int e = 0; e < 8; ++e) u.s[2 * e + (lane >> 4)][32 * wave + 16 * t + r] = acc[e];
                 }
