@@ -18,14 +18,19 @@ GGUF. Do not vendor ggml or chase a multi-backend runtime here.
   vla.cpp has no oracle, Embodied.cpp's `xr0-parity` is the reference), and
   Xiaomi-Robotics-1 (`xr1`, the same `src/xr0.c`; neither project has it, the
   reference is the checkpoint's own PyTorch model, `tools/xr1_reference.py`). Same
-  `vla_hip_*` API; `engine.c` dispatches on `general.architecture`.
+  `vla_hip_*` API; `engine.c` dispatches on `general.architecture`. LingBot-VA
+  (`lingbot_va`, a world-action model) is not in that API: it has its own graph
+  family (`src/lingbot.c`, `src/lingbot_vae.c`, `src/lingbot_t5.c`,
+  `kernels/wam.hip`, `liblingbot_hip.so`, `lingbot-hip`), no vla.cpp support, and
+  the checkpoint's own PyTorch code on the CPU (`python/lingbot_reference.py`)
+  as reference; `docs/lingbot-va.md`.
 - **GPU ISAs:** `gfx1151` (Strix Halo) first; CDNA (`gfx90a` / `gfx942`) when needed.
 - **Weights:** consume vla.cpp / `vrfai` GGUF, or, where vla.cpp has none, the
   GGUF Embodied.cpp's converter writes. Do not invent a parallel format.
 - **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the
   same image, text, state, and seed. XR0 is scored the same way against
   Embodied.cpp's `xr0-parity`.
-- **WAM:** second graph family later. Do not share kernels with VLA.
+- **WAM:** a second graph family (LingBot-VA). Do not share kernels with VLA.
 
 ## Build
 
@@ -49,9 +54,13 @@ by side of 0.5, graph == eager bitwise) passing, and likewise
 `tests/run_gate_turbovla.sh`, `tests/run_gate_vla_adapter.sh` and
 `tests/run_gate_xr0.sh` (XR0: 8 input sets, BF16 and int8 DiT, against
 Embodied.cpp's CPU) and `tests/run_gate_xr1.sh` (XR1: 8 input sets, BF16 and
-int8 DiT, against its PyTorch model on the CPU). Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
+int8 DiT, against its PyTorch model on the CPU), and for LingBot-VA
+`tests/run_gate_lingbot.sh` (8 recorded sessions, BF16 and int8 FFN, arm distance as a
+fraction of a noise draw's, gripper by sign), `tests/test_wam_attn`,
+`tests/run_gate_lingbot_vae.sh` and `tests/run_gate_lingbot_t5.sh`. Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
 GR00T N1.7 and VLA-JEPA in `docs/roofline.md`, TurboVLA, VLA-Adapter and XR0
-in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`.
+in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`, LingBot-VA in
+`docs/lingbot-va.md`.
 
 GR00T N1.7's GEAR-SONIC checkpoint (its gate `tests/run_gate_gr00t_sonic.sh`, in `make test` when its GGUF exists; scripts; Isaac-GR00T policy server) is documented on its own in `docs/gr00t-sonic.md`.
 
