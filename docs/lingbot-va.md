@@ -246,6 +246,30 @@ crash. Both seeds together: **389/400 (97.25%)**, about 1.25 points under the
 published 98.5. With 400 episodes the standard error is about 0.8 points, so the
 gap is suggestive, not conclusive.
 
+### LIBERO-10, int8 FFN (`VLA_HIP_EXPERT_I8=1`), two seeds
+
+The same protocol and noise seeds with the FFN pair in int8 (the engine after the
+KV-cache and fused-attention work, so the loop is faster than the BF16 runs above, which
+were measured on the earlier engine; the BF16 numerics are bitwise those of that engine,
+see Bitwise coverage):
+
+| Run | seed 0 | seed 1 | both | per task (seed 0 / seed 1) | mean predict |
+|-----|-------:|-------:|-----:|----------------------------|-------------:|
+| BF16 | 196/200 | 193/200 | 389/400 (97.25%) | 20 20 19 19 20 19 20 20 19 20 / 20 19 20 19 19 19 20 20 17 20 | 8.3 s (earlier engine) |
+| int8 FFN | 192/200 | 190/200 | 382/400 (95.5%) | 20 20 20 20 20 19 16 20 19 18 / 20 20 19 19 19 19 19 18 19 18 | 4.9 s / 5.1 s |
+
+All 18 int8 failures are runs that hit the 800-step cap; none crashed. int8 is 7 episodes
+(1.75 points) under BF16 over 400 episodes each; the standard error of that difference
+is about 1.3 points, so it is not separated from noise (two noise seeds of the same
+engine differ by 3 episodes in BF16 and 2 in int8). The gate does not show int8 farther from
+the reference than BF16 (0.095-0.281 of a noise draw's move against 0.093-0.295), so the
+closed loop is the only place a cost could show, and 400 episodes cannot tell. Task 6 has the most failures in seed 0 (16/20); in seed 1 it
+has 19. The speed gain is 0.45 s of 5.8 s per predict, which a 1.75-point cost of
+success does not obviously pay for: int8 stays opt-in. Per-episode wall time 100-130 s.
+Results: `outputs/lingbot/libero_10_int8_seed0/` and `libero_10_int8_seed1/` (the second was
+interrupted at episode 122 (the process died with the IDE server restart) and resumed from its `results.jsonl`, which the runner does by
+design; its summary.json timings cover the resumed part).
+
 Other suites: the released checkpoint is `lingbot-va-posttrain-libero-long`
 (LIBERO-LONG, which is LIBERO-10), and no checkpoint is published for spatial,
 object or goal. As for XR1, LIBERO is run on LIBERO-10 only; the other three are

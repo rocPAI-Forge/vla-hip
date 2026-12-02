@@ -320,7 +320,7 @@ on average, a noise draw by 1.6e-1: 80x and 59x.
 - VLA-Adapter ledger (the same, on LIBERO-Object): [docs/vla-adapter.md](docs/vla-adapter.md)
 - Xiaomi-Robotics-0 ledger (latency against Embodied.cpp's CPU `xr0-parity`, roofline, gate, LIBERO): [docs/xr0.md](docs/xr0.md)
 - Xiaomi-Robotics-1 ledger (latency against its PyTorch model on the CPU, the 256-row GEMM cliff, roofline, gate, RoboCasa closed loop): [docs/xr1.md](docs/xr1.md)
-- LingBot-VA, the first world-action model (the transformer, VAE encoder and UMT5 text encoder on the GPU: 5.8 s per predict with the cache full, 5.3 s with int8 FFN, against 41 to 45 s for the PyTorch reference on CPU; LIBERO-10 389/400 over two seeds; no vla.cpp support, so no vla.cpp rows): [docs/lingbot-va.md](docs/lingbot-va.md)
+- LingBot-VA, the first world-action model (the transformer, VAE encoder and UMT5 text encoder on the GPU: 5.8 s per predict with the cache full, 5.3 s with int8 FFN, against 41 to 45 s for the PyTorch reference on CPU; LIBERO-10 389/400 over two seeds in BF16, 382/400 in int8; no vla.cpp support, so no vla.cpp rows): [docs/lingbot-va.md](docs/lingbot-va.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
 - Runtime switches, the environment variables of every model (int8 weights, tile and attention overrides, bench-only step and chunk counts): [docs/smolvla.md](docs/smolvla.md#runtime-switches)
