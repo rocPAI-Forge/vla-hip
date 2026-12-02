@@ -52,6 +52,9 @@ embeddings in place of the reference's and scores them as `run_gate_lingbot.sh` 
 | reference's (bf16 transformers) | 0.172 | 0.274 | 0.172 | 0.222 | 0.093 | 0.295 | 0.178 | 0.259 | PASS |
 | GPU UMT5 | 0.216 | 0.267 | 0.310 | 0.263 | 0.075 | 0.281 | 0.143 | 0.286 | PASS |
 
+Closed-loop smoke (`python/lingbot_libero.py --text gpu`, task 7, whose prompt has the lowest
+embedding cosine, 0.9897): both episodes succeed (271 and 267 steps), predict 5.3 s.
+
 Not bitwise to transformers (the GEMM accumulation and the softmax sum are in another
 order), so there is no bitwise claim; the engine's own outputs do not depend on this
 module.
