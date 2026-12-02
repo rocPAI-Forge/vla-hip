@@ -35,7 +35,7 @@ LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o
 	kernels/vla_kernels.o kernels/vla_wmma.o
 
 # LingBot-VA (world-action model): its own graph family and kernels (kernels/wam.hip).
-WAM_OBJ := src/lingbot.o src/lingbot_vae.o kernels/wam.o
+WAM_OBJ := src/lingbot.o src/lingbot_vae.o src/lingbot_t5.o kernels/wam.o
 
 .PHONY: all clean oracle oracle-rocm xr0-oracle test bench
 
@@ -115,10 +115,11 @@ test: vla-hip libvla_hip.so tests/test_kernels tests/test_wam_attn vla-oracle li
 	./tests/run_gate_xr0.sh
 	./tests/run_gate_xr1.sh
 	./tests/test_wam_attn
-	chmod +x tests/run_gate_lingbot.sh tests/run_gate_lingbot_vae.sh
+	chmod +x tests/run_gate_lingbot.sh tests/run_gate_lingbot_vae.sh tests/run_gate_lingbot_t5.sh
 	./tests/run_gate_lingbot.sh
 	VLA_HIP_EXPERT_I8=1 ./tests/run_gate_lingbot.sh
 	./tests/run_gate_lingbot_vae.sh
+	./tests/run_gate_lingbot_t5.sh
 
 bench: vla-hip vla-oracle
 	./bench/bench.sh

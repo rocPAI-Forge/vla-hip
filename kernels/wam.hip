@@ -1301,3 +1301,120 @@ int wam_attention(const uint16_t *Q, const uint16_t *K, const uint16_t *VT, uint
 }
 
 } /* extern "C" */
+
+/* ---- UMT5-XXL text encoder (lingbot_t5.c): 64 heads of 64, bf16 as transformers' UMT5 ---- */
+
+/* UMT5LayerNorm: x * rsqrt(mean(x^2) + eps) in f32, rounded to bf16, times the bf16 weight, rounded. */
+__global__ void k_t5_norm(const uint16_t *x, uint16_t *out, const uint16_t *w, int D, float eps) {
+    __shared__ float red[BS];
+    const uint16_t *xr = x + (size_t)blockIdx.x * D;
+    float s = 0.f;
+    for (int c = threadIdx.x; c < D; c += BS) {
+        float v = bfv(xr[c]);
+        s += v * v;
+    }
+    float r = rsqrtf(block_sum<BS>(s, red) / (float)D + eps);
+    for (int c = threadIdx.x; c < D; c += BS)
+        out[(size_t)blockIdx.x * D + c] = fbv(bfv(w[c]) * bfv(fbv(bfv(xr[c]) * r)));
+}
+
+/* Encoder relative-position bucket (32 buckets, bidirectional, max distance 128): exact for the
+ * float formula transformers evaluates, whose steps from bucket 8 up fall at |d| = 12 16 23 32 46 64 91. */
+__device__ __forceinline__ int t5_bucket(int rel) {
+    int b = rel > 0 ? 16 : 0;
+    int d = rel < 0 ? -rel : rel;
+    if (d < 8) return b + d;
+    int n = 8 + (d >= 12) + (d >= 16) + (d >= 23) + (d >= 32) + (d >= 46) + (d >= 64) + (d >= 91);
+    return b + n;
+}
+
+/* One block per (row, head); the row attends to the rows of its own sequence (off[]), no scaling.
+ * scores = bf16(q.k), + bf16 position bias rounded to bf16, softmax in f32 rounded to bf16,
+ * out = bf16(P V). q, k, v, out are [T][4096]; rel is [32][64] bf16. */
+__global__ void k_t5_attn(const uint16_t *q, const uint16_t *k, const uint16_t *v,
+                          const uint16_t *rel, uint16_t *out, const int *off, const int *seq,
+                          int D) {
+    __shared__ float qs[64], sc[512], red[2];
+    const int row = blockIdx.x, h = blockIdx.y, t = threadIdx.x;
+    const int sq = seq[row], lo = off[sq], n = off[sq + 1] - lo, pos = row - lo;
+    if (t < 64) qs[t] = bfv(q[(size_t)row * D + h * 64 + t]);
+    __syncthreads();
+    float mx = -INFINITY;
+    for (int j = t; j < n; j += 128) {
+        const uint16_t *kr = k + (size_t)(lo + j) * D + h * 64;
+        float a = 0.f;
+        for (int d = 0; d < 64; d++) a += qs[d] * bfv(kr[d]);
+        a = bfv(fbv(a));
+        a = bfv(fbv(a + bfv(rel[t5_bucket(j - pos) * 64 + h])));
+        sc[j] = a;
+        mx = fmaxf(mx, a);
+    }
+    __shared__ float rm[128];
+    rm[t] = mx;
+    __syncthreads();
+    for (int o = 64; o > 0; o >>= 1) {
+        if (t < o) rm[t] = fmaxf(rm[t], rm[t + o]);
+        __syncthreads();
+    }
+    mx = rm[0];
+    __syncthreads();
+    float s = 0.f;
+    for (int j = t; j < n; j += 128) {
+        float e = expf(sc[j] - mx);
+        sc[j] = e;
+        s += e;
+    }
+    rm[t] = s;
+    __syncthreads();
+    for (int o = 64; o > 0; o >>= 1) {
+        if (t < o) rm[t] += rm[t + o];
+        __syncthreads();
+    }
+    const float inv = 1.0f / rm[0];
+    __syncthreads();
+    for (int j = t; j < n; j += 128) sc[j] = bfv(fbv(sc[j] * inv));
+    __syncthreads();
+    if (t < 64) {
+        float a = 0.f;
+        for (int j = 0; j < n; j++) a += sc[j] * bfv(v[(size_t)(lo + j) * D + h * 64 + t]);
+        out[(size_t)row * D + h * 64 + t] = fbv(a);
+    }
+    (void)red;
+}
+
+/* out = bf16(bf16(gelu_new(a)) * b), the gated FFN. */
+__global__ void k_t5_geglu(const uint16_t *a, const uint16_t *b, uint16_t *out, size_t n) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    /* NewGELUActivation on a bf16 tensor: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))),
+     * a rounding after each tensor op */
+    float x = bfv(a[i]);
+    float c = bfv(fbv(x * x * x));
+    c = bfv(fbv(0.044715f * c));
+    c = bfv(fbv(x + c));
+    c = bfv(fbv(0.7978845608028654f * c));
+    c = bfv(fbv(tanhf(c)));
+    c = bfv(fbv(1.0f + c));
+    float g = bfv(fbv(0.5f * x));
+    g = bfv(fbv(g * c));
+    out[i] = fbv(g * bfv(b[i]));
+}
+
+extern "C" {
+
+void wam_t5_norm(const uint16_t *x, uint16_t *out, const uint16_t *w, int R, int D, float eps,
+                 hipStream_t s) {
+    k_t5_norm<<<R, BS, 0, s>>>(x, out, w, D, eps);
+}
+
+void wam_t5_attn(const uint16_t *q, const uint16_t *k, const uint16_t *v, const uint16_t *rel,
+                 uint16_t *out, const int *off, const int *seq, int T, hipStream_t s) {
+    dim3 g(T, 64);
+    k_t5_attn<<<g, 128, 0, s>>>(q, k, v, rel, out, off, seq, 4096);
+}
+
+void wam_t5_geglu(const uint16_t *a, const uint16_t *b, uint16_t *out, size_t n, hipStream_t s) {
+    k_t5_geglu<<<(unsigned)((n + 255) / 256), 256, 0, s>>>(a, b, out, n);
+}
+
+} /* extern "C" */

@@ -10,10 +10,51 @@ with `kernels/wam_*.hip`.
 Status (2026-11-25): weights and reference in place. The transformer runs on
 the GPU (`src/lingbot.c`, `kernels/wam.hip`, WMMA GEMMs and attention; 4.7 s per
 chunk on the first chunk, rising to 5.8 s once the KV cache is full), and so does the
-VAE encoder (`src/lingbot_vae.c`, gated on all eight tasks; see Plan). The LIBERO closed loop
+VAE encoder (`src/lingbot_vae.c`, gated on all eight tasks; see Plan) and the UMT5-XXL text
+encoder (`src/lingbot_t5.c`, see Text encoder). The LIBERO closed loop
 runs in process (`python/lingbot_libero.py`) on LIBERO-10 with two seeds; results
 below are the ones measured
 so far.
+
+## Text encoder
+
+`src/lingbot_t5.c` (kernels `wam_t5_*` in `kernels/wam.hip`, the GEMMs are the
+transformer's `wam_gemm`) is google/umt5-xxl's encoder as the checkpoint's
+`text_encoder`: 24 blocks, width 4096, 64 heads of 64, a gated gelu_new FFN of
+10240, a relative position bias per block (32 buckets, distance 128, bidirectional),
+T5 RMS norms, no 1/sqrt(d) in the attention. It follows transformers' bf16 model, a
+rounding after every tensor it materialises (including each op of gelu_new). The
+tokenizer stays on the host (`python/lingbot_t5.py`: diffusers' `prompt_clean`, the
+checkpoint's T5 tokenizer with its end token, at most 512 tokens). Sequences run
+unpadded: the reference pads to 512 and masks the padding, which leaves the real
+rows as they are, then zeroes the rows past the tokens, which the copy-out does.
+
+The 9.3 GB of weights are not kept resident. Each layer is copied from the mmapped
+GGUF into one 386 MB device buffer, so the engine's memory (the transformer's 10 GB)
+is untouched and a call is one pass over the file: with the file in the page cache
+(11.4 GB) a call takes about 0.5 s whatever the number of prompts (up to four go in
+one call, `LB_T5_NSEQ`, as the prompt and the empty CFG prompt do), 8 s cold. The
+encoder runs once per prompt, so `python/lingbot_libero.py --text gpu` encodes a task's
+prompt when the task starts.
+
+Gate (`tests/run_gate_lingbot_t5.sh`, in `make test`): against transformers' bf16
+embeddings of the ten LIBERO-10 prompts and `""` (`outputs/lingbot/t5`, same tokens),
+whole-prompt cosine 0.9897 to 0.99994 (Embodied.cpp's CPU UMT5 is at 0.99938 on task 0's
+prompt, this encoder 0.99943; 0.99987 and 0.99994 for `""`). A few tokens fall to a per-token cosine of 0.78 to 0.96:
+bf16 UMT5 has tokens whose hidden state is one huge channel, their output rows are small, and
+every other channel's rounding shows; two bf16 implementations differ there, and the
+actions are what matters. So the gate reruns the eight recorded sessions with the GPU's
+embeddings in place of the reference's and scores them as `run_gate_lingbot.sh` does
+(worst of three predicts, fraction of a noise draw's move, bar 0.333):
+
+| Text | t0 | t1 | t2 | t3 | t4 | t5 | t6 | t7 | |
+|------|----|----|----|----|----|----|----|----|--|
+| reference's (bf16 transformers) | 0.172 | 0.274 | 0.172 | 0.222 | 0.093 | 0.295 | 0.178 | 0.259 | PASS |
+| GPU UMT5 | 0.216 | 0.267 | 0.310 | 0.263 | 0.075 | 0.281 | 0.143 | 0.286 | PASS |
+
+Not bitwise to transformers (the GEMM accumulation and the softmax sum are in another
+order), so there is no bitwise claim; the engine's own outputs do not depend on this
+module.
 
 ## Weights
 
@@ -115,8 +156,8 @@ PYTHONPATH=.cache/lingbot-pydeps MUJOCO_GL=egl .cache/libero/.venv/bin/python \
    a yardstick per session from `vae_f32`, about 10 s each on the CPU) pass:
    worst cosine 0.9999768, worst ratio 0.859, worst max |delta| 0.0508 (task 2;
    one bf16 ulp at |x| in [4, 8) is 0.03125). Cost: a first frame about
-   28 ms, a 16-frame cache update about 340 ms. UMT5 is still run once per
-   prompt by the reference's text embeddings (the GPU UMT5 is not started).
+   28 ms, a 16-frame cache update about 340 ms.
+3b. UMT5-XXL on the GPU (done, `src/lingbot_t5.c`; see Text encoder).
 4. LIBERO-10 closed loop (`python/lingbot_libero.py`, one seed first). Suite
    protocol per AGENTS.md is 200 episodes per suite (20 per task x 10 tasks);
    the published LingBot-VA number on LIBERO-10 is 98.5 +/- 0.5.

@@ -3,8 +3,9 @@
  * A session is a reset with the prompt's UMT5 embeddings, then predict and
  * cache-update calls in the order of the client (predict, execute the chunk,
  * cache update with the frames seen and the chunk, predict, ...). The text
- * encoder and the video VAE are not in this engine yet: their outputs come in
- * as inputs (python/lingbot_export.py records them from the reference).
+ * encoder (lingbot_t5.h) and the video VAE (lingbot_vae.h) are separate modules of
+ * the same library: their outputs come in as inputs (python/lingbot_export.py also
+ * records them from the reference).
  *
  * Shapes: video latent [48][F][8][16] (two 128 px views side by side), action
  * chunk [30][4][4] (channel, frame, step) with 7 used channels. Latents and

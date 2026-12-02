@@ -12,7 +12,8 @@ The loop is evaluation/libero/client.py of the upstream LingBot-VA tree, in proc
 - noise: torch CPU generator, bf16 randn of [1, 48, 4, 8, 16] then [1, 30, 4, 4, 1], seeded
   per episode from --noise-seed, the task, and the episode index
 - text: the prompt's UMT5 embeddings and the negative prompt's, from --t5 (python/lingbot_export.py
-  writes them the same way)
+  writes them the same way), or with --text gpu from the GPU's UMT5 (python/lingbot_t5.py), once
+  per task
 
     python python/lingbot_libero.py --suite libero_10 --task-ids 0 --n-episodes 1 \\
         --output-dir outputs/lingbot/libero_smoke
@@ -43,6 +44,8 @@ from lingbot_export import bf16_bits, norm_stat, t5_file  # noqa: E402
 DEFAULT_GGUF = "/home/amd/HF-MODELS/lingbot-va/lingbot_va_transformer_bf16.gguf"
 DEFAULT_VAE = "/home/amd/HF-MODELS/lingbot-va/lingbot_va_vae_encoder_f32.gguf"
 DEFAULT_T5 = ROOT / "outputs/lingbot/t5"
+DEFAULT_T5_GGUF = "/home/amd/HF-MODELS/lingbot-va/lingbot_va_text_encoder_bf16.gguf"
+DEFAULT_TOKENIZER = "/home/amd/HF-MODELS/lingbot-va/tokenizer"
 DEFAULT_UPSTREAM = os.environ.get("LINGBOT_VA_DIR", "/home/amd/Repo/lingbot-va")
 CAP_TIMESTEPS = 800
 SETTLE_STEPS = 5
@@ -149,6 +152,10 @@ def main():
     ap.add_argument("--gguf", default=DEFAULT_GGUF)
     ap.add_argument("--vae-gguf", default=DEFAULT_VAE)
     ap.add_argument("--t5", default=str(DEFAULT_T5), help="dir of UMT5 embeddings (.npy per prompt)")
+    ap.add_argument("--text", choices=("file", "gpu"), default="file",
+                    help="UMT5 embeddings from --t5's files, or encoded on the GPU (--t5-gguf)")
+    ap.add_argument("--t5-gguf", default=DEFAULT_T5_GGUF)
+    ap.add_argument("--tokenizer", default=DEFAULT_TOKENIZER)
     ap.add_argument("--upstream", default=DEFAULT_UPSTREAM, help="LingBot-VA tree (norm statistics)")
     ap.add_argument("--output-dir", required=True)
     ap.add_argument("--trace-dir", default=None, help="save every chunk's actions per episode (npz)")
@@ -166,7 +173,13 @@ def main():
     suite = benchmark.get_benchmark_dict()[args.suite]()
     tasks = args.task_ids if args.task_ids else list(range(suite.get_num_tasks()))
     t5_dir = Path(args.t5)
-    neg = bf16_bits(np.load(t5_file(t5_dir, "")))
+    t5 = None
+    if args.text == "gpu":
+        from lingbot_t5 import LingbotT5
+        t5 = LingbotT5(args.t5_gguf, args.tokenizer)
+        neg = t5.encode_bits([""])[0]
+    else:
+        neg = bf16_bits(np.load(t5_file(t5_dir, "")))
 
     results = out / "results.jsonl"
     results.touch(exist_ok=True)
@@ -192,7 +205,7 @@ def main():
                 "camera_widths": PX,
             }
             init_states = suite.get_task_init_states(task)
-            cond = bf16_bits(np.load(t5_file(t5_dir, prompt)))
+            cond = t5.encode_bits([prompt])[0] if t5 else bf16_bits(np.load(t5_file(t5_dir, prompt)))
             print(f"*** task {task}: {prompt}", flush=True)
             succ = 0
             for episode in range(args.n_episodes):

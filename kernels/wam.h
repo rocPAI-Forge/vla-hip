@@ -133,6 +133,18 @@ void wam_vae_attn(const uint16_t *qkv, uint16_t *out, int V, int HW, int C, hipS
 void wam_vae_latent(const uint16_t *mu, float *lat, const float *mean, const float *inv, int T,
                     hipStream_t s);
 
+/* ---- UMT5-XXL encoder (lingbot_t5.c): 4096 wide, 64 heads of 64. ---- */
+
+/* UMT5LayerNorm over R rows of D (f32 variance, two bf16 roundings). */
+void wam_t5_norm(const uint16_t *x, uint16_t *out, const uint16_t *w, int R, int D, float eps,
+                 hipStream_t s);
+/* Self-attention of T rows q, k, v [T][4096]; row r attends to the rows of its own sequence
+ * (sequence seq[r] spans rows off[seq] .. off[seq + 1]); rel is the layer's [32][64] bias table. */
+void wam_t5_attn(const uint16_t *q, const uint16_t *k, const uint16_t *v, const uint16_t *rel,
+                 uint16_t *out, const int *off, const int *seq, int T, hipStream_t s);
+/* out = bf16(bf16(gelu_new(a)) * b) for n values. */
+void wam_t5_geglu(const uint16_t *a, const uint16_t *b, uint16_t *out, size_t n, hipStream_t s);
+
 #ifdef __cplusplus
 }
 #endif
