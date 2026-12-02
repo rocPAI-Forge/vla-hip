@@ -147,7 +147,7 @@ gate 的参照是 checkpoint 自带的 PyTorch 模型，在 CPU 上用 f32 跑�
 
 这一批模型全部放进同一个 minor 版本 **v0.4.0**。一个模型要进入这个版本，先过它自己的 gate，有闭环评测的也要跑完；到发版时还没验证完的，留到后面的版本。v0.3.4 的输出在这一系列的每个 tag 上都逐位不变。
 
-集成停在同一个预发布 tag `v0.4.0-rc1` 上，直到这一批模型都进来。rc1 不按模型拆开：TurboVLA、VLA-Adapter，以及后面接着做的模型（XR0 的引擎已经在这条线上）都进这一个 tag。已发布的 tag 不移动，所以 rc1 只在这批模型可以做检查点时打一次，说明里列出其中每个模型和各自过了的检查。之后若还要再打检查点，才用下一个 rc。AGENTS.md 里的发版检查（干净构建、`make test`、对上一个 tag 跑 `tests/bitwise.sh`、一次记入 `docs/perf/history.csv` 的 `bench/ab.sh`）留给最终的 v0.4.0。
+集成停在同一个预发布 tag `v0.4.0-rc1` 上，直到这一批模型都进来。rc1 不按模型拆开：TurboVLA、VLA-Adapter，以及后面接着做的模型（XR0 的引擎已经在这条线上）都进这一个 tag。已发布的 tag 不移动，所以 rc1 只在这批模型可以做检查点时打一次，说明里列出其中每个模型和各自过了的检查。之后若还要再打检查点，才用下一个 rc。AGENTS.md 里的发版检查（干净构建、`make test`、对上一个 tag 跑 `tests/bitwise.sh`、一次记入 `docs/perf/history.csv` 的 `bench/ab.sh`）留给最终的 v0.4.0。rc1 已在 2026-12-03 打出，包含 TurboVLA、VLA-Adapter、XR0、XR1 和 LingBot-VA（世界-动作模型，不走 `vla_hip_*` API，有自己的 `lingbot-hip` 与 `liblingbot_hip.so`）；上述检查都已跑过，`tests/bitwise.sh` 确认 v0.3.4 已有模型的 52 个输出逐位不变。X-VLA 不在其中。
 
 ## 风险
 

@@ -252,7 +252,11 @@ the notes list every model in it and the checks each one passed. A later
 rc is only a follow-up checkpoint after that tag exists. The release checks
 in AGENTS.md — clean build, `make test`, `tests/bitwise.sh` against the
 previous tag, and a `bench/ab.sh` session recorded in `docs/perf/history.csv`
-— run for the final v0.4.0.
+— run for the final v0.4.0. rc1 was cut on 2026-12-03 with TurboVLA, VLA-Adapter,
+XR0, XR1 and LingBot-VA (a world-action model, outside the `vla_hip_*` API: its own
+`lingbot-hip` and `liblingbot_hip.so`); it ran all of those checks, and `tests/bitwise.sh`
+found the 52 outputs of v0.3.4's models bit for bit equal (README, Releases). X-VLA
+is not in it.
 
 ## Risks
 

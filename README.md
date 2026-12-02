@@ -20,6 +20,11 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 
 ## Releases
 
+- **v0.4.0-rc1** (pre-release, 2026-12-03): five new models in one checkpoint, each with its ledger and gate.
+  - [TurboVLA](docs/turbovla.md), [VLA-Adapter](docs/vla-adapter.md), [Xiaomi-Robotics-0](docs/xr0.md) and [Xiaomi-Robotics-1](docs/xr1.md) behind the same `vla_hip_*` API (`engine.c` dispatches on `general.architecture`); [LingBot-VA](docs/lingbot-va.md), a world-action model on its own graph family (`lingbot-hip`, `liblingbot_hip.so`: transformer, VAE encoder and UMT5-XXL text encoder on the GPU, a Python closed loop, `python/lingbot_libero.py`).
+  - Checks: clean build and `make HIP_ARCH=gfx1151 test` pass (every model's gate, LingBot-VA's transformer, VAE and text-encoder gates, int8 paths included); `tests/bitwise.sh` against a build of v0.3.4: the 52 outputs of the models v0.3.4 had (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA) are bit for bit equal, the other 144 of the 196 are new models; a `bench/ab.sh` session of every set recorded in [docs/perf/history.csv](docs/perf/history.csv) (`v0.3.4-60-gc145642`, 109 rows; LingBot-VA 5.77 s BF16 and 5.33 s int8 per predict with the cache full).
+  - LIBERO closed loops as in the table above (LingBot-VA on LIBERO-10: 389/400 BF16 and 382/400 int8 over two seeds against the published 98.5%); Xiaomi-Robotics-1 on RoboCasa. X-VLA is not in this checkpoint.
+  - Not in rc1: a vla.cpp comparison for LingBot-VA (vla.cpp has no engine for it), CDNA ports, and any model the batch did not finish.
 - **[v0.3.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.4)** (latest, 2026-11-17): documents, demos and bench scripts; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - The G1 demo set up from scratch on a Strix Halo with one script, checked from a fresh clone ([docs/g1-demo.md](docs/g1-demo.md)), and its three engines side by side on one clock (`bench/gr00t_sonic_grid.py`, [above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
   - The LIBERO-10 side-by-side videos re-recorded in real time, each panel with its policy rate, GPU and the engine's CPU cores; task 3 at the top of this page.
@@ -132,9 +137,14 @@ WAM (world-action models) is a second graph family; do not share kernels with VL
 SmolVLA, pi0.5, GR00T N1.7 and VLA-JEPA run end to end on gfx1151 and pass
 the CPU numeric gate (cos >= 0.9999, max|delta| <= 3e-2 on the action chunk).
 TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and Xiaomi-Robotics-1 pass their gates
-too (`model/turbovla` and `model/xr1` branches, the v0.4.0 candidates; their
+too (v0.4.0-rc1; their
 ledgers [docs/turbovla.md](docs/turbovla.md), [docs/vla-adapter.md](docs/vla-adapter.md),
-[docs/xr0.md](docs/xr0.md) and [docs/xr1.md](docs/xr1.md)):
+[docs/xr0.md](docs/xr0.md) and [docs/xr1.md](docs/xr1.md)). LingBot-VA, a
+world-action model on its own graph family (transformer, VAE encoder and UMT5 text
+encoder on the GPU; `lingbot-hip`, `liblingbot_hip.so`), passes its gates and has a
+ledger of its own, [docs/lingbot-va.md](docs/lingbot-va.md): 5.8 s per predict with the
+cache full (41 to 45 s for the PyTorch reference on the CPU), no vla.cpp rows because
+vla.cpp has no engine for it:
 
 | model | cameras | vla.cpp CPU | vla.cpp ROCm | vla-hip BF16 | vla-hip int8 | speedup vs CPU, BF16 / int8 | vs ROCm, BF16 / int8 |
 |-------|--------:|------------:|-------------:|-------------:|-------------:|----------------------------:|---------------------:|
@@ -249,7 +259,10 @@ its LIBERO-Object run. Xiaomi-Robotics-0 has two noise seeds like the first four
 CUDA sequence behind the published rate; 2026-11-20). Its same-harness column
 is Embodied.cpp's CPU `xr0-parity` through the same client (one run, 200
 episodes), since vla.cpp has no XR0 model, and its published column is the
-paper's rate):
+paper's rate). LingBot-VA's two seeds are 196 + 193 of 400 in BF16 and 192 + 190 in int8
+(its checkpoint is LIBERO-10's only); neither vla.cpp nor Embodied.cpp has a LingBot-VA engine, so it has
+no same-harness column, and its reference is the checkpoint's own PyTorch code on the CPU
+([docs/lingbot-va.md](docs/lingbot-va.md#libero-10-int8-ffn-vla_hip_expert_i81-two-seeds)):
 
 | model | suite | vla-hip BF16 | vla-hip int8 | vla.cpp CPU, same harness | vla.cpp published |
 |-------|-------|-------------:|-------------:|--------------------------:|------------------:|
@@ -281,6 +294,7 @@ paper's rate):
 | Xiaomi-Robotics-0 | libero_spatial | 98.75% | 98.0% | 98.0% | 98.8% |
 | Xiaomi-Robotics-0 | libero_goal | 98.5% | 97.75% | 97.5% | 98.8% |
 | Xiaomi-Robotics-0 | libero_10 | 94.75% | 94.25% | 96.5% | 97.2% |
+| LingBot-VA | libero_10 | 97.25% | 95.5% | n/a | 98.5% |
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,
