@@ -3,6 +3,11 @@
 Chinese: [new-models-zh.md](new-models-zh.md). Written 2026-11-17, before any
 of the work; each section is updated when its model lands.
 
+Status (2026-12-03): `v0.4.0-rc1` carries TurboVLA, VLA-Adapter, XR0, XR1 and
+LingBot-VA (LingBot-VA was not in this plan). X-VLA is deferred to a later
+release and is not in v0.4.0. Where a model fell short of its plan, its
+section says so under **Status**.
+
 Five models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
 at a time, the one with the least new work first. Each is vla-hip's own HIP
 graph on the existing kernels; the engines named below are where the numbers
@@ -75,6 +80,11 @@ whatever differs.
 - **int8:** probably not worth it at 215M parameters; decided from the
   roofline.
 - **LIBERO:** 2 views at 256 px, replay 12, all four suites.
+- **Status:** done (gate, ledger [docs/turbovla.md](turbovla.md), LIBERO on all four
+  suites, vla.cpp CPU and ROCm columns). Not met: the latency target. Measured
+  10.8 ms against 10 ms; the fusion GEMMs run in f32, and a BF16 path is a
+  recorded future change. int8 was not implemented (no int8 path); the reason
+  given above is the parameter count, not a roofline decision.
 
 ## 2. VLA-Adapter
 
@@ -85,10 +95,13 @@ whatever differs.
   layer's states: self-attention over the action queries, attention to the
   task and vision states scaled by tanh of a learned gate; new composition,
   existing GEMMs and attention.
-- **int8:** LM and head GEMMs W8A16, as for the action experts.
+- **int8:** LM and head GEMMs W8A16, as for the action experts. Not implemented:
+  the engine has no int8 path, and the ledger's comparison rows are n/a.
 - **LIBERO:** vrfai publishes only the LIBERO-Object GGUF. Spatial, Goal and
   LIBERO-10 were converted locally from the upstream Pro finetunes (see below).
   The closed loop (2026-11-18/19) is in [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop).
+- **Status:** done for four suites (gate, ledger, vla.cpp ROCm and CPU columns,
+  LIBERO against vla.cpp's CPU engine). int8 from the plan is not implemented (see above).
 
 ### The other LIBERO suites
 
@@ -152,6 +165,8 @@ max|delta| 7.9e-3 over all 32 dims; int8 DiT (`VLA_HIP_EXPERT_I8=1`) is
   engine through the same client (`tools/xr0_oracle.cpp`), `--record DIR`
   saves requests for `bench/noise_floor.py`.
 - **int8:** the DiT GEMMs only, W8A16. The LM stays BF16.
+- **Status:** done. Not done from the plan: a ggml HIP build of Embodied.cpp was
+  not checked, so there is no ROCm column; the latency row is Embodied.cpp's CPU engine only.
 
 ## 4. Xiaomi-Robotics-1
 
@@ -197,9 +212,14 @@ Ledger: [docs/xr1.md](xr1.md).
   seeds. Noise floor on 50 recorded requests against the PyTorch f32 model:
   arm max|delta| 2.0e-3 (BF16) and 2.7e-3 (int8), a noise draw 1.6e-1.
   Details and the reduced scope in [docs/xr1.md](xr1.md#results).
+- **Status:** done on RoboCasa, in place of LIBERO (there is no LIBERO checkpoint).
+  Not done: RoboCasa365 and VLABench (later, if wanted). No ROCm column, and no
+  Embodied.cpp reference: the reference is the checkpoint's PyTorch model on the CPU.
 
 ## 5. X-VLA
 
+- **Status:** deferred to a later release, decided 2026-12-03. No code, gate or
+  ledger exists yet; the plan below stands for it.
 - **DaViT:** strided convs (k7 s4, then k3 s2 three times; im2col and GEMM),
   a depthwise 3x3 conv before every attention and FFN, window attention
   (window 12, windows as batch) alternating with channel attention: new

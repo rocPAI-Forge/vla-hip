@@ -2,6 +2,8 @@
 
 英文版：[new-models.md](new-models.md)。写于 2026-11-17，尚未动手；每个模型完成时更新对应一节。
 
+状态（2026-12-03）：`v0.4.0-rc1` 包含 TurboVLA、VLA-Adapter、XR0、XR1 和 LingBot-VA（LingBot-VA 不在这份规划里）。X-VLA 顺延到后续版本，不在 v0.4.0 中。未达到规划的地方，见每节的 **状态**。
+
 在现有四个模型（SmolVLA、pi0.5、GR00T N1.7、VLA-JEPA）之外再加五个，一次做一个，新工作量最少的先做。每个都是
 vla-hip 自己的 HIP 计算图，建在现有内核上；下面列出的引擎只用来核对数值，不是要移植的代码。一个模型达到现有四个模型的
 标准（见文末清单）之后，才开始下一个。
@@ -52,6 +54,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
   vla.cpp 在 RTX 3090 上用 f16 权重是 5.8 ms，在 RX 9060 XT 上是 31.8 ms。目标：10 ms 以内，即策略频率 100 Hz 以上。
 - **int8：** 2.15 亿参数大概不值得；看 roofline 再定。
 - **LIBERO：** 两个视角 256 px，每次执行 12 步，四个 suite。
+- **状态：** 已完成（gate、账本 [docs/turbovla.md](turbovla.md)、四个 suite 的 LIBERO、vla.cpp 的 CPU 和 ROCm 列）。未达到：延迟目标。实测 10.8 ms，目标是 10 ms 以内；融合层的 GEMM 是 f32，BF16 路径是记录在案的后续改动。int8 未实现（没有 int8 路径）；上面写的理由是参数量，并不是 roofline 的结论。
 
 ## 2. VLA-Adapter
 
@@ -60,9 +63,10 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - **LM：** Qwen2.5-0.5B，因果注意力、GQA、NeoX RoPE：内核都有。
 - **动作头：** 24 块 bridge attention（8 头 x 112），读取 LM 每一层的状态：动作 query 之间的自注意力，以及对任务和视觉
   状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
-- **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。
+- **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。未实现：引擎没有 int8 路径，账本的对比行是 n/a。
 - **LIBERO：** vrfai 只发布了 LIBERO-Object 的 GGUF。Spatial、Goal、LIBERO-10 由上游 Pro 微调在本地转换（见下）。
   闭环结果（2026-11-18/19）在 [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop)。
+- **状态：** 四个 suite 已完成（gate、账本、vla.cpp 的 ROCm 和 CPU 列、与 vla.cpp CPU 引擎的 LIBERO 对比）。规划中的 int8 未实现（见上）。
 
 ### 另外三个 LIBERO suite
 
@@ -91,6 +95,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - **int8：** 只量化 DiT 的 GEMM，W8A16。LM 保持 BF16。
 - **账本：** [docs/xr0.md](xr0.md)。BF16 p50 84.5 ms，int8 DiT 78.5 ms，Embodied.cpp CPU 1174.7 ms。下限 56.4 ms，LM 的权重读取已经接近带宽屋顶，这一轮不改内核。LIBERO 每个 suite 每次 200 回合，2026-11-20，两个噪声种子外加同一客户端下 Embodied.cpp 的 CPU 引擎：BF16 是 785 和 782（共 800），int8 DiT 是 778 和 779，CPU 是 783；各 suite 的数在 [docs/xr0.md](xr0.md#libero)。
 - **LIBERO：** `python/xr0_libero.py`，由 `ARCH=xr0 bench/libero.sh` 启动。vla.cpp 的客户端没有 xr0，所以这个进程自己渲染、组 prompt、调引擎。原始分辨率 256 px，两路相机各转 180°，相对控制，30 步动作块执行 10 步，步数上限用官方评测（spatial 220、object 280、goal 300、libero_10 520）。初始噪声是 bf16 的 torch Philox，这台机器的 torch 有 CUDA 就用 CUDA，否则用 CPU，因此 CPU 版 torch 对不上公布的 CUDA 种子成功率。`--noise-seed N` 是第二个种子，`--oracle` 让同一个客户端调用 Embodied.cpp 的 CPU 引擎（`tools/xr0_oracle.cpp`），`--record DIR` 保存请求给 `bench/noise_floor.py` 用。
+- **状态：** 已完成。规划中未做的：没有核对 Embodied.cpp 的 ggml HIP 构建，所以没有 ROCm 列；延迟行只有 Embodied.cpp 的 CPU 引擎。
 
 ## 4. Xiaomi-Robotics-1
 
@@ -118,9 +123,11 @@ gate 的参照是 checkpoint 自带的 PyTorch 模型，在 CPU 上用 f32 跑�
   （合并 1200 回合：857 和 854 个成功，71.4% 和 71.2%），官方公布 74.2%：低 2.9 个百分点，是单次运行的 1.6 个标准误，
   只跑了四分之一的种子，无法区分。在 50 条记录下来的请求上对 PyTorch f32 模型的 noise floor：机械臂 max|delta|
   BF16 为 2.0e-3、int8 为 2.7e-3，换一次噪声是 1.6e-1。细节和缩减后的范围见 [docs/xr1.md](xr1.md#results)。
+- **状态：** 已完成，用 RoboCasa 代替 LIBERO（没有 LIBERO 的 checkpoint）。未做：RoboCasa365 和 VLABench（以后视需要再做）。没有 ROCm 列，也没有 Embodied.cpp 的参照：参照是 checkpoint 自己的 PyTorch 模型，在 CPU 上跑。
 
 ## 5. X-VLA
 
+- **状态：** 2026-12-03 决定顺延到后续版本。目前没有代码、gate 或账本；下面的规划仍然有效。
 - **DaViT：** 步进卷积（k7 s4，然后三次 k3 s2；im2col 加 GEMM），每个注意力和 FFN 之前一个 3x3 深度卷积，窗口注意力
   （窗口 12，各窗口作为 batch）与通道注意力交替：都是新内核。
 - **BART：** 12 层 post-LN，100 个 token（第一个视角的 50 个图像 token 加 50 个文本 token）；LayerNorm 和精确 GELU 已有。

@@ -39,7 +39,8 @@ Recorded in `docs/perf/history.csv` (`bench/perf_history.py record`).
 
 `bench/roofline/roofline.py` on the GGUF, 2 views: floor 3.05 ms (327 Hz):
 vision 2.27 ms, fusion 0.66 ms, decoder 0.12 ms. The measured 10.8 ms is 28% of
-that floor.
+that floor. The plan's target (under 10 ms, a policy rate above 100 Hz, in
+[docs/new-models.md](new-models.md#1-turbovla)) is not met.
 
 The gap is mostly the fusion GEMMs and their attention: they run in f32 (the
 fusion projections, both bi-attention directions and the text enhancers).

@@ -9,10 +9,13 @@ BF16 (2.59 GiB) and has no int8 path.
 The engine is `src/vla_adapter.c` (dispatch in `src/engine.c`). Its gate is
 `tests/run_gate_vla_adapter.sh`, in `make test`.
 
-**Only LIBERO-Object is evaluated.** vrfai converts only the LIBERO-Object
-finetune, so the other three suites have no weights to run. The reason and the
-conversion path for them are in [docs/new-models.md](new-models.md#libero-suites-not-evaluated)
-(Chinese: [docs/new-models-zh.md](new-models-zh.md)).
+**Four LIBERO suites are evaluated.** vrfai converts only the LIBERO-Object
+finetune; Spatial, Goal and LIBERO-10 were converted locally from the upstream
+Pro finetunes, with the same engine and the statistics key of each suite. The
+conversion path and the statistics are in
+[docs/new-models.md](new-models.md#the-other-libero-suites)
+(Chinese: [docs/new-models-zh.md](new-models-zh.md)); the closed loop is in
+[LIBERO closed loop](#libero-closed-loop) below.
 
 ## Against vla.cpp's CPU engine and its ROCm backend
 
