@@ -4,7 +4,8 @@ TurboVLA (`vrfai/turbovla-libero-gguf`, arch `turbovla`) is a LIBERO policy
 built from DINOv3 ViT-B/16 (two views at 256 px), BERT-base for the
 instruction, six Grounding-DINO-style bi-attention fusion layers and a 3-layer
 ACT decoder. It makes one forward pass per chunk (no denoising) and returns 12
-normalized 7-dim actions. Its GGUF is F32 (822 MiB) and has no int8 path.
+normalized 7-dim actions. Its GGUF is F32 (822 MiB). int8 is not implemented in the
+engine; nothing in the format rules it out, and it has not been measured.
 
 The engine is `src/turbovla.c` (dispatch in `src/engine.c`). Its gate is
 `tests/run_gate_turbovla.sh`, in `make test`.
@@ -22,7 +23,7 @@ replays from `bench/ab.sh` (median of 3 runs, 15 s idle before each), session
 | vla.cpp CPU (16 threads) | 123.0 ms | 11.4x |
 | vla.cpp ROCm | 33.9 ms | 3.1x |
 | vla-hip BF16 | 10.80 ms (p95 11.14) | 1.0x |
-| vla-hip int8 | n/a (no int8 path) | |
+| vla-hip int8 | n/a (not implemented, not measured) | |
 
 vla.cpp does not time TurboVLA's phases (its output reports `vision=0.00`), so
 the split below is vla-hip's alone.

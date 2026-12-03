@@ -168,7 +168,10 @@ Xiaomi-Robotics-1's CPU column is the checkpoint's own PyTorch model in f32
 7.0x), median of 3 predicts on 3 views and 257 tokens, 2026-11-22; vla-hip is
 session `outputs/ab/20261123-094441.log` (`bc947b7`, fp16 ViT and LM attention;
 see `docs/xr1.md`).
-TurboVLA and VLA-Adapter have no int8 path. Their vla.cpp columns and vla-hip
+int8 is not implemented for TurboVLA and VLA-Adapter in vla-hip: their int8 cells
+are n/a because nothing was built or measured, not because the format or the
+hardware rules it out (the plan and each model's status are in
+[docs/new-models.md](docs/new-models.md#1-turbovla) and [docs/new-models.md](docs/new-models.md#2-vla-adapter)). Their vla.cpp columns and vla-hip
 times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
 `bench/ab.sh` on `08b5c83`, medians of 3 runs). vla.cpp times TurboVLA's
 phases not at all, and LM and head together for VLA-Adapter.
@@ -295,6 +298,13 @@ no same-harness column, and its reference is the checkpoint's own PyTorch code o
 | Xiaomi-Robotics-0 | libero_goal | 98.5% | 97.75% | 97.5% | 98.8% |
 | Xiaomi-Robotics-0 | libero_10 | 94.75% | 94.25% | 96.5% | 97.2% |
 | LingBot-VA | libero_10 | 97.25% | 95.5% | n/a | 98.5% |
+
+n/a in these tables means not measured, and each cell has its own reason:
+TurboVLA's and VLA-Adapter's int8 are not implemented (above); XR0's and XR1's ROCm
+columns are not timed here (vla.cpp has no build of those models, and Embodied.cpp's
+HIP build of XR0 was not timed); LingBot-VA has no vla.cpp engine, and the released
+checkpoint is for LIBERO-10 only, so its other three suites are not run. A blank
+"vla.cpp published" cell means vla.cpp did not publish that suite.
 
 Int8 weights cost nothing measurable, two noise seeds of one engine differ
 by as much as the engines do, and on requests recorded in the libero_spatial,

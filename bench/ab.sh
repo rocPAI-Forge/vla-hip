@@ -25,8 +25,8 @@
 #                and 76 tokens, BF16, int8 DiT and int8 DiT FFN only, 4 and
 #                2 steps; phases
 #   vlajepa      the same for VLA-JEPA
-#   turbovla     TurboVLA, 2 views (it has no int8 path); phases
-#   vla_adapter  VLA-Adapter, 2 views and 1 view (no int8 path); phases
+#   turbovla     TurboVLA, 2 views (int8 not implemented); phases
+#   vla_adapter  VLA-Adapter, 2 views and 1 view (int8 not implemented); phases
 #   xr0          Xiaomi-Robotics-0, 2 views, BF16 and int8 DiT; phases
 #   xr1          Xiaomi-Robotics-1, 3 views (257 tokens), BF16 and int8 DiT; phases
 #   lingbot      LingBot-VA (not in the default sets), BF16 and FFN-int8: one lingbot-hip

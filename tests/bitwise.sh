@@ -2,7 +2,7 @@
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
 # DiT weights: OUTDIR/<model>_<set>.<0|1>.f32 (SmolVLA 2 sets,
 # pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8 and
-# VLA-Adapter 8, which have no int8 path; XR0 8 and XR1 8, BF16 and int8): 100 outputs;
+# VLA-Adapter 8, which have no int8 implementation; XR0 8 and XR1 8, BF16 and int8): 100 outputs;
 # LingBot-VA's 8 recorded sessions, 6 outputs each, BF16 and FFN int8: 96 more.
 # With REFDIR it compares each output with the file of the same
 # name there and fails on any difference: the check behind "bitwise unchanged"
@@ -48,7 +48,7 @@ for d in tests/data/vlajepa_gate/*/; do
     d=${d%/}
     run "$J" "$d" "vlajepa_$(basename "$d")"
 done
-run1() { # GGUF INPUTS NAME (no int8 path)
+run1() { # GGUF INPUTS NAME (no int8 implementation)
     "$BIN" --gguf "$1" --inputs "$2" --out "$OUT/$3.0.f32" > /dev/null 2>&1 \
         || { echo "run failed: $3" >&2; exit 1; }
 }

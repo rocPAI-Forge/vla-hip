@@ -77,14 +77,14 @@ whatever differs.
   small kernels dominate; the HIP graph and fused epilogues are the levers.
   vla.cpp takes 5.8 ms on an RTX 3090 with f16 weights, 31.8 ms on an RX 9060
   XT. Target: under 10 ms, a policy rate above 100 Hz.
-- **int8:** probably not worth it at 215M parameters; decided from the
-  roofline.
+- **int8:** the plan guessed it would probably not pay at 215M parameters. That
+  guess was never measured, and the roofline builder has no int8 variant.
 - **LIBERO:** 2 views at 256 px, replay 12, all four suites.
 - **Status:** done (gate, ledger [docs/turbovla.md](turbovla.md), LIBERO on all four
   suites, vla.cpp CPU and ROCm columns). Not met: the latency target. Measured
   10.8 ms against 10 ms; the fusion GEMMs run in f32, and a BF16 path is a
-  recorded future change. int8 was not implemented (no int8 path); the reason
-  given above is the parameter count, not a roofline decision.
+  recorded future change. int8 was not implemented; the plan's guess (parameter
+  count) was not tested.
 
 ## 2. VLA-Adapter
 
@@ -96,7 +96,7 @@ whatever differs.
   task and vision states scaled by tanh of a learned gate; new composition,
   existing GEMMs and attention.
 - **int8:** LM and head GEMMs W8A16, as for the action experts. Not implemented:
-  the engine has no int8 path, and the ledger's comparison rows are n/a.
+  the ledger's int8 cells are n/a because nothing was built or measured.
 - **LIBERO:** vrfai publishes only the LIBERO-Object GGUF. Spatial, Goal and
   LIBERO-10 were converted locally from the upstream Pro finetunes (see below).
   The closed loop (2026-11-18/19) is in [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop).

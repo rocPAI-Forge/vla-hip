@@ -6,8 +6,8 @@
 # and the gripper (dim 6, masked out of the statistics) left in [-1, 1]. On
 # these inputs the model leaves the gripper between 0.005 and 0.05 on every
 # step, so a sign test would rest on noise; all seven dims are compared by
-# value instead: cosine >= 0.9999, max|delta| <= 3e-2. There is no int8 path
-# yet. Graph and eager runs of the front set must agree bitwise.
+# value instead: cosine >= 0.9999, max|delta| <= 3e-2. int8 is not implemented
+# yet (docs/new-models.md). Graph and eager runs of the front set must agree bitwise.
 #
 #   tests/run_gate_vla_adapter.sh [GGUF]     REGEN=1 rebuilds every ref.f32 with ./vla-oracle
 set -euo pipefail

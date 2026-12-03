@@ -7,7 +7,7 @@
 # 0.9999, max|delta| <= 3e-2. The client snaps the gripper (dim 6) at 0, so it
 # is compared by sign on the steps where both sit at least 0.05 from 0 (on
 # these inputs every step; the closest reference value is 0.076). There is no
-# int8 path: the model has 215M parameters.
+# int8 (not implemented, not measured; the plan guessed it would not pay at 215M parameters).
 #
 # Graph and eager runs of the front set must agree bitwise.
 #

@@ -54,7 +54,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
   vla.cpp 在 RTX 3090 上用 f16 权重是 5.8 ms，在 RX 9060 XT 上是 31.8 ms。目标：10 ms 以内，即策略频率 100 Hz 以上。
 - **int8：** 2.15 亿参数大概不值得；看 roofline 再定。
 - **LIBERO：** 两个视角 256 px，每次执行 12 步，四个 suite。
-- **状态：** 已完成（gate、账本 [docs/turbovla.md](turbovla.md)、四个 suite 的 LIBERO、vla.cpp 的 CPU 和 ROCm 列）。未达到：延迟目标。实测 10.8 ms，目标是 10 ms 以内；融合层的 GEMM 是 f32，BF16 路径是记录在案的后续改动。int8 未实现（没有 int8 路径）；上面写的理由是参数量，并不是 roofline 的结论。
+- **状态：** 已完成（gate、账本 [docs/turbovla.md](turbovla.md)、四个 suite 的 LIBERO、vla.cpp 的 CPU 和 ROCm 列）。未达到：延迟目标。实测 10.8 ms，目标是 10 ms 以内；融合层的 GEMM 是 f32，BF16 路径是记录在案的后续改动。int8 未实现；上面"大概不值得"的判断只是规划时的猜测，没有实测，roofline 也没有 int8 的版本。
 
 ## 2. VLA-Adapter
 
@@ -63,7 +63,7 @@ transformers 4.57.1）在 CPU 上跑，权重用 Embodied.cpp 的 XR0 转换脚�
 - **LM：** Qwen2.5-0.5B，因果注意力、GQA、NeoX RoPE：内核都有。
 - **动作头：** 24 块 bridge attention（8 头 x 112），读取 LM 每一层的状态：动作 query 之间的自注意力，以及对任务和视觉
   状态的注意力（按可学习门控的 tanh 缩放）；组合方式是新的，GEMM 和注意力用现有的。
-- **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。未实现：引擎没有 int8 路径，账本的对比行是 n/a。
+- **int8：** LM 和动作头的 GEMM 做 W8A16，和动作专家一样。未实现：账本里的 int8 格是 n/a，因为没有实现也没有测量。
 - **LIBERO：** vrfai 只发布了 LIBERO-Object 的 GGUF。Spatial、Goal、LIBERO-10 由上游 Pro 微调在本地转换（见下）。
   闭环结果（2026-11-18/19）在 [docs/vla-adapter.md](vla-adapter.md#libero-closed-loop)。
 - **状态：** 四个 suite 已完成（gate、账本、vla.cpp 的 ROCm 和 CPU 列、与 vla.cpp CPU 引擎的 LIBERO 对比）。规划中的 int8 未实现（见上）。

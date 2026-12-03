@@ -4,7 +4,8 @@ VLA-Adapter (`vrfai/vla-adapter-libero-gguf`, arch `vla_adapter`) is a tiny-scal
 VLA: a fused DINOv2 + SigLIP-SO400M vision tower, a projector into Qwen2.5-0.5B
 with 64 action queries, and a 24-block Bridge-Attention head that reads every LM
 layer's output. It makes one pass per chunk and returns 8 actions. Its GGUF is
-BF16 (2.59 GiB) and has no int8 path.
+BF16 (2.59 GiB). int8 is not implemented in the engine (the plan had it for the LM
+and head; see [docs/new-models.md](new-models.md)), and it has not been measured.
 
 The engine is `src/vla_adapter.c` (dispatch in `src/engine.c`). Its gate is
 `tests/run_gate_vla_adapter.sh`, in `make test`.
