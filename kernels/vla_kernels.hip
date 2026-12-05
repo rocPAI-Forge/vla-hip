@@ -879,7 +879,7 @@ __global__ void k_qk_norm_imrope(const float *qkv, int ld, int T, int nq, int nk
     const float a = x[j], b = x[j + half];
     const float ss = block_sum(a * a + b * b);
     const float scale = 1.0f / sqrtf(ss / (float)hd + eps);
-    const float x0 = (a * scale) * w[j], x1 = (b * scale) * w[j + half];
+    const float x0 = w ? (a * scale) * w[j] : a, x1 = w ? (b * scale) * w[j + half] : b;
 
     const int sect = s0 + s1 + s2;
     const int sec = j % sect;
@@ -1587,4 +1587,85 @@ __global__ void k_relu_f32(float *x, int rows, int cols, int ld) {
 
 extern "C" void vk_relu_f32(float *x, int rows, int cols, int ld, hipStream_t s) {
     k_relu_f32<<<nblk((int64_t)rows * cols, 256), 256, 0, s>>>(x, rows, cols, ld);
+}
+
+/* ---- LingBot-VLA-V2 (upstream lingbotvla/models/vla/lingbot_vla) ---- */
+
+__device__ __forceinline__ float bf16_round(float f) {
+    return __uint_as_float((uint32_t)f2bf(f) << 16);
+}
+
+/*
+ * Qwen2TokenMoeBlock's sigmoid router, one block per row: s = sigmoid(logit),
+ * top_k experts by s + bias (first index wins a tie), weight s / (sum + 1e-20)
+ * * scaling rounded to bf16; the other experts get 0.
+ */
+__global__ void k_moe_route_sigmoid(const float *lg, const float *bias, float *w, int E, int k,
+                                    float scaling) {
+    __shared__ float sc[64], ch[64];
+    const int r = blockIdx.x, e = threadIdx.x;
+    if (e < E) {
+        const float s = 1.0f / (1.0f + expf(-lg[(int64_t)r * E + e]));
+        sc[e] = s;
+        ch[e] = s + bias[e];
+    }
+    __syncthreads();
+    if (e != 0)
+        return;
+    int sel[8];
+    float sum = 0.f;
+    for (int j = 0; j < k; ++j) {
+        int b = -1;
+        for (int i = 0; i < E; ++i) {
+            bool used = false;
+            for (int q = 0; q < j; ++q)
+                used |= sel[q] == i;
+            if (!used && (b < 0 || ch[i] > ch[b]))
+                b = i;
+        }
+        sel[j] = b;
+        sum += sc[b];
+    }
+    float *wr = w + (int64_t)r * E;
+    for (int i = 0; i < E; ++i)
+        wr[i] = 0.f;
+    for (int j = 0; j < k; ++j)
+        wr[sel[j]] = bf16_round(sc[sel[j]] / (sum + 1e-20f) * scaling);
+}
+
+extern "C" void vk_moe_route_sigmoid(const float *logits, const float *bias, float *w, int rows,
+                                     int E, int top_k, float scaling, hipStream_t s) {
+    k_moe_route_sigmoid<<<rows, 64, 0, s>>>(logits, bias, w, E, top_k, scaling);
+}
+
+__global__ void k_silu_mul_route_bf16(const float *gu, const float *w, uint16_t *y, int rows,
+                                      int E, int inter) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t ei = (int64_t)E * inter;
+    if (i >= (int64_t)rows * ei)
+        return;
+    const int64_t r = i / ei, c = i % ei;
+    const float wt = w[r * E + c / inter];
+    if (wt == 0.f) {
+        y[i] = 0;
+        return;
+    }
+    const float g = gu[r * 2 * ei + c], u = gu[r * 2 * ei + ei + c];
+    y[i] = f2bf(silu(g) * u * wt);
+}
+
+extern "C" void vk_silu_mul_route_bf16(const float *gu, const float *w, uint16_t *y, int rows,
+                                       int E, int inter, hipStream_t s) {
+    const int64_t n = (int64_t)rows * E * inter;
+    k_silu_mul_route_bf16<<<nblk(n, 256), 256, 0, s>>>(gu, w, y, rows, E, inter);
+}
+
+__global__ void k_euler_bf16(float *x, const float *v, int64_t n, float dt) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        x[i] = bf16_round(x[i] + bf16_round(dt * bf16_round(v[i])));
+}
+
+extern "C" void vk_euler_bf16(float *x, const float *v, int64_t n, float dt, hipStream_t s) {
+    k_euler_bf16<<<nblk(n, 256), 256, 0, s>>>(x, v, n, dt);
 }

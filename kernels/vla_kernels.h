@@ -171,7 +171,8 @@ void vk_rope2d_qk(float *x, int ld, const float *cs, const float *sn, int S, int
  * Qwen3 q / k: rows of qkv [T][(nq + 2 nkv) hd] (stride ld) hold q heads then
  * k heads; each head is rmsnorm'd times wq / wk, then gets ggml's interleaved
  * M-RoPE (GGML_ROPE_TYPE_IMROPE, sections[0..2], positions pos [4][T], hd / 2
- * pairs (j, j + hd / 2)). Writes q [T][nq hd] and k [T][nkv hd].
+ * pairs (j, j + hd / 2)). Writes q [T][nq hd] and k [T][nkv hd]. With wq and
+ * wk both NULL the heads are not normalised (RoPE only).
  */
 void vk_qk_norm_imrope(const float *qkv, int ld, int T, int nq, int nkv, int hd,
                        const float *wq, const float *wk, float eps, const int32_t *pos,
@@ -571,6 +572,26 @@ void vk_rope_pairwise(const float *src, int src_ld, float *dst, int dst_ld, cons
 
 /* x = max(x, 0) in place, [rows][cols] at row stride ld. */
 void vk_relu_f32(float *x, int rows, int cols, int ld, hipStream_t s);
+
+/* ---- LingBot-VLA-V2 (upstream lingbotvla/models/vla/lingbot_vla) ---- */
+
+/*
+ * Sigmoid MoE router: s = sigmoid(logits[r][e]); the top_k experts by
+ * s + bias[e] get bf16(s / (sum of their s + 1e-20) * scaling), the others 0.
+ * w [rows][E], E <= 64, top_k <= 8.
+ */
+void vk_moe_route_sigmoid(const float *logits, const float *bias, float *w, int rows, int E,
+                          int top_k, float scaling, hipStream_t s);
+
+/*
+ * Routed experts' SwiGLU: gu rows are [gate (E inter) | up (E inter)];
+ * y[r][e inter + i] = bf16(silu(gate) * up * w[r][e]).
+ */
+void vk_silu_mul_route_bf16(const float *gu, const float *w, uint16_t *y, int rows, int E,
+                            int inter, hipStream_t s);
+
+/* x = bf16(x + bf16(dt * bf16(v))) elementwise: an Euler step taken in bf16. */
+void vk_euler_bf16(float *x, const float *v, int64_t n, float dt, hipStream_t s);
 
 #ifdef __cplusplus
 }

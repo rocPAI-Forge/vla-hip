@@ -491,10 +491,75 @@ def build_lingbot_va(m, a):
     return ops, f'lingbot_va cache={cap} video_steps={vsteps} action_steps={asteps}'
 
 
+def build_lingbot_vla2(m, a):
+    """LingBot-VLA-V2 as vla-hip runs it (src/lingbot_vla2.c): the Qwen3-VL tower
+    (as XR0's) on 256 px views, 36 LM layers over [vision_start, 64 image tokens,
+    vision_end] per view, the prompt and 16 query rows, then per flow step a
+    36-layer Qwen2 expert (hidden 768, 32 q / 8 kv heads of 128) over the 51
+    suffix rows [state, 50 actions] attending the saved LM K/V. Its MoE runs dense:
+    one gate|up GEMM over all 32 routed experts (2 x 32 x 512 rows) and one down
+    GEMM over their concatenated 16384 columns, the routing weight applied in the
+    SiLU-multiply (51 rows x top 4 select nearly every expert anyway), plus the
+    shared expert (704). adaRMS scales and the time half of time_mlp_in are baked
+    per step at load. This list is the BF16 path."""
+    g = lambda k, d=None: m.get('lingbot_vla_v2.' + k, d)
+    vh, vl, vheads, vi = 1024, 24, 16, 4096
+    patch, temporal, merge, side = 16, 2, 2, g('action.image_side', 256)
+    H = g('vlm.hidden', 2560)
+    L, I = g('vlm.n_layers', 36), g('vlm.intermediate', 9728)
+    hq, hkv, hd = g('vlm.n_q_heads', 32), g('vlm.n_kv_heads', 8), g('vlm.head_dim', 128)
+    eh, el = g('expert.hidden', 768), g('expert.n_layers', 36)
+    eq, ekv, ehd = g('expert.n_q_heads', 32), g('expert.n_kv_heads', 8), g('expert.head_dim', 128)
+    E, ei, si = g('expert.moe_experts', 32), g('expert.moe_intermediate', 512), g('expert.moe_shared_intermediate', 704)
+    ch, ad = g('action.chunk', 50), g('action.max_dim', 55)
+    nq = 2 * g('action.num_query_tokens', 8)
+    steps = a.steps or g('action.num_steps', 10)
+    P = (side // patch) ** 2
+    ntok = P // (merge * merge)
+    V = a.views
+    nimg = V * ntok
+    lang = a.lang or 12
+    T = V * (ntok + 2) + lang + nq
+    Q = ch + 1
+    merged = vh * merge * merge
+    pflat = 3 * temporal * patch * patch
+    f32a = dict(fp32=True)
+    n = el * steps
+    ops = [
+        gemm('vision', 'patch_embed', 1, V * P, vh, pflat),
+        gemm('vision', 'vit_qkv', vl, V * P, 3 * vh, vh),
+        attn('vision', 'vit_attn', vl, P, P, vh // vheads, vheads * V, vheads * V, **f32a),
+        gemm('vision', 'vit_o', vl, V * P, vh, vh),
+        gemm('vision', 'vit_fc1', vl, V * P, vi, vh),
+        gemm('vision', 'vit_fc2', vl, V * P, vh, vi),
+        gemm('vision', 'merger_fc1', 4, nimg, merged, merged),
+        gemm('vision', 'merger_fc2', 4, nimg, H, merged),
+        gemm('prefix', 'lm_qkv', L, T, (hq + 2 * hkv) * hd, H),
+        attn('prefix', 'lm_attn', L, T, T, hd, hq, hkv, **f32a),
+        gemm('prefix', 'lm_o', L, T, H, hq * hd),
+        gemm('prefix', 'lm_gate_up', L, T, 2 * I, H),
+        gemm('prefix', 'lm_down', L, T, H, I),
+        gemm('denoise', 'state_proj', 1, 1, eh, ad),
+        gemm('denoise', 'action_in', steps, ch, eh, ad),
+        gemm('denoise', 'time_mlp_in', steps, ch, eh, eh),
+        gemm('denoise', 'time_mlp_out', steps, ch, eh, eh),
+        gemm('denoise', 'ex_qkv', n, Q, (eq + 2 * ekv) * ehd, eh),
+        attn('denoise', 'ex_attn', n, Q, T + Q, ehd, eq, ekv, **f32a),
+        gemm('denoise', 'ex_o', n, Q, eh, eq * ehd),
+        gemm('denoise', 'ex_router', n, Q, E, eh),
+        gemm('denoise', 'moe_gate_up', n, Q, 2 * E * ei, eh),
+        gemm('denoise', 'moe_down', n, Q, eh, E * ei),
+        gemm('denoise', 'shared_gu', n, Q, 2 * si, eh),
+        gemm('denoise', 'shared_down', n, Q, eh, si),
+        gemm('denoise', 'action_out', steps, ch, ad, eh),
+    ]
+    return ops, f'lingbot_vla_v2 views={V} lang={lang} T={T} suffix={Q} steps={steps}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
             'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter,
             'xr0': build_xr0, 'xr1': lambda m, a: build_xr0(m, a, 'xr1'),
-            'lingbot_va': build_lingbot_va}
+            'lingbot_va': build_lingbot_va, 'lingbot_vla_v2': build_lingbot_vla2}
 
 
 # --------------------------------------------------------------------------- model
