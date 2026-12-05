@@ -20,6 +20,11 @@ engine (``make xr0-oracle``): ``run --xr0-oracle libxr0_oracle.so`` in place of
 ``--oracle``. ``cmp`` also prints how far two noise draws of the reference sit
 from each other.
 
+X-VLA likewise: python/xvla_libero.py ``--record`` npz files, ``run
+--xvla-oracle libxvla_oracle.so`` (``make xvla-oracle``), and ``cmp --arm 0-8
+--gripper 9 --gripper-center 0.5 --replay 30`` (position and rotation 6D; the
+client closes the gripper above 0.5 and replays the whole chunk).
+
 Xiaomi-Robotics-1 has neither: its requests are the npz files of
 python/xr1_server.py ``--record`` (images, tokens, state, noise, instruction)
 and the reference is the checkpoint's PyTorch model on the CPU (python/xr1_oracle.py):
@@ -59,6 +64,10 @@ def run(a):
         import xr1_oracle
 
         model = xr1_oracle.Xr1Reference(a.xr1_ref, a.ref_dtype)
+    elif a.xvla_oracle:
+        import xvla_oracle
+
+        model = xvla_oracle.XvlaOracle(a.gguf, lib=a.xvla_oracle)
     elif a.xr0_oracle:
         import xr0_oracle
 
@@ -125,6 +134,7 @@ def main():
     r.add_argument("--out", required=True, metavar="NPZ")
     r.add_argument("--oracle", metavar="LIBVLA", help="vla.cpp's libvla.so (CPU) instead of vla-hip")
     r.add_argument("--xr0-oracle", metavar="LIB", help="libxr0_oracle.so (Embodied.cpp's CPU engine, XR0)")
+    r.add_argument("--xvla-oracle", metavar="LIB", help="libxvla_oracle.so (Embodied.cpp's CPU engine, X-VLA)")
     r.add_argument("--xr1-ref", metavar="HF_DIR", help="XR1's PyTorch model on the CPU (its HF checkpoint directory)")
     r.add_argument("--ref-dtype", default="f32", choices=["f32", "bf16"], help="--xr1-ref precision")
     r.add_argument("--seeds", type=int, default=3, help="noise draws per request")

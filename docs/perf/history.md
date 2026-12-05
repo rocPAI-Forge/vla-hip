@@ -37,6 +37,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-28 | `v0.3.4-52-gbad11d1-dirty` | 7.2.1 | 3 | `outputs/ab/lingbot-20261128.log` |
 | 2026-12-03 | `v0.3.4-60-gc145642` | 7.2.1 | 3 | `outputs/ab/rc1-20261203.log` |
 | 2026-12-05 | `v0.4.0-rc1-3-gff05eb5` | 7.2.1 | 3 | `outputs/ab/lingbot_vla2_ff05eb5.log` |
+| 2026-12-06 | `v0.4.0-rc1-5-g6a9ee74` | 7.2.1 | 3 | `outputs/ab/xvla_6a9ee74.log` |
 
 ## SmolVLA
 
@@ -318,3 +319,24 @@ Phases, 2026-12-05 v0.4.0-rc1-3-gff05eb5 (eager, events at the phase boundaries)
 |----------|-----------|-------:|-------:|--------:|
 | 3 views, 12 tokens, 10 steps x 50 | bf16 | 21.86 | 64.35 | 261.82 |
 | 3 views, 12 tokens, 10 steps x 50 | int8 | 22.02 | 64.71 | 207.78 |
+
+## X-VLA
+
+| workload | precision | 2026-12-06 v0.4.0-rc1-5-g6a9ee74 | change |
+|----------|-----------|------:|-------:|
+| 2 views, 50 tokens, 10 steps x 30 | bf16 | 115.05 |  |
+| 2 views, 50 tokens, 10 steps x 30 | int8 | 192.50 |  |
+
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
+
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 2 views, 50 tokens, 10 steps x 30 | embodied-cpu | mean | 2120.8 | 2026-12-06 | `156bed1` | xvla-parity one predict on tests/data/xvla_gate/front (tests/gen_xvla_gate.py --time), median of 3 process runs, 8 threads |
+| 2 views, 50 tokens, 10 steps x 30 | embodied-cpu | mean | 3061.1 | 2026-12-06 | `156bed1` | xvla-parity VLA_XVLA_F32_WEIGHTS=1 (the gate's reference), median of 3 process runs, 8 threads |
+
+Phases, 2026-12-06 v0.4.0-rc1-5-g6a9ee74 (eager, events at the phase boundaries):
+
+| workload | precision | vision | prefix | denoise |
+|----------|-----------|-------:|-------:|--------:|
+| 2 views, 50 tokens, 10 steps x 30 | bf16 | 22.45 | 3.30 | 89.41 |
+| 2 views, 50 tokens, 10 steps x 30 | int8 | 22.30 | 3.31 | 167.39 |

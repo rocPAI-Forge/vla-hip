@@ -27,6 +27,9 @@ client uses for X-VLA; ``--noise-seed N`` mixes ``0x9E3779B1 * N`` into it.
     python python/xvla_libero.py --suite libero_object --task-ids 0 --n-episodes 2 \\
         --output-dir outputs/xvla_smoke
 
+``--oracle [LIB]`` serves the loop from Embodied.cpp's CPU engine instead
+(python/xvla_oracle.py over ``make xvla-oracle``'s libxvla_oracle.so).
+
 ``--record DIR`` saves every ``--record-every``-th request, up to
 ``--record-max``, as ``DIR/req_NNNN.npz`` for bench/noise_floor.py.
 """
@@ -209,6 +212,8 @@ def main():
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--tag", default="bf16")
     ap.add_argument("--noise-seed", type=int, default=0)
+    ap.add_argument("--oracle", nargs="?", const="", metavar="LIB",
+                    help="Embodied.cpp's CPU engine (libxvla_oracle.so) instead of vla-hip")
     ap.add_argument("--record", metavar="DIR")
     ap.add_argument("--record-every", type=int, default=10, metavar="N")
     ap.add_argument("--record-max", type=int, default=40, metavar="M")
@@ -223,7 +228,12 @@ def main():
 
     tok = BartTokenizerFast.from_pretrained(args.tokenizer)
     print(f"xvla-libero: loading {args.gguf}", flush=True)
-    model = vla_hip.Model(args.gguf, max_views=2)
+    if args.oracle is not None:
+        from xvla_oracle import XvlaOracle
+
+        model = XvlaOracle(args.gguf, lib=args.oracle or None)
+    else:
+        model = vla_hip.Model(args.gguf, max_views=2)
     if model.image_side != SIDE:
         raise SystemExit(f"X-VLA takes {SIDE} px; this model takes {model.image_side}")
     recorder = Recorder(args.record, args.record_every, args.record_max) if args.record else None

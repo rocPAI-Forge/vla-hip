@@ -16,10 +16,17 @@ build-xvla-cpu) replays every set on the CPU: ref.f32 with
 VLA_XVLA_F32_WEIGHTS=1 (the gate's reference) and ref_bf16.f32 with its
 default BF16 weights (how far Embodied.cpp's own BF16 path lands). Domain 3
 (LIBERO), as vla-hip's VLA_XVLA_DOMAIN default.
+
+    gen_xvla_gate.py --ref GGUF --time front [--runs 3]
+
+times xvla-parity's predict on an existing set, BF16 then F32 weights (its
+threads: min(cores, 8)), and prints each run and the median.
 """
 
 import argparse
 import os
+import re
+import statistics
 import struct
 import subprocess
 import tempfile
@@ -61,7 +68,8 @@ def state(seed):
     return s
 
 
-def parity(exe, gguf, d, views, tokens, st, noise, f32):
+def parity(exe, gguf, d, views, tokens, st, noise, f32, write=True):
+    """Returns xvla-parity's predict time (ms, its "total")."""
     with tempfile.TemporaryDirectory() as tmp:
         with open(Path(tmp) / "xvla_parity_inputs.bin", "wb") as f:
             f.write(struct.pack("<iii", len(views), DOMAIN, len(tokens)))
@@ -74,9 +82,24 @@ def parity(exe, gguf, d, views, tokens, st, noise, f32):
         env.pop("VLA_XVLA_F32_WEIGHTS", None)
         if f32:
             env["VLA_XVLA_F32_WEIGHTS"] = "1"
-        subprocess.run([exe, gguf, tmp], check=True, env=env, stdout=subprocess.DEVNULL)
+        log = subprocess.run([exe, gguf, tmp], check=True, env=env, capture_output=True,
+                             text=True).stdout
         out = np.fromfile(Path(tmp) / "xvla_parity_out.bin", np.float32)
-    out.tofile(d / ("ref.f32" if f32 else "ref_bf16.f32"))
+    if write:
+        out.tofile(d / ("ref.f32" if f32 else "ref_bf16.f32"))
+    return float(re.search(r"total=([0-9.]+) ms", log).group(1))
+
+
+def time_set(exe, gguf, d, runs):
+    """xvla-parity's predict on set d, BF16 then F32 weights: median of runs."""
+    views = [np.fromfile(p, np.uint8) for p in sorted(d.glob("image*.rgb"))]
+    tokens = np.fromfile(d / "tokens.i32", np.int32)
+    st = np.fromfile(d / "state.f32", np.float32)
+    noise = np.fromfile(d / "noise.f32", np.float32)
+    for f32 in (False, True):
+        ms = [parity(exe, gguf, d, views, tokens, st, noise, f32, write=False) for _ in range(runs)]
+        print(f"xvla-parity {'F32' if f32 else 'BF16'} {d.name}: "
+              f"{' '.join(f'{x:.1f}' for x in ms)} ms, median {statistics.median(ms):.1f}")
 
 
 def main():
@@ -84,12 +107,19 @@ def main():
     ap.add_argument("--out", default="tests/data/xvla_gate")
     ap.add_argument("--model", default="/home/amd/HF-MODELS/xvla-libero")
     ap.add_argument("--ref", help="GGUF to replay the sets through xvla-parity")
+    ap.add_argument("--time", metavar="SET", help="time xvla-parity on an existing set (needs --ref)")
+    ap.add_argument("--runs", type=int, default=3)
     args = ap.parse_args()
+    exe = os.environ.get("XVLA_PARITY",
+                         "/home/amd/Repo/Embodied.cpp/build-xvla-cpu/xvla-parity")
+    if args.time:
+        if not args.ref:
+            ap.error("--time needs --ref GGUF")
+        time_set(exe, args.ref, Path(args.out) / args.time, args.runs)
+        return
     from transformers import BartTokenizerFast
 
     tok = BartTokenizerFast.from_pretrained(args.model)
-    exe = os.environ.get("XVLA_PARITY",
-                         "/home/amd/Repo/Embodied.cpp/build-xvla-cpu/xvla-parity")
 
     scene = np.fromfile("tests/data/front/image0.rgb", np.uint8).reshape(512, 512, 3)
     front = resize(scene)
