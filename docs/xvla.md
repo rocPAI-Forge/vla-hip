@@ -150,27 +150,28 @@ Embodied.cpp's own C++ LIBERO client sends `domain_id = 0` for X-VLA: nothing
 in its LIBERO path sets the observation's `domain_id`. The checkpoint's
 LIBERO domain is 3, which its reference rollout and this client use.
 
-Runs of 2026-12-06 on `6a9ee74` (the engine of this branch's head),
-`outputs/libero/xvla_libero_<suite>_{bf16,bf16s1,i8,i8s1,oracle}`.
+Runs of 2026-12-06, `outputs/libero/xvla_libero_<suite>_{bf16,bf16s1,i8,i8s1,oracle}`:
+BF16 on `6a9ee74` (its outputs are bitwise those of this branch's head),
+int8 on `2cd9acd` (`vk_gemm_i8_wide`).
 
 Successes out of 200 per run:
 
 | suite | BF16 s0 / s1 | int8 DiT s0 / s1 | Embodied.cpp CPU | Embodied.cpp published, C++ BF16 | official PyTorch (Embodied.cpp's archive) |
 |-------|-------------:|-----------------:|-----------------:|------------------:|------------------:|
-| libero_spatial | 192 / 193 | 192 / 190 | 191 | 96% | 100% |
-| libero_object | 196 / 196 | 196 / 197 | 196 | 99% | 100% |
-| libero_goal | 193 / 198 | 194 / 195 | 192 | 95% | 99% |
-| libero_10 | 195 / 193 | 195 / 192 | 195 | 97% | 100% |
-| all four | 776 / 780 of 800 | 777 / 774 | 774 | 96.75% | 99.75% |
+| libero_spatial | 192 / 193 | 194 / 190 | 191 | 96% | 100% |
+| libero_object | 196 / 196 | 196 / 195 | 196 | 99% | 100% |
+| libero_goal | 193 / 198 | 195 / 194 | 192 | 95% | 99% |
+| libero_10 | 195 / 193 | 193 / 193 | 195 | 97% | 100% |
+| all four | 776 / 780 of 800 | 778 / 772 | 774 | 96.75% | 99.75% |
 
 The published columns are Embodied.cpp's `eval/XVLA_LIBERO_VALIDATION.md`:
 its C++ BF16 engine at seed 42 and the official PyTorch policy in a seed-7
 archive, 100 episodes per suite each (10 per task), not this harness. The
-four vla-hip runs span 774 to 780 of 800 (96.75% to 97.5%), and Embodied.cpp's
-CPU engine through the same client scores 774, the low end of that range. The failures sit on the
+four vla-hip runs span 772 to 780 of 800 (96.5% to 97.5%), and Embodied.cpp's
+CPU engine through the same client scores 774, inside that range. The failures sit on the
 same tasks in every run, the CPU engine's included: libero_spatial task 4
 (2 to 5 of 20 per run), libero_object task 5 (2 each), libero_10 task 3 (3
-or 4). So the gap to the official PyTorch archive's 99.75% is not the
+to 4). So the gap to the official PyTorch archive's 99.75% is not the
 engine. It would be the harness or the sample: this client, this machine's
 LIBERO and MuJoCo, seed 42 against 7, and 200 episodes against 100. It
 matches Embodied.cpp's own C++ BF16 result (96.75%).
@@ -181,15 +182,15 @@ matches Embodied.cpp's own C++ BF16 result (96.75%).
 run (`--record`, every 10th request), three noise draws each, against
 Embodied.cpp's CPU (`--xvla-oracle`, BF16 weights) on the same image, text,
 state and noise; arm dims 0 to 8 (position and rotation 6D) over the 30-step
-chunk. Mean max|delta| (worst), and the distance between two noise draws of
+chunk; int8 on `vk_gemm_i8_wide` (`2cd9acd`). Mean max|delta| (worst), and the distance between two noise draws of
 the CPU engine:
 
 | suite | BF16 vs CPU | int8 vs CPU | CPU, noise draw s0 vs s1 | ratio BF16 / int8 |
 |-------|------------:|------------:|-------------------------:|------------------:|
 | libero_spatial | 3.34e-4 (1.1e-3) | 1.10e-3 (1.9e-3) | 1.25e-3 | 3.7x / 1.1x |
-| libero_object | 2.95e-4 (5.8e-4) | 9.85e-4 (2.5e-3) | 1.44e-3 | 4.9x / 1.5x |
-| libero_goal | 3.68e-4 (1.1e-3) | 1.06e-3 (2.2e-3) | 1.36e-3 | 3.7x / 1.3x |
-| libero_10 | 3.99e-4 (1.6e-3) | 1.01e-3 (3.6e-3) | 1.08e-3 | 2.7x / 1.1x |
+| libero_object | 2.95e-4 (5.8e-4) | 9.87e-4 (2.6e-3) | 1.44e-3 | 4.9x / 1.5x |
+| libero_goal | 3.68e-4 (1.1e-3) | 1.06e-3 (2.1e-3) | 1.36e-3 | 3.7x / 1.3x |
+| libero_10 | 3.99e-4 (1.6e-3) | 1.01e-3 (3.5e-3) | 1.08e-3 | 2.7x / 1.1x |
 
 The gripper (dim 9) lands on the other side of 0.5 from the CPU engine in
 none of the 480 chunks, for BF16 or int8. As on the gate sets, X-VLA's chunk
