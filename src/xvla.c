@@ -102,6 +102,7 @@ struct xv_model {
     int dm, enc_layers, enc_heads, enc_ffn, text_len, vocab, max_pos;
     int H, depth, heads, ffn, ndom, nsp, dt, max_len, A, D, Dp, steps, g0, g1, domain;
     int seq, max_views, expert_i8;
+    int attn_f32; /* VLA_HIP_ATTN_F32=1: the DiT's attention in f32, not fp16 flash */
     float temb[MAX_STEPS][64], tval[MAX_STEPS];
 
     davit_stage st[4];
@@ -798,7 +799,10 @@ static void run_denoise(xv_model *m) {
             const act_layer *L = &m->act[i];
             vk_layernorm(m->d_seq, L->n1w, L->n1b, NULL, m->d_sb, S, H, LN_EPS, s);
             lin(m, &L->qkv, m->d_sb, H, m->d_qkv, 3 * H, 3 * H, H, S, L->bqkv, 0, VK_EPI_F32);
-            attn(m, m->d_qkv, 3 * H, H, m->d_ao, S, m->heads, 64, 1);
+            if (m->attn_f32 ||
+                vk_flash_attn(m->d_qkv, 3 * H, m->d_qkv + H, 3 * H, m->d_qkv + 2 * H, 3 * H, NULL,
+                              m->d_ao, H, S, S, m->heads, m->heads, 0.125f, 1, 0, 0, 0, s))
+                attn(m, m->d_qkv, 3 * H, H, m->d_ao, S, m->heads, 64, 1);
             lin(m, &L->proj, m->d_ao, H, m->d_seq, H, H, H, S, L->bproj, 1, VK_EPI_F32);
             vk_layernorm(m->d_seq, L->n2w, L->n2b, NULL, m->d_sb, S, H, LN_EPS, s);
             lin(m, &L->fc1, m->d_sb, H, m->d_ffb, F, F, H, S, L->bfc1, 0, gelu_epi(m));
@@ -902,6 +906,8 @@ xv_model *xv_model_load(const char *path, int max_views, const vla_hip_opts *opt
     m->max_views = max_views < 1 ? 1 : (max_views > 1 + AUX_SLOTS ? 1 + AUX_SLOTS : max_views);
     const char *e = getenv("VLA_HIP_EXPERT_I8");
     m->expert_i8 = e && *e && strcmp(e, "0");
+    const char *ea = getenv("VLA_HIP_ATTN_F32");
+    m->attn_f32 = ea && *ea && strcmp(ea, "0");
     if (gguf_open(&m->g, path)) {
         free(m);
         return NULL;
