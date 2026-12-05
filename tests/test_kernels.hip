@@ -243,8 +243,8 @@ static void test_attn(int T, int S, int Hq, int Hkv, int masked, int kv16) {
     report(what, rc ? 1.0 : mr, 6e-3);
 }
 
-/* Int8 packed GEMM against a double reference on the dequantized weights. */
-static void test_gemm_i8(int T, int N, int K, float beta) {
+/* Int8 packed GEMM (wide: vk_gemm_i8_wide) against a double reference on the dequantized weights. */
+static void test_gemm_i8(int T, int N, int K, float beta, int wide = 0) {
     std::vector<float> w((size_t)N * K), x((size_t)T * K), y0((size_t)T * N);
     for (auto &v : w) v = frand() * 0.05f;
     for (auto &v : x) v = frand();
@@ -259,7 +259,8 @@ static void test_gemm_i8(int T, int N, int K, float beta) {
     CK(hipMalloc(&ds, N * 4));
     int rc = vk_quant_pack_i8(dw, dp, ds, N, K, 0);
     if (!rc)
-        rc = vk_gemm_i8_packed(dp, ds, dx, K, dy, N, N, K, T, beta, 0);
+        rc = wide ? vk_gemm_i8_wide(dp, ds, dx, K, dy, N, N, K, T, beta, NULL, VK_EPI_F32, 0)
+                  : vk_gemm_i8_packed(dp, ds, dx, K, dy, N, N, K, T, beta, 0);
     CK(hipDeviceSynchronize());
     std::vector<float> y(y0.size()), sc(N);
     std::vector<uint8_t> p(wb.size());
@@ -286,8 +287,8 @@ static void test_gemm_i8(int T, int N, int K, float beta) {
             mr = fmax(mr, fabs(y[(size_t)t * N + n] - s));
         }
     char what[96];
-    snprintf(what, sizeof what, "gemm_i8 T=%d N=%d K=%d beta=%g quant_err=%.3f%s", T, N, K, beta,
-             mq, rc || mq > 0.5001 ? " (bad quant)" : "");
+    snprintf(what, sizeof what, "gemm_i8%s T=%d N=%d K=%d beta=%g quant_err=%.3f%s",
+             wide ? "_wide" : "", T, N, K, beta, mq, rc || mq > 0.5001 ? " (bad quant)" : "");
     report(what, rc || mq > 0.5001 ? 1.0 : mr / scale, 5e-7 * sqrt((double)K));
 }
 
@@ -1607,6 +1608,8 @@ int main(int argc, char **argv) {
     test_gemm_i8(7, 48, 64, 0.f);
     test_gemm_i8(50, 48, 96, 1.f);
     test_gemm_i8(113, 960, 2560, 0.f);
+    test_gemm_i8(262, 3072, 1024, 0.f, 1); /* X-VLA's DiT */
+    test_gemm_i8(262, 1024, 4096, 1.f, 1);
     for (int i8 = 0; i8 < 2; ++i8) {
         test_swiglu(50, 1280, 480, i8); /* SmolVLA expert gate / up */
         test_swiglu(7, 64, 64, i8);

@@ -342,6 +342,14 @@ int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, 
                         int K, int T, float beta, const float *bias, int epi, int xo,
                         hipStream_t s);
 /*
+ * vk_gemm_packed_wide (xo = 0) on vk_quant_pack_i8 weights: a = scale[n] *
+ * (X . Q^T) (+ bias[n]); each byte becomes bf16(u - 128) exactly before the
+ * MMA. Same shapes and epilogues; -1 otherwise.
+ */
+int vk_gemm_i8_wide(const uint8_t *P, const float *scale, const uint16_t *X, int ldx, void *Y,
+                    int ldy, int N, int K, int T, float beta, const float *bias, int epi,
+                    hipStream_t s);
+/*
  * vk_gemm_packed_wide (xo = 0, f32 out, beta = 0) then vk_rope2d_qk on the
  * first rope_cols columns with head dim 64, in one kernel and with the same
  * bits; only where vk_gemm_packed_wide takes 64 x 64 waves (T >= 512,

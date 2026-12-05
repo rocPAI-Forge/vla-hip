@@ -284,11 +284,14 @@ static void lin_p(xv_model *m, const pw *W, const uint16_t *X, int ldx, void *Y,
     }
 }
 
-/* Y[T][N] (+)= X . W^T (+ bias): the wide kernel for bf16 weights where it applies */
+/* Y[T][N] (+)= X . W^T (+ bias): the wide kernels (bf16 or int8 weights) where they apply */
 static void lin(xv_model *m, const pw *W, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                 int K, int T, const float *bias, int acc, int epi) {
-    if (W->scale || vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, acc ? 1.f : 0.f, bias, epi,
-                                        0, m->stream))
+    const float beta = acc ? 1.f : 0.f;
+    if (W->scale ? vk_gemm_i8_wide(W->p, W->scale, X, ldx, Y, ldy, N, K, T, beta, bias, epi,
+                                   m->stream)
+                 : vk_gemm_packed_wide(W->p, X, ldx, Y, ldy, N, K, T, beta, bias, epi, 0,
+                                       m->stream))
         lin_p(m, W, X, ldx, Y, ldy, N, K, T, bias, acc, epi);
 }
 

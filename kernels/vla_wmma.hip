@@ -12,6 +12,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include <type_traits>
+
 #if VLA_WAVE == 32
 #include <rocwmma/rocwmma.hpp>
 #define VLA_HAVE_WMMA 1
@@ -1129,12 +1131,16 @@ __device__ __forceinline__ v16s ld_v16_kx(const uint16_t *p, int kx) {
  * and PK_ROPE2D: Y (f32) = a + bias, then the first rope_cols columns as
  * k_rope2d_qk turns them with the [T][64] tables cs / sn.
  */
-template <int FM, int FN, int NW, int EPI, int XO>
+template <int FM, int FN, int NW, int EPI, int XO, typename WT = uint16_t>
 __global__ void __launch_bounds__(NW * 32)
-    k_gemm_bf16_wide(const uint16_t *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
+    k_gemm_bf16_wide(const WT *__restrict__ P, const uint16_t *__restrict__ X, int ldx,
                      void *__restrict__ Yv, int ldy, int K, int T, float beta,
                      const float *__restrict__ bias, const float *__restrict__ cs,
-                     const float *__restrict__ sn, int rope_cols) {
+                     const float *__restrict__ sn, int rope_cols,
+                     const float *__restrict__ wscale) {
+    constexpr bool I8 = sizeof(WT) == 1;
+    static_assert(!I8 || (!XO && EPI != PK_ROPE2D), "int8 weights: k-order lanes, no rope");
+    using WR = std::conditional_t<I8, uint4, v16s>;
     constexpr int BK = 64, PD = 2, KC = BK / 16, LDK = BK + 8, NT = NW * 32, BM = FM * 16;
     constexpr int TPR = BK / 8, RPP = NT / TPR, AV = (BM + RPP - 1) / RPP;
     __shared__ __align__(16) uint16_t xs[2][BM * LDK];
@@ -1142,10 +1148,16 @@ __global__ void __launch_bounds__(NW * 32)
               rowg = lane >> 4;
     const int r0 = blockIdx.x * BM, KT = K / 16, nch = K / BK, kx = (lane & 16) / 2;
     const int nt0 = (blockIdx.y * NW + wave) * FN;
-    const uint16_t *pb[FN];
+    const WT *pb[FN];
 #pragma unroll
     for (int j = 0; j < FN; ++j)
         pb[j] = P + (size_t)(nt0 + j) * KT * 256 + c * 16;
+    auto ldw = [&](const WT *q) -> WR {
+        if constexpr (I8)
+            return wfrag<uint8_t>::load(q);
+        else
+            return XO ? ld_v16_kx(q, kx) : ld_v16(q);
+    };
     const int lr = tid / TPR, lk = (tid % TPR) * 8;
     const uint16_t *xg[AV];
     v4u ra[AV];
@@ -1154,12 +1166,12 @@ __global__ void __launch_bounds__(NW * 32)
         xg[v] = X + (size_t)min(r0 + lr + RPP * v, T - 1) * ldx + lk;
         ra[v] = *reinterpret_cast<const v4u *>(xg[v]);
     }
-    v16s b[PD][FN];
+    WR b[PD][FN];
 #pragma unroll
     for (int u = 0; u < PD; ++u)
 #pragma unroll
         for (int j = 0; j < FN; ++j)
-            b[u][j] = XO ? ld_v16_kx(pb[j] + (size_t)u * 256, kx) : ld_v16(pb[j] + (size_t)u * 256);
+            b[u][j] = ldw(pb[j] + (size_t)u * 256);
     v8f acc[FM][FN];
 #pragma unroll
     for (int i = 0; i < FM; ++i)
@@ -1185,17 +1197,37 @@ __global__ void __launch_bounds__(NW * 32)
             for (int i = 0; i < FM; ++i)
                 a[i] = XO ? lds_v16x(xb + (i * 16 + c) * LDK + q * 16, lane)
                           : lds_v16n(xb + (i * 16 + c) * LDK + q * 16);
+            if constexpr (I8) {
 #pragma unroll
-            for (int i = 0; i < FM; ++i)
+                for (int j = 0; j < FN; ++j) {
+                    const v16s w = wfrag<uint8_t>::bf16(b[slot][j]);
 #pragma unroll
-                for (int j = 0; j < FN; ++j)
-                    acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[i], b[slot][j],
-                                                                           acc[i][j]);
+                    for (int i = 0; i < FM; ++i)
+                        acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[i], w, acc[i][j]);
+                }
+            } else {
+#pragma unroll
+                for (int i = 0; i < FM; ++i)
+#pragma unroll
+                    for (int j = 0; j < FN; ++j)
+                        acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[i], b[slot][j],
+                                                                               acc[i][j]);
+            }
             const int kn = min(kt + PD, KT - 1);
 #pragma unroll
             for (int j = 0; j < FN; ++j)
-                b[slot][j] = XO ? ld_v16_kx(pb[j] + (size_t)kn * 256, kx)
-                                : ld_v16(pb[j] + (size_t)kn * 256);
+                b[slot][j] = ldw(pb[j] + (size_t)kn * 256);
+        }
+    }
+    if constexpr (I8) {
+#pragma unroll
+        for (int j = 0; j < FN; ++j) {
+            const float sc = wscale[(nt0 + j) * 16 + c];
+#pragma unroll
+            for (int i = 0; i < FM; ++i)
+#pragma unroll
+                for (int e = 0; e < 8; ++e)
+                    acc[i][j][e] *= sc;
         }
     }
     if constexpr (EPI == PK_ROPE2D) {
@@ -2817,14 +2849,30 @@ extern "C" int vk_gemm_bf16_packed_mid(const uint16_t *P, const uint16_t *X, int
 }
 
 #if VLA_HAVE_WMMA
-template <int FM, int FN, int EPI, int XO>
-static void launch_wide(const uint16_t *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
+template <int FM, int FN, int EPI, int XO, typename WT = uint16_t>
+static void launch_wide(const WT *P, const uint16_t *X, int ldx, void *Y, int ldy, int N,
                         int K, int T, float beta, const float *bias, hipStream_t s,
-                        const float *cs = nullptr, const float *sn = nullptr, int rope_cols = 0) {
+                        const float *cs = nullptr, const float *sn = nullptr, int rope_cols = 0,
+                        const float *wscale = nullptr) {
     constexpr int NW = 4;
     const dim3 grid((unsigned)((T + FM * 16 - 1) / (FM * 16)), (unsigned)(N / (NW * FN * 16)));
-    k_gemm_bf16_wide<FM, FN, NW, EPI, XO><<<grid, NW * 32, 0, s>>>(P, X, ldx, Y, ldy, K, T,
-                                                                   beta, bias, cs, sn, rope_cols);
+    k_gemm_bf16_wide<FM, FN, NW, EPI, XO, WT><<<grid, NW * 32, 0, s>>>(
+        P, X, ldx, Y, ldy, K, T, beta, bias, cs, sn, rope_cols, wscale);
+}
+
+/* launch_wide_cfg on vk_quant_pack_i8 weights (k-order lanes only) */
+template <int EPI>
+static void launch_wide_i8(const uint8_t *P, const float *scale, const uint16_t *X, int ldx,
+                           void *Y, int ldy, int N, int K, int T, float beta, const float *bias,
+                           int cfg, hipStream_t s) {
+    if (cfg == 0)
+        launch_wide<4, 4, EPI, 0>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s, nullptr, nullptr, 0, scale);
+    else if (cfg == 1)
+        launch_wide<4, 2, EPI, 0>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s, nullptr, nullptr, 0, scale);
+    else if (cfg == 3)
+        launch_wide<4, 1, EPI, 0>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s, nullptr, nullptr, 0, scale);
+    else
+        launch_wide<2, 2, EPI, 0>(P, X, ldx, Y, ldy, N, K, T, beta, bias, s, nullptr, nullptr, 0, scale);
 }
 
 template <int EPI, int XO>
@@ -2904,6 +2952,36 @@ extern "C" int vk_gemm_packed_wide(const uint16_t *P, const uint16_t *X, int ldx
 #else
     (void)P; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T; (void)beta;
     (void)bias; (void)epi; (void)xo; (void)s;
+    return -1;
+#endif
+}
+
+extern "C" int vk_gemm_i8_wide(const uint8_t *P, const float *scale, const uint16_t *X, int ldx,
+                               void *Y, int ldy, int N, int K, int T, float beta,
+                               const float *bias, int epi, hipStream_t s) {
+#if VLA_HAVE_WMMA
+    if (T < 1 || N < 128 || N % 128 || K < 64 || K % 64 || ldx % 8 || ((uintptr_t)X & 15) ||
+        !scale)
+        return -1;
+    const int other = epi == VK_EPI_GELU_BF16 || epi == VK_EPI_GELU_BF16_LUT || epi == VK_EPI_F16;
+    if (epi != VK_EPI_F32 && (!other || beta != 0.0f))
+        return -1;
+    /* vk_gemm_packed_wide's picks without xo */
+    int cfg = T <= 256 && N <= 1024 ? 3 : N <= 1024 ? 2 : N < 4096 && T >= 512 ? 0 : 1;
+    if (cfg == 0 && N % 256)
+        cfg = 1;
+    if (epi == VK_EPI_GELU_BF16)
+        launch_wide_i8<PK_GELU>(P, scale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else if (epi == VK_EPI_GELU_BF16_LUT)
+        launch_wide_i8<PK_GELU_LUT>(P, scale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else if (epi == VK_EPI_F16)
+        launch_wide_i8<PK_F16>(P, scale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    else
+        launch_wide_i8<PK_F32>(P, scale, X, ldx, Y, ldy, N, K, T, beta, bias, cfg, s);
+    return hipGetLastError() == hipSuccess ? 0 : -1;
+#else
+    (void)P; (void)scale; (void)X; (void)ldx; (void)Y; (void)ldy; (void)N; (void)K; (void)T;
+    (void)beta; (void)bias; (void)epi; (void)s;
     return -1;
 #endif
 }
