@@ -223,8 +223,8 @@ Ledger: [docs/xr1.md](xr1.md).
   with F32 weights, ledger [docs/xvla.md](xvla.md), LIBERO client
   `python/xvla_libero.py` with absolute control. All of it in BF16: the
   arm lands 5e-4 to 8e-4 from the F32 reference, as far as Embodied.cpp's
-  own BF16 path. Short of the plan: int8 DiT is slower than BF16 (192.5 against
-  115.1 ms; no int8 GEMM for 262 rows), and Embodied.cpp's HIP build was not
+  own BF16 path. Short of the plan: int8 DiT is slower than BF16 (122.1 against
+  115.0 ms with the wide int8 GEMM written for it), and Embodied.cpp's HIP build was not
   timed.
 - **DaViT:** strided convs (k7 s4, then k3 s2 three times; im2col and GEMM),
   a depthwise 3x3 conv before every attention and FFN, window attention

@@ -127,7 +127,7 @@ gate 的参照是 checkpoint 自带的 PyTorch 模型，在 CPU 上用 f32 跑�
 
 ## 5. X-VLA
 
-- **状态：** 2026-12-06 完成（2026-12-03 决定从 v0.4.0-rc1 顺延）：引擎 `src/xvla.c`，对照 Embodied.cpp F32 权重 `xvla-parity` 的 gate，账本 [docs/xvla.md](xvla.md)，绝对控制的 LIBERO 客户端 `python/xvla_libero.py`。全程 BF16：机械臂维度离 F32 参照 5e-4 到 8e-4，与 Embodied.cpp 自己的 BF16 路径一样远。未达规划之处：int8 DiT 比 BF16 慢（192.5 对 115.1 ms；没有 262 行的 int8 GEMM），Embodied.cpp 的 HIP 构建没有计时。
+- **状态：** 2026-12-06 完成（2026-12-03 决定从 v0.4.0-rc1 顺延）：引擎 `src/xvla.c`，对照 Embodied.cpp F32 权重 `xvla-parity` 的 gate，账本 [docs/xvla.md](xvla.md)，绝对控制的 LIBERO 客户端 `python/xvla_libero.py`。全程 BF16：机械臂维度离 F32 参照 5e-4 到 8e-4，与 Embodied.cpp 自己的 BF16 路径一样远。未达规划之处：int8 DiT 比 BF16 慢（为它写了宽 int8 GEMM 后仍是 122.1 对 115.0 ms），Embodied.cpp 的 HIP 构建没有计时。
 - **DaViT：** 步进卷积（k7 s4，然后三次 k3 s2；im2col 加 GEMM），每个注意力和 FFN 之前一个 3x3 深度卷积，窗口注意力
   （窗口 12，各窗口作为 batch）与通道注意力交替：都是新内核。
 - **BART：** 12 层 post-LN，100 个 token（第一个视角的 50 个图像 token 加 50 个文本 token）；LayerNorm 和精确 GELU 已有。

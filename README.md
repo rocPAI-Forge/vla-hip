@@ -163,7 +163,7 @@ vla.cpp has no engine for it:
 | Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 84.5 ms | 78.5 ms | 13.9x / 15.0x | n/a |
 | Xiaomi-Robotics-1 | 3 | 3089.2 ms | n/a | 135.1 ms | 121.1 ms | 22.9x / 25.5x | n/a |
 | LingBot-VLA-V2 | 3 | 2964.9 ms | n/a | 356.6 ms | 305.5 ms | 8.3x / 9.7x | n/a |
-| X-VLA | 2 | 2120.8 ms | n/a | 115.1 ms | 192.5 ms | 18.4x / 11.0x | n/a |
+| X-VLA | 2 | 2120.8 ms | n/a | 115.0 ms | 122.1 ms | 18.4x / 17.4x | n/a |
 
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
@@ -182,9 +182,10 @@ views and 226 prefix rows, median of 3, 2026-12-05; vla-hip is session
 X-VLA's CPU column is Embodied.cpp's `xvla-parity` with its default BF16 weights
 (3061.1 ms with the F32 weights the gate scores against), median of 3 single
 predicts on the gate's front set, 2026-12-06, Embodied.cpp `156bed1`; vla-hip is
-session `outputs/ab/xvla_6a9ee74.log`. Its int8 DiT is slower than BF16: the
-DiT runs 262 rows, and vla-hip's int8 GEMM is the short-row kernel, so each GEMM
-runs as two calls that each stream the weights (`docs/xvla.md`).
+session `outputs/ab/xvla_2cd9acd.log`. Its int8 DiT (`vk_gemm_i8_wide`) is
+slower than BF16: at 262 rows the DiT GEMMs are not memory-bound, and the
+byte-to-bf16 conversion costs more VALU time than halving the weight bytes
+saves (`docs/xvla.md`).
 int8 is not implemented for TurboVLA and VLA-Adapter in vla-hip: their int8 cells
 are n/a because nothing was built or measured, not because the format or the
 hardware rules it out (the plan and each model's status are in

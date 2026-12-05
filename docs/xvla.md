@@ -1,4 +1,4 @@
-# X-VLA (2 views, 224 px, 50 tokens, 30 actions, 10 steps): 115.1 ms measured, 51.5 ms floor
+# X-VLA (2 views, 224 px, 50 tokens, 30 actions, 10 steps): 115.0 ms measured, 51.5 ms floor
 
 X-VLA (`2toINF/X-VLA-Libero`, arch `xvla`) is a LIBERO policy: a DaViT vision
 tower (Florence-2's, four stages of window and channel attention) on the main
@@ -35,24 +35,25 @@ reference:
 
 | set | BF16 arm | BF16 gripper | int8 DiT arm | int8 DiT gripper | Embodied.cpp BF16 arm | noise draw arm |
 |-----|---------:|-------------:|-------------:|-----------------:|----------------------:|---------------:|
-| front | 8.2e-4 | 2.4e-3 | 2.4e-3 | 7.2e-3 | 8.9e-4 | 6.9e-4 |
-| state1 | 4.8e-4 | 2.9e-3 | 3.2e-3 | 3.6e-3 | 6.6e-4 | 7.3e-4 |
-| bowl | 6.3e-4 | 9.3e-4 | 1.2e-3 | 2.0e-3 | 5.3e-4 | 8.3e-4 |
-| drawer | 7.3e-4 | 1.7e-3 | 1.5e-3 | 3.3e-3 | 5.7e-4 | 8.3e-4 |
+| front | 8.2e-4 | 2.4e-3 | 2.4e-3 | 8.2e-3 | 8.9e-4 | 6.9e-4 |
+| state1 | 4.8e-4 | 2.9e-3 | 3.0e-3 | 3.9e-3 | 6.6e-4 | 7.3e-4 |
+| bowl | 6.3e-4 | 9.3e-4 | 1.2e-3 | 2.3e-3 | 5.3e-4 | 8.3e-4 |
+| drawer | 7.3e-4 | 1.7e-3 | 1.6e-3 | 2.6e-3 | 5.7e-4 | 8.3e-4 |
 | swapviews | 5.0e-4 | 2.3e-3 | 2.0e-3 | 3.0e-3 | 5.4e-4 | 1.4e-3 |
-| bright | 7.1e-4 | 2.0e-3 | 1.2e-3 | 3.8e-3 | 7.5e-4 | 4.3e-4 |
-| randimg | 5.6e-4 | 2.1e-3 | 1.4e-3 | 4.3e-3 | 5.7e-4 | 1.2e-3 |
-| oneview | 7.5e-4 | 4.9e-3 | 1.6e-3 | 1.0e-2 | 6.5e-4 | 7.6e-4 |
+| bright | 7.1e-4 | 2.0e-3 | 1.2e-3 | 4.0e-3 | 7.5e-4 | 4.3e-4 |
+| randimg | 5.6e-4 | 2.1e-3 | 1.4e-3 | 5.7e-3 | 5.7e-4 | 1.2e-3 |
+| oneview | 7.5e-4 | 4.9e-3 | 1.6e-3 | 9.8e-3 | 6.5e-4 | 7.6e-4 |
 
-Worst cosine over the 10 dims: BF16 0.9999990, int8 0.9999946. "Embodied.cpp
+Worst cosine over the 10 dims: BF16 0.9999990, int8 0.9999948 (`vk_gemm_i8_wide`, below). "Embodied.cpp
 BF16" is its own default path (`ref_bf16.f32`) against its F32 weights; vla-hip
 BF16 lands as far from the reference as that. "Noise draw" is vla-hip BF16
 on the same inputs with another noise (seed 12345) against its own output:
 X-VLA's chunk barely moves with the noise, so this floor is small, the same
 order as the BF16 distance, and int8's arm distance is 1.5-4x it. The
 gripper is compared after the sigmoid. The client thresholds it at 0.5,
-and the reference's gripper passes within 0.007 of that (front); over the
-8 x 30 steps neither BF16 nor int8 lands on the other side of 0.5 from it.
+and the reference's gripper passes within 0.007 of that (front). Over the
+8 x 30 steps BF16 never lands on the other side of 0.5 from it; int8 does
+once, at that step (reference 0.4926, int8 0.5008).
 
 The DiT's attention runs on `vk_flash_attn` (fp16 q / k / v on WMMA, f32
 softmax). On the 8 sets it lands at the same distance as the f32 kernel
@@ -70,38 +71,45 @@ column. The CPU numbers are one `xvla-parity` predict each (8 threads, its
 `min(cores, 8)`), median of 3 process runs on 2026-12-06
 (`tests/gen_xvla_gate.py --ref GGUF --time front`). vla-hip's numbers are
 p50s of 30 HIP-graph replays from `bench/ab.sh` (median of 3 runs, 15 s
-idle), session `outputs/ab/xvla_6a9ee74.log` on 2026-12-06 (`6a9ee74`, the
-tree of `b7d9787` before the branch was rebased onto LingBot-VLA-V2's; the
-engine is unchanged since).
+idle), session `outputs/ab/xvla_2cd9acd.log` on 2026-12-06 (`2cd9acd`).
+The BF16 outputs are those of `6a9ee74`, whose session gave 115.05 ms.
 
 | engine | latency | vs vla-hip BF16 |
 |--------|--------:|----------------:|
 | Embodied.cpp CPU, BF16 weights | 2120.8 ms | 18.4x |
 | Embodied.cpp CPU, F32 weights (the gate's reference) | 3061.1 ms | 26.6x |
-| vla-hip BF16 | 115.05 ms (p95 117.33) | 1.0x |
-| vla-hip int8 DiT | 192.50 ms (p95 195.24) | 0.60x |
+| vla-hip BF16 | 115.02 ms (p95 118.01) | 1.0x |
+| vla-hip int8 DiT | 122.07 ms (p95 125.41) | 0.94x |
 
 vla-hip's eager phase split, events at the boundaries:
 
 | phase | BF16 | int8 DiT |
 |-------|-----:|---------:|
-| vision (DaViT, 2 views) | 22.45 | 22.30 |
-| prefix (BART encoder, projections) | 3.30 | 3.31 |
-| denoise (24 blocks x 10 steps) | 89.41 | 167.39 |
+| vision (DaViT, 2 views) | 22.43 | 22.42 |
+| prefix (BART encoder, projections) | 3.29 | 3.30 |
+| denoise (24 blocks x 10 steps) | 89.81 | 96.93 |
 
 int8 is `VLA_HIP_EXPERT_I8=1`, the DiT block GEMMs only, and it is slower
-here. The DiT runs 262 rows. The BF16 GEMMs take `vk_gemm_packed_wide`,
-built for hundreds of rows; vla-hip's int8 kernel (`vk_gemm_packed_ex` on
-`vk_quant_pack_i8` weights) is the short-row one, 192 rows at most, so each
-GEMM runs as two 131-row calls that each stream the weights and dequantise
-them. A wide int8 kernel is not written. Until it is, int8 is not a speed
-option for X-VLA, and BF16 is the default as for every model. Recorded in
-`docs/perf/history.csv`.
+than BF16 here. The DiT runs 262 rows. The BF16 GEMMs take
+`vk_gemm_packed_wide`, built for hundreds of rows. vla-hip's int8 kernel
+before this model (`vk_gemm_packed_ex` on `vk_quant_pack_i8` weights) is the
+short-row one, 192 rows at most, so each GEMM ran as two 131-row calls that
+each streamed the weights: 192.50 ms (session `outputs/ab/xvla_6a9ee74.log`).
+`vk_gemm_i8_wide` is the wide kernel on the int8 weights
+(`k_gemm_bf16_wide` templated on the weight type; each byte becomes bf16(u -
+128) exactly before the MMA and the row scale multiplies the sum): 122.07 ms.
+It stays behind BF16 because at 262 rows the DiT GEMMs sit at the ridge, not
+under the memory roof, and the byte-to-bf16 conversion takes VALU issue slots
+from the WMMA loop that halving the weight bytes does not pay back. So int8
+is not a speed option for X-VLA; BF16 is the default as for every model. The
+bf16 instantiations of the templated kernel compile as before: against the
+build before it, 204 of 212 outputs are bitwise equal, and the 8 that move are
+X-VLA's int8 ones. All three sessions are in `docs/perf/history.csv`.
 
 ## Roofline
 
 `bench/roofline/roofline.py` on the GGUF, 2 views: floor 51.52 ms (vision
-8.63, prefix 1.64, denoise 41.25), so the measured 115.05 ms is 45% of
+8.63, prefix 1.64, denoise 41.25), so the measured 115.0 ms is 45% of
 roofline. The DiT's four GEMMs per block are 37.3 ms of the denoise floor
 (262 rows, arithmetic intensity 150-200, just under the ridge of gfx1151's
 measured ceilings, so the model counts them memory-bound), attention 4.0 ms. Measured with `rocprofv3` (11 predicts minus

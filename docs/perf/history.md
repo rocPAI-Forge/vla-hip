@@ -38,6 +38,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-12-03 | `v0.3.4-60-gc145642` | 7.2.1 | 3 | `outputs/ab/rc1-20261203.log` |
 | 2026-12-05 | `v0.4.0-rc1-3-gff05eb5` | 7.2.1 | 3 | `outputs/ab/lingbot_vla2_ff05eb5.log` |
 | 2026-12-05 | `v0.4.0-rc1-4-g7912bff` | 7.2.1 | 3 | `outputs/ab/xvla_7912bff.log` |
+| 2026-12-06 | `v0.4.0-rc1-13-g2cd9acd` | 7.2.1 | 3 | `outputs/ab/xvla_2cd9acd.log` |
 | 2026-12-06 | `v0.4.0-rc1-5-g6a9ee74` | 7.2.1 | 3 | `outputs/ab/xvla_6a9ee74.log` |
 
 ## SmolVLA
@@ -323,10 +324,10 @@ Phases, 2026-12-05 v0.4.0-rc1-3-gff05eb5 (eager, events at the phase boundaries)
 
 ## X-VLA
 
-| workload | precision | 2026-12-05 v0.4.0-rc1-4-g7912bff | 2026-12-06 v0.4.0-rc1-5-g6a9ee74 | change |
-|----------|-----------|------:|------:|-------:|
-| 2 views, 50 tokens, 10 steps x 30 | bf16 | 122.71 | 115.05 | -6.2% |
-| 2 views, 50 tokens, 10 steps x 30 | int8 | 198.01 | 192.50 | -2.8% |
+| workload | precision | 2026-12-05 v0.4.0-rc1-4-g7912bff | 2026-12-06 v0.4.0-rc1-13-g2cd9acd | 2026-12-06 v0.4.0-rc1-5-g6a9ee74 | change |
+|----------|-----------|------:|------:|------:|-------:|
+| 2 views, 50 tokens, 10 steps x 30 | bf16 | 122.71 | 115.02 | 115.05 | +0.0% |
+| 2 views, 50 tokens, 10 steps x 30 | int8 | 198.01 | 122.07 | 192.50 | +57.7% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
