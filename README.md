@@ -279,7 +279,12 @@ its LIBERO-Object run. Xiaomi-Robotics-0 has two noise seeds like the first four
 CUDA sequence behind the published rate; 2026-11-20). Its same-harness column
 is Embodied.cpp's CPU `xr0-parity` through the same client (one run, 200
 episodes), since vla.cpp has no XR0 model, and its published column is the
-paper's rate). LingBot-VA's two seeds are 196 + 193 of 400 in BF16 and 192 + 190 in int8
+paper's rate). X-VLA likewise (2026-12-06): two seeds, the official evaluator's
+absolute control and whole-chunk replay (`python/xvla_libero.py`), Embodied.cpp's
+CPU engine through the same client as the same-harness column, and as published
+column the official PyTorch policy in Embodied.cpp's archive (100 episodes per
+suite, seed 7; Embodied.cpp's own C++ BF16 at seed 42 published 96.75% over the four,
+vla-hip 97.0% to 97.5%; [docs/xvla.md](docs/xvla.md#libero)). LingBot-VA's two seeds are 196 + 193 of 400 in BF16 and 192 + 190 in int8
 (its checkpoint is LIBERO-10's only); neither vla.cpp nor Embodied.cpp has a LingBot-VA engine, so it has
 no same-harness column, and its reference is the checkpoint's own PyTorch code on the CPU
 ([docs/lingbot-va.md](docs/lingbot-va.md#libero-10-int8-ffn-vla_hip_expert_i81-two-seeds)):
@@ -314,6 +319,10 @@ no same-harness column, and its reference is the checkpoint's own PyTorch code o
 | Xiaomi-Robotics-0 | libero_spatial | 98.75% | 98.0% | 98.0% | 98.8% |
 | Xiaomi-Robotics-0 | libero_goal | 98.5% | 97.75% | 97.5% | 98.8% |
 | Xiaomi-Robotics-0 | libero_10 | 94.75% | 94.25% | 96.5% | 97.2% |
+| X-VLA | libero_object | 98.0% | 98.25% | 98.0% | 100% |
+| X-VLA | libero_spatial | 96.25% | 95.5% | 95.5% | 100% |
+| X-VLA | libero_goal | 97.75% | 97.25% | 96.0% | 99% |
+| X-VLA | libero_10 | 97.0% | 96.75% | 97.5% | 100% |
 | LingBot-VA | libero_10 | 97.25% | 95.5% | n/a | 98.5% |
 
 n/a in these tables means not measured, and each cell has its own reason:
@@ -329,10 +338,11 @@ libero_goal and libero_10 runs of the first three models the two engines' arm
 actions differ about 100-250× less than a noise seed changes them (VLA-JEPA,
 whose chunk moves little with the noise: 12-14× on all four suites;
 Xiaomi-Robotics-0: 14-21× for BF16 and 12-18× for int8 on all four suites,
-against Embodied.cpp's CPU):
+against Embodied.cpp's CPU; X-VLA, whose chunk moves about 1e-3 with the noise:
+2.7-4.9× for BF16 and 1.1-1.5× for int8):
 [GR00T N1.7](docs/roofline.md#libero-closed-loop),
 [pi0.5](docs/pi05.md#libero-closed-loop), [SmolVLA](docs/smolvla.md#libero-closed-loop),
-[VLA-JEPA](docs/roofline.md#libero-closed-loop-1).
+[VLA-JEPA](docs/roofline.md#libero-closed-loop-1), [X-VLA](docs/xvla.md#noise-floor-on-recorded-requests).
 
 Xiaomi-Robotics-1 has no LIBERO checkpoint; its closed loop is RoboCasa v0.2
 (24 kitchen tasks, Xiaomi's checkpoint and client through
