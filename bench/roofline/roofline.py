@@ -556,10 +556,79 @@ def build_lingbot_vla2(m, a):
     return ops, f'lingbot_vla_v2 views={V} lang={lang} T={T} suffix={Q} steps={steps}'
 
 
+def build_xvla(m, a):
+    """X-VLA as vla-hip runs it (src/xvla.c): DaViT on 224 px views (per stage a
+    strided conv as im2col + GEMM, then pairs of a window-attention block over
+    12 x 12 windows padded to whole windows, and a channel-attention block over
+    32-channel groups, each with an FFN of 4 C), the image projection
+    2048 -> 1024 on [mean | 49 patches] per view, the 12-layer BART encoder over
+    [view 0's 50 tokens; 50 prompt ids], the context projections, then per flow
+    step a 24-block transformer (hidden 1024, 16 heads of 64, FFN 4096) over 30
+    action + 100 encoder + 100 aux + 32 prompt rows, the domain's action linears
+    in f32. This list is the BF16 path."""
+    g = lambda k, d=None: m.get('xvla.' + k, d)
+    side, win = g('image_size', 224), g('window_size', 12)
+    V = a.views
+    H, depth, F = g('hidden', 1024), g('depth', 24), g('act_ffn', 4096)
+    heads = g('heads', 16)
+    dm, el, eh, ef = g('d_model', 1024), g('enc_layers', 12), g('enc_heads', 16), g('enc_ffn', 4096)
+    A, D, Dp, Dt = g('num_actions', 30), g('dim_action', 20), g('dim_proprio', 20), g('dim_time', 32)
+    steps = a.steps or g('denoise_steps', 10)
+    text = g('text_len', 50)
+    f32a = dict(fp32=True)
+    ops = []
+    hw, cin = side, 3
+    defaults = [(1, 256, 7, 4, 3), (1, 512, 3, 2, 1), (9, 1024, 3, 2, 1), (1, 2048, 3, 2, 1)]
+    for s, (dd, dc, dk, dst, dp) in enumerate(defaults):
+        dep, C = g(f'davit_depth_{s}', dd), g(f'davit_dim_{s}', dc)
+        k, st, pd = g(f'davit_patch_{s}', dk), g(f'davit_stride_{s}', dst), g(f'davit_padding_{s}', dp)
+        hw = (hw + 2 * pd - k) // st + 1
+        L, nwx = hw * hw, (hw + win - 1) // win
+        lpad = nwx * nwx * win * win
+        kp = (k * k * cin + 63) // 64 * 64
+        hds = C // 32
+        ops += [
+            gemm('vision', f's{s}_conv', 1, V * L, C, kp),
+            gemm('vision', f's{s}_win_qkv', dep, V * lpad, 3 * C, C),
+            attn('vision', f's{s}_win_attn', dep, win * win, win * win, 32, hds * V * nwx * nwx,
+                 hds * V * nwx * nwx, **f32a),
+            gemm('vision', f's{s}_win_proj', dep, V * lpad, C, C),
+            gemm('vision', f's{s}_ch_qkv', dep, V * L, 3 * C, C),
+            attn('vision', f's{s}_ch_attn', dep, 32, 32, L, hds * V, hds * V, **f32a),
+            gemm('vision', f's{s}_ch_proj', dep, V * L, C, C),
+            gemm('vision', f's{s}_fc1', 2 * dep, V * L, 4 * C, C),
+            gemm('vision', f's{s}_fc2', 2 * dep, V * L, C, 4 * C),
+        ]
+        cin = C
+    T = (hw * hw + 1)
+    P = T + text
+    n = depth * steps
+    S = A + P + 2 * T + g('soft_prompts', 32)
+    ops += [
+        gemm('vision', 'img_proj', 1, V * T, g('projection_dim', 1024), cin),
+        gemm('prefix', 'enc_qkv', el, P, 3 * dm, dm),
+        attn('prefix', 'enc_attn', el, P, P, dm // eh, eh, eh, **f32a),
+        gemm('prefix', 'enc_o', el, P, dm, dm),
+        gemm('prefix', 'enc_fc1', el, P, ef, dm),
+        gemm('prefix', 'enc_fc2', el, P, dm, ef),
+        gemm('prefix', 'vlm_proj', 1, P, H, dm),
+        gemm('prefix', 'aux_proj', 1, T * max(V - 1, 0), H, dm),
+        gemm('denoise', 'action_enc', steps, A, H, D + Dp + Dt, wbytes=4, xbytes=4, **f32a),
+        gemm('denoise', 'blk_qkv', n, S, 3 * H, H),
+        attn('denoise', 'blk_attn', n, S, S, H // heads, heads, heads, **f32a),
+        gemm('denoise', 'blk_proj', n, S, H, H),
+        gemm('denoise', 'blk_fc1', n, S, F, H, ybytes=2),
+        gemm('denoise', 'blk_fc2', n, S, H, F),
+        gemm('denoise', 'action_dec', steps, A, D, H, wbytes=4, xbytes=4, **f32a),
+    ]
+    return ops, f'xvla views={V} encoder rows={P} seq={S} steps={steps}'
+
+
 BUILDERS = {'pi05': build_pi05, 'smolvla': build_smolvla, 'gr00t_n1_7': build_gr00t_n1_7,
             'vla_jepa': build_vla_jepa, 'turbovla': build_turbovla, 'vla_adapter': build_vla_adapter,
             'xr0': build_xr0, 'xr1': lambda m, a: build_xr0(m, a, 'xr1'),
-            'lingbot_va': build_lingbot_va, 'lingbot_vla_v2': build_lingbot_vla2}
+            'lingbot_va': build_lingbot_va, 'lingbot_vla_v2': build_lingbot_vla2,
+            'xvla': build_xvla}
 
 
 # --------------------------------------------------------------------------- model

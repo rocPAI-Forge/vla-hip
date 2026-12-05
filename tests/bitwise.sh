@@ -2,7 +2,7 @@
 # Every gate input set through one vla-hip build, BF16 and with int8 expert /
 # DiT weights: OUTDIR/<model>_<set>.<0|1>.f32 (SmolVLA 2 sets,
 # pi0.5 8, GR00T N1.7 8, VLA-JEPA 8, BF16 and int8 each; TurboVLA 8 and
-# VLA-Adapter 8, which have no int8 implementation; XR0 8, XR1 8 and LingBot-VLA-V2 8, BF16 and int8): 116 outputs;
+# VLA-Adapter 8, which have no int8 implementation; XR0 8, XR1 8, LingBot-VLA-V2 8 and X-VLA 8, BF16 and int8): 132 outputs;
 # LingBot-VA's 8 recorded sessions, 6 outputs each, BF16 and FFN int8: 96 more.
 # With REFDIR it compares each output with the file of the same
 # name there and fails on any difference: the check behind "bitwise unchanged"
@@ -29,6 +29,7 @@ VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object
 X0=${XR0_GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
 X1=${XR1_GGUF:-/home/amd/HF-MODELS/xr1/xr1.gguf}
 L2=${LINGBOT_VLA2_GGUF:-/home/amd/HF-MODELS/lingbot-vla2/lingbot-vla2.gguf}
+XV=${XVLA_GGUF:-/home/amd/HF-MODELS/xvla-libero/xvla-libero.gguf}
 mkdir -p "$OUT"
 
 skip() { # GGUF NAME: a model whose file is missing is reported, not run
@@ -66,6 +67,8 @@ for d in tests/data/xr0_gate/*/; do d=${d%/}; run "$X0" "$d" "xr0_$(basename "$d
 for d in tests/data/xr1_gate/*/; do d=${d%/}; run "$X1" "$d" "xr1_$(basename "$d")"; done
 # LINGBOT_VLA2_GGUF=none for a build before LingBot-VLA-V2
 for d in tests/data/lingbot_vla2_gate/*/; do d=${d%/}; run "$L2" "$d" "lingbot_vla2_$(basename "$d")"; done
+# XVLA_GGUF=none for a build before X-VLA
+for d in tests/data/xvla_gate/*/; do d=${d%/}; run "$XV" "$d" "xvla_$(basename "$d")"; done
 # LingBot-VA: lingbot-hip beside BIN over the recorded LIBERO-10 sessions (BF16 and FFN int8):
 # lingbot_<task>_<request>_<act|lat>.<0|1>.f32. Skipped when its GGUF or the sessions are missing.
 LB=${LINGBOT_GGUF:-/home/amd/HF-MODELS/lingbot-va/lingbot_va_transformer_bf16.gguf}

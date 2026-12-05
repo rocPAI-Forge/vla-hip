@@ -210,8 +210,8 @@ void vk_scatter_rows(const float *src, int src_ld, const int32_t *idx, float *ds
  * f32 attention with the exact (two-pass) softmax for short sequences:
  * p = softmax(scale * q . k) over the S keys (causal: s <= t, needs S == T),
  * out (bf16, rows out_ld apart) = p . v. Heads as vk_gqa_attn_f32; batch
- * copies are zq (q), zk (k, v) and zo (out) elements apart. Head dim 48, 64
- * or 128; q_ld / k_ld multiples of 4 with k 16-byte aligned; -1 otherwise
+ * copies are zq (q), zk (k, v) and zo (out) elements apart. Head dim 32, 48,
+ * 64 or 128; q_ld / k_ld multiples of 4 with k 16-byte aligned; -1 otherwise
  * or when the score rows do not fit in LDS (S up to ~1700).
  */
 int vk_attn_f32(const float *q, int q_ld, const float *k, int k_ld, const float *v, int v_ld,
@@ -592,6 +592,53 @@ void vk_silu_mul_route_bf16(const float *gu, const float *w, uint16_t *y, int ro
 
 /* x = bf16(x + bf16(dt * bf16(v))) elementwise: an Euler step taken in bf16. */
 void vk_euler_bf16(float *x, const float *v, int64_t n, float dt, hipStream_t s);
+
+/* ---- X-VLA (Embodied.cpp models/xvla.cpp) ---- */
+
+/*
+ * Conv patches of V token-major images x [V][H][W][C] (f32) as bf16 rows
+ * out [V Ho Wo][Kp]: column (ky k + kx) C + c, zero outside the image and
+ * past k k C (the weight's columns are laid out to match).
+ */
+void vk_im2col_tok_bf16(const float *x, int V, int H, int W, int C, int k, int stride, int pad,
+                        int Ho, int Wo, uint16_t *out, int Kp, hipStream_t s);
+
+/* y = x + (b + dwconv3x3(x)) per channel, zero padded; x, y [V][H][W][C], w [C][9]. */
+void vk_dwconv3_res(const float *x, const float *w, const float *b, float *y, int V, int H, int W,
+                    int C, hipStream_t s);
+
+/*
+ * Window order: dst[v][r] = src[v][idx[r]] (bf16 rows of C), zero where
+ * idx[r] < 0; and back: x[v][idx[r]] += src[v][r] where idx[r] >= 0.
+ * src / dst hold L (token order) or lpad (window order) rows per view.
+ */
+void vk_win_gather_bf16(const uint16_t *src, const int32_t *idx, uint16_t *dst, int V, int L,
+                        int lpad, int C, hipStream_t s);
+void vk_win_scatter_add(const float *src, const int32_t *idx, float *x, int V, int L, int lpad,
+                        int C, hipStream_t s);
+
+/*
+ * DaViT channel attention, 32 channels per group: per (group, view)
+ * p = softmax over j of scale sum_l q[l][i] k[l][j], out[l][i] = sum_j p[i][j] v[l][j].
+ * qkv rows [q | k | v] (C each) at stride ld, L rows per view; out bf16 [V L][C].
+ */
+void vk_chan_attn32(const float *qkv, int ld, uint16_t *out, int V, int L, int C, float scale,
+                    hipStream_t s);
+
+/*
+ * Per view: rows p of x [V][P][D] become (x + pe[p]) + tmp, written bf16 to
+ * y [V][1 + P][D] after a leading row holding their mean.
+ */
+void vk_xvla_feats(const float *x, const float *pe, const float *tmp, uint16_t *y, int V, int P,
+                   int D, hipStream_t s);
+
+/*
+ * Action-encoder input [A][Da + Dp + Dt]: x_t = noise t + prev (1 - t) (0 in
+ * channels g0 / g1), then prop and temb repeated on every row.
+ */
+void vk_xvla_tokens(const float *noise, const float *prev, const float *prop, const float *temb,
+                    float *y, int A, int Da, int Dp, int Dt, float t, int g0, int g1,
+                    hipStream_t s);
 
 #ifdef __cplusplus
 }

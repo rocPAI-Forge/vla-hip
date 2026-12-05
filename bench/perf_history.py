@@ -44,7 +44,7 @@ MD = ROOT / "docs/perf/history.md"
 FIELDS = ["date", "engine", "commit", "version", "model", "case", "cameras", "tokens", "steps",
           "actions", "precision", "metric", "value", "unit", "method", "rocm", "source"]
 MODELS = ["SmolVLA", "pi0.5", "GR00T N1.7", "VLA-JEPA", "TurboVLA", "VLA-Adapter",
-          "Xiaomi-Robotics-0", "Xiaomi-Robotics-1", "LingBot-VA", "LingBot-VLA-V2"]
+          "Xiaomi-Robotics-0", "Xiaomi-Robotics-1", "LingBot-VA", "LingBot-VLA-V2", "X-VLA"]
 
 # case: model, cameras, token ids fed to vla-hip, flow steps, actions
 CASES = {
@@ -72,6 +72,8 @@ CASES = {
     "xr1_3v": ("Xiaomi-Robotics-1", 3, 257, 5, 10),
     # LingBot-VLA-V2: 12 prompt ids (226 prefix rows with 3 x 66 image and 16 query rows)
     "lingbot_vla2_3v": ("LingBot-VLA-V2", 3, 12, 10, 50),
+    # X-VLA: 50 prompt ids (padded; 100 encoder rows with view 0's 50 image tokens)
+    "xvla_2v": ("X-VLA", 2, 50, 10, 30),
     # LingBot-VA: 2 views, 128 video tokens per chunk, 20 video steps, 16 action tokens
     "lingbot_2v": ("LingBot-VA", 2, 128, 20, 16),
 }

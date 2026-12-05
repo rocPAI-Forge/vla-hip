@@ -16,12 +16,14 @@
 #   ARCH=turbovla bench/libero.sh                (no noise: one run per suite)
 #   ARCH=vla_adapter bench/libero.sh             (no noise; LIBERO-Object only)
 #   ARCH=xr0 bench/libero.sh                     (python/xr0_libero.py, replay 10)
+#   ARCH=xvla LIBERO_PY=.cache/libero/.venv/bin/python bench/libero.sh
+#                                                (python/xvla_libero.py, absolute control, replay 30)
 #   ARCH=lingbot SUITE=libero_10 LIBERO_PY=.cache/libero/.venv/bin/python bench/libero.sh
 #                                                (python/lingbot_libero.py, GPU transformer + VAE;
 #                                                 NOISE_SEED picks the model's noise, env seed 42)
 #   SERVER_ARGS="--oracle ../vla.cpp/build-cpu/libvla.so" bench/libero.sh oracle
 #
-# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter | xr0 | lingbot), GGUF, VAE_GGUF (lingbot), STATS, SUITE (libero_object),
+# Env: ARCH (gr00t_n1_7 | smolvla | pi05 | vla_jepa | turbovla | vla_adapter | xr0 | xvla | lingbot), GGUF, VAE_GGUF (lingbot), STATS, SUITE (libero_object),
 # N_EPISODES (20), TASK_IDS, REPLAY, PORT (5555), VLA_CPP (../vla.cpp),
 # LIBERO_PY (a python with LIBERO and the client's packages; default the venv
 # of vla.cpp's eval/sim/libero/setup_libero.sh), TOKENIZER, OUT, SERVER_ARGS,
@@ -110,6 +112,13 @@ case "$ARCH" in
         STATS=
         TOKENIZER=${TOKENIZER:-/home/amd/HF-MODELS/xr0/hf}
         REPLAY=${REPLAY:-10} ;;
+    xvla)
+        # python/xvla_libero.py: the official evaluator's absolute control, whole
+        # 30-step chunk replayed (docs/xvla.md#libero).
+        GGUF=${GGUF:-/home/amd/HF-MODELS/xvla-libero/xvla-libero.gguf}
+        STATS=
+        TOKENIZER=${TOKENIZER:-/home/amd/HF-MODELS/xvla-libero}
+        REPLAY=${REPLAY:-30} ;;
     lingbot)
         # python/lingbot_libero.py runs the closed loop in this process over
         # liblingbot_hip.so (make HIP_ARCH=gfx1151 liblingbot_hip.so). Both GGUFs
@@ -119,7 +128,7 @@ case "$ARCH" in
         STATS=
         TOKENIZER=
         REPLAY=16 ;;
-    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla, vla_adapter, xr0 or lingbot (got $ARCH)" >&2; exit 1 ;;
+    *) echo "ARCH must be gr00t_n1_7, smolvla, pi05, vla_jepa, turbovla, vla_adapter, xr0, xvla or lingbot (got $ARCH)" >&2; exit 1 ;;
 esac
 SUITE=${SUITE:-libero_object}
 N=${N_EPISODES:-20}
@@ -127,6 +136,18 @@ PORT=${PORT:-5555}
 OUT=${OUT:-$R/outputs/libero/${ARCH}_${SUITE}_$TAG}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+if [[ $ARCH == xvla ]]; then
+    export MUJOCO_GL=${MUJOCO_GL:-egl} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-egl}
+    export TOKENIZERS_PARALLELISM=false
+    [ -n "${CLIENT_THREADS:-}" ] && export OMP_NUM_THREADS=$CLIENT_THREADS MKL_NUM_THREADS=$CLIENT_THREADS
+    # shellcheck disable=SC2086
+    "$LIBERO_PY" python/xvla_libero.py --gguf "$GGUF" --tokenizer "$TOKENIZER" \
+        --suite "$SUITE" --task-ids ${TASK_IDS:-0 1 2 3 4 5 6 7 8 9} \
+        --n-episodes "$N" --replay "$REPLAY" --noise-seed "${NOISE_SEED:-0}" \
+        --output-dir "$OUT" --tag "$TAG" ${SERVER_ARGS:-}
+    exit
+fi
+
 if [[ $ARCH == xr0 ]]; then
     export MUJOCO_GL=${MUJOCO_GL:-egl} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-egl}
     export TOKENIZERS_PARALLELISM=false

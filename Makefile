@@ -32,7 +32,7 @@ HIPFLAGS := -std=c++17 -O3 -fPIC -MMD -MP -Wall -Isrc -Ikernels \
 LDLIBS := -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lm -pthread
 
 LIB_OBJ := src/gguf.o src/io.o src/engine.o src/smolvla.o src/pi05.o src/gr00t.o src/turbovla.o src/vla_adapter.o src/xr0.o \
-	src/lingbot_vla2.o kernels/vla_kernels.o kernels/vla_wmma.o
+	src/lingbot_vla2.o src/xvla.o kernels/vla_kernels.o kernels/vla_wmma.o
 
 # LingBot-VA (world-action model): its own graph family and kernels (kernels/wam.hip).
 WAM_OBJ := src/lingbot.o src/lingbot_vae.o src/lingbot_t5.o kernels/wam.o
@@ -106,7 +106,7 @@ test: vla-hip libvla_hip.so tests/test_kernels tests/test_wam_attn vla-oracle li
 	./tests/run_gate.sh
 	chmod +x tests/run_gate_pi05.sh tests/run_gate_gr00t.sh tests/run_gate_gr00t_sonic.sh tests/run_gate_vlajepa.sh \
 		tests/run_gate_turbovla.sh tests/run_gate_vla_adapter.sh tests/run_gate_xr0.sh tests/run_gate_xr1.sh \
-		tests/run_gate_lingbot_vla2.sh
+		tests/run_gate_lingbot_vla2.sh tests/run_gate_xvla.sh
 	./tests/run_gate_pi05.sh
 	./tests/run_gate_gr00t.sh
 	./tests/run_gate_gr00t_sonic.sh
@@ -116,6 +116,7 @@ test: vla-hip libvla_hip.so tests/test_kernels tests/test_wam_attn vla-oracle li
 	./tests/run_gate_xr0.sh
 	./tests/run_gate_xr1.sh
 	./tests/run_gate_lingbot_vla2.sh
+	./tests/run_gate_xvla.sh
 	./tests/test_wam_attn
 	chmod +x tests/run_gate_lingbot.sh tests/run_gate_lingbot_vae.sh tests/run_gate_lingbot_t5.sh
 	./tests/run_gate_lingbot.sh

@@ -1244,7 +1244,8 @@ static int attn_f32(const float *q, int q_ld, const float *k, int k_ld, const fl
                                                   S, g, scale, causal, zq, zk, zo, pv2)
 #define ATT3(DD) \
     if (qkl) ATT(DD, 16, 1); else if (tq == 16) ATT(DD, 16, 0); else ATT(DD, 8, 0)
-    if (head_dim == 48) ATT3(48);
+    if (head_dim == 32) ATT3(32);
+    else if (head_dim == 48) ATT3(48);
     else if (head_dim == 64) ATT3(64);
     else if (head_dim == 128) ATT3(128);
     else return -1;
@@ -1668,4 +1669,211 @@ __global__ void k_euler_bf16(float *x, const float *v, int64_t n, float dt) {
 
 extern "C" void vk_euler_bf16(float *x, const float *v, int64_t n, float dt, hipStream_t s) {
     k_euler_bf16<<<nblk(n, 256), 256, 0, s>>>(x, v, n, dt);
+}
+
+/* ---- X-VLA (Embodied.cpp models/xvla.cpp) ---- */
+
+__global__ void k_im2col_tok_bf16(const float *__restrict__ x, int H, int W, int C, int k,
+                                  int stride, int pad, int Ho, int Wo, uint16_t *__restrict__ out,
+                                  int Kp, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    const int64_t row = i / Kp;
+    const int col = (int)(i % Kp);
+    float val = 0.f;
+    if (col < k * k * C) {
+        const int c = col % C, kk = col / C, ky = kk / k, kx = kk % k;
+        const int ox = (int)(row % Wo), oy = (int)(row / Wo % Ho), v = (int)(row / ((int64_t)Wo * Ho));
+        const int iy = oy * stride - pad + ky, ix = ox * stride - pad + kx;
+        if (iy >= 0 && iy < H && ix >= 0 && ix < W)
+            val = x[(((int64_t)v * H + iy) * W + ix) * C + c];
+    }
+    out[i] = f2bf(val);
+}
+
+extern "C" void vk_im2col_tok_bf16(const float *x, int V, int H, int W, int C, int k, int stride,
+                                   int pad, int Ho, int Wo, uint16_t *out, int Kp, hipStream_t s) {
+    const int64_t n = (int64_t)V * Ho * Wo * Kp;
+    k_im2col_tok_bf16<<<nblk(n, 256), 256, 0, s>>>(x, H, W, C, k, stride, pad, Ho, Wo, out, Kp, n);
+}
+
+__global__ void k_dwconv3_res(const float *__restrict__ x, const float *__restrict__ w,
+                              const float *__restrict__ b, float *__restrict__ y, int H, int W,
+                              int C, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    const int c = (int)(i % C);
+    const int64_t p = i / C;
+    const int px = (int)(p % W), py = (int)(p / W % H);
+    const int64_t img = p / ((int64_t)W * H) * H * W;
+    float acc = 0.f;
+#pragma unroll
+    for (int ky = 0; ky < 3; ++ky) {
+        const int iy = py + ky - 1;
+        if (iy < 0 || iy >= H)
+            continue;
+#pragma unroll
+        for (int kx = 0; kx < 3; ++kx) {
+            const int ix = px + kx - 1;
+            if (ix >= 0 && ix < W)
+                acc += w[c * 9 + ky * 3 + kx] * x[(img + (int64_t)iy * W + ix) * C + c];
+        }
+    }
+    y[i] = x[i] + (acc + b[c]);
+}
+
+extern "C" void vk_dwconv3_res(const float *x, const float *w, const float *b, float *y, int V,
+                               int H, int W, int C, hipStream_t s) {
+    const int64_t n = (int64_t)V * H * W * C;
+    k_dwconv3_res<<<nblk(n, 256), 256, 0, s>>>(x, w, b, y, H, W, C, n);
+}
+
+__global__ void k_win_gather_bf16(const uint16_t *__restrict__ src, const int32_t *__restrict__ idx,
+                                  uint16_t *__restrict__ dst, int L, int lpad, int C, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    const int c = (int)(i % C);
+    const int64_t vr = i / C;
+    const int r = (int)(vr % lpad), v = (int)(vr / lpad);
+    const int t = idx[r];
+    dst[i] = t < 0 ? (uint16_t)0 : src[((int64_t)v * L + t) * C + c];
+}
+
+extern "C" void vk_win_gather_bf16(const uint16_t *src, const int32_t *idx, uint16_t *dst, int V,
+                                   int L, int lpad, int C, hipStream_t s) {
+    const int64_t n = (int64_t)V * lpad * C;
+    k_win_gather_bf16<<<nblk(n, 256), 256, 0, s>>>(src, idx, dst, L, lpad, C, n);
+}
+
+__global__ void k_win_scatter_add(const float *__restrict__ src, const int32_t *__restrict__ idx,
+                                  float *__restrict__ x, int L, int lpad, int C, int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    const int c = (int)(i % C);
+    const int64_t vr = i / C;
+    const int r = (int)(vr % lpad), v = (int)(vr / lpad);
+    const int t = idx[r];
+    if (t >= 0)
+        x[((int64_t)v * L + t) * C + c] += src[i];
+}
+
+extern "C" void vk_win_scatter_add(const float *src, const int32_t *idx, float *x, int V, int L,
+                                   int lpad, int C, hipStream_t s) {
+    const int64_t n = (int64_t)V * lpad * C;
+    k_win_scatter_add<<<nblk(n, 256), 256, 0, s>>>(src, idx, x, L, lpad, C, n);
+}
+
+/*
+ * One block per (group, view). Scores: thread (i = tid / 8, 4 keys from
+ * (tid % 8) * 4) sums over the L tokens in LDS tiles of 64; a lane per row
+ * normalizes; then every thread produces output channels of whole rows.
+ */
+__global__ void __launch_bounds__(256)
+k_chan_attn32(const float *__restrict__ qkv, int ld, uint16_t *__restrict__ out, int L, int C,
+              float scale) {
+    __shared__ float qs[64][33], ks[64][33], p[32][33];
+    const int g = blockIdx.x, v = blockIdx.y, tid = threadIdx.x;
+    const float *base = qkv + (int64_t)v * L * ld + g * 32;
+    const int i = tid / 8, j0 = (tid % 8) * 4;
+    float acc[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (int l0 = 0; l0 < L; l0 += 64) {
+        for (int e = tid; e < 64 * 32; e += 256) {
+            const int r = e / 32, d = e % 32, l = l0 + r;
+            qs[r][d] = l < L ? base[(int64_t)l * ld + d] : 0.f;
+            ks[r][d] = l < L ? base[(int64_t)l * ld + C + d] : 0.f;
+        }
+        __syncthreads();
+        for (int r = 0; r < 64; ++r) {
+            const float qv = qs[r][i];
+#pragma unroll
+            for (int jj = 0; jj < 4; ++jj)
+                acc[jj] += qv * ks[r][j0 + jj];
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int jj = 0; jj < 4; ++jj)
+        p[i][j0 + jj] = acc[jj] * scale;
+    __syncthreads();
+    if (tid < 32) {
+        float mx = -INFINITY, sum = 0.f;
+        for (int j = 0; j < 32; ++j)
+            mx = fmaxf(mx, p[tid][j]);
+        for (int j = 0; j < 32; ++j) {
+            const float e = expf(p[tid][j] - mx);
+            p[tid][j] = e;
+            sum += e;
+        }
+        const float inv = 1.0f / sum;
+        for (int j = 0; j < 32; ++j)
+            p[tid][j] *= inv;
+    }
+    __syncthreads();
+    for (int e = tid; e < L * 32; e += 256) {
+        const int l = e / 32, ii = e % 32;
+        const float *vr = base + (int64_t)l * ld + 2 * C;
+        float s = 0.f;
+#pragma unroll 8
+        for (int j = 0; j < 32; ++j)
+            s += p[ii][j] * vr[j];
+        out[((int64_t)v * L + l) * C + g * 32 + ii] = f2bf(s);
+    }
+}
+
+extern "C" void vk_chan_attn32(const float *qkv, int ld, uint16_t *out, int V, int L, int C,
+                               float scale, hipStream_t s) {
+    k_chan_attn32<<<dim3((unsigned)(C / 32), (unsigned)V), 256, 0, s>>>(qkv, ld, out, L, C, scale);
+}
+
+__global__ void k_xvla_feats(const float *__restrict__ x, const float *__restrict__ pe,
+                             const float *__restrict__ tmp, uint16_t *__restrict__ y, int P,
+                             int D) {
+    const int d = blockIdx.x * blockDim.x + threadIdx.x, v = blockIdx.y;
+    if (d >= D)
+        return;
+    const float *xv = x + (int64_t)v * P * D;
+    uint16_t *yv = y + (int64_t)v * (P + 1) * D;
+    const float inv = 1.0f / (float)P;
+    float sum = 0.f;
+    for (int p = 0; p < P; ++p) {
+        const float val = (xv[(int64_t)p * D + d] + pe[(int64_t)p * D + d]) + tmp[d];
+        sum += val * inv;
+        yv[(int64_t)(p + 1) * D + d] = f2bf(val);
+    }
+    yv[d] = f2bf(sum);
+}
+
+extern "C" void vk_xvla_feats(const float *x, const float *pe, const float *tmp, uint16_t *y,
+                              int V, int P, int D, hipStream_t s) {
+    k_xvla_feats<<<dim3((unsigned)((D + 255) / 256), (unsigned)V), 256, 0, s>>>(x, pe, tmp, y, P, D);
+}
+
+__global__ void k_xvla_tokens(const float *__restrict__ noise, const float *__restrict__ prev,
+                              const float *__restrict__ prop, const float *__restrict__ temb,
+                              float *__restrict__ y, int A, int Da, int Dp, int Dt, float t, int g0,
+                              int g1) {
+    const int W = Da + Dp + Dt;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= A * W)
+        return;
+    const int a = i / W, c = i % W;
+    float val;
+    if (c < Da)
+        val = c == g0 || c == g1 ? 0.f : noise[a * Da + c] * t + prev[a * Da + c] * (1.0f - t);
+    else if (c < Da + Dp)
+        val = prop[c - Da];
+    else
+        val = temb[c - Da - Dp];
+    y[i] = val;
+}
+
+extern "C" void vk_xvla_tokens(const float *noise, const float *prev, const float *prop,
+                               const float *temb, float *y, int A, int Da, int Dp, int Dt, float t,
+                               int g0, int g1, hipStream_t s) {
+    const int n = A * (Da + Dp + Dt);
+    k_xvla_tokens<<<nblk(n, 256), 256, 0, s>>>(noise, prev, prop, temb, y, A, Da, Dp, Dt, t, g0, g1);
 }

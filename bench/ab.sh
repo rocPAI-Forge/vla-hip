@@ -13,7 +13,7 @@
 #
 #   bench/ab.sh [-r ROUNDS] [-i IDLE] [-w WAIT] [-s SETS] [-o LOG] BIN [BIN2]
 #
-# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1,lingbot_vla2,
+# Defaults: 3 rounds, 15 s idle, no waiting, sets smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1,lingbot_vla2,xvla,
 # log in outputs/ab/<time>.log. Sets, comma-separated:
 #   smolvla      1 / 2 / 3 cameras (3: 48 tokens), BF16 and int8 expert; phases
 #   pi05         10 steps x 50 and x 10 actions at 50 tokens, x 10 at Thor's 13
@@ -31,6 +31,8 @@
 #   xr1          Xiaomi-Robotics-1, 3 views (257 tokens), BF16 and int8 DiT; phases
 #   lingbot_vla2 LingBot-VLA-V2 (RoboTwin), 3 views, 12 prompt ids (226 prefix rows), BF16
 #                and int8 expert; phases
+#   xvla         X-VLA (LIBERO, domain 3), 2 views, 50 prompt ids, BF16 and int8 action
+#                transformer; phases
 #   lingbot      LingBot-VA (not in the default sets), BF16 and FFN-int8: one lingbot-hip
 #                process beside each BIN (<dir of BIN>/lingbot-hip) runs 15 chunks to fill
 #                the KV cache, then 10 timed, each a predict (video 20 steps with CFG,
@@ -40,14 +42,14 @@
 # longer prompts tile the fixture's ids, the 13 tokens are Thor's. Model
 # files: VLA_GGUF (SmolVLA), PI05_GGUF, GR00T_GGUF, GR00T_SONIC_GGUF,
 # VLA_JEPA_GGUF, TURBOVLA_GGUF, VLA_ADAPTER_GGUF, XR0_GGUF, XR1_GGUF,
-# LINGBOT_VLA2_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
+# LINGBOT_VLA2_GGUF, XVLA_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
 # 48 tokens and the gr00t-sonic set rerun the work of a measurement elsewhere
 # (FlashRT, NVIDIA, VLA-HWBench, the PyTorch ROCm baseline):
 # docs/pi05-comparison.md, "Matching the work", says which and what still
 # differs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1,lingbot_vla2 LOG=
+R=3 IDLE=15 WAIT=0 SETS=smolvla,pi05,gr00t,vlajepa,turbovla,vla_adapter,xr0,xr1,lingbot_vla2,xvla LOG=
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 while getopts "r:i:w:s:o:h" o; do
     case $o in
@@ -75,6 +77,7 @@ VA=${VLA_ADAPTER_GGUF:-/home/amd/HF-MODELS/vla-adapter/vla-adapter-libero-object
 X0=${XR0_GGUF:-/home/amd/HF-MODELS/xr0/xr0.gguf}
 X1=${XR1_GGUF:-/home/amd/HF-MODELS/xr1/xr1.gguf}
 L2=${LINGBOT_VLA2_GGUF:-/home/amd/HF-MODELS/lingbot-vla2/lingbot-vla2.gguf}
+XV=${XVLA_GGUF:-/home/amd/HF-MODELS/xvla-libero/xvla-libero.gguf}
 IN=${AB_INPUTS:-.cache/ab_inputs}
 LOG=${LOG:-outputs/ab/$(date +%Y%m%d-%H%M%S).log}
 mkdir -p "$(dirname "$LOG")"
@@ -193,6 +196,10 @@ cases=(
     "lingbot_vla2_3v_i8|lingbot_vla2|$L2|tests/data/lingbot_vla2_gate/set00|$I8|g"
     "lingbot_vla2_3v_phase|lingbot_vla2|$L2|tests/data/lingbot_vla2_gate/set00||p"
     "lingbot_vla2_3v_i8_phase|lingbot_vla2|$L2|tests/data/lingbot_vla2_gate/set00|$I8|p"
+    "xvla_2v|xvla|$XV|tests/data/xvla_gate/front||g"
+    "xvla_2v_i8|xvla|$XV|tests/data/xvla_gate/front|$I8|g"
+    "xvla_2v_phase|xvla|$XV|tests/data/xvla_gate/front||p"
+    "xvla_2v_i8_phase|xvla|$XV|tests/data/xvla_gate/front|$I8|p"
     "lingbot_2v|lingbot|$LB|$LBS||l"
     "lingbot_2v_i8|lingbot|$LB|$LBS|$I8|l"
 )
