@@ -4,8 +4,8 @@ Chinese: [new-models-zh.md](new-models-zh.md). Written 2026-11-17, before any
 of the work; each section is updated when its model lands.
 
 Status (2026-12-03): `v0.4.0-rc1` carries TurboVLA, VLA-Adapter, XR0, XR1 and
-LingBot-VA (LingBot-VA was not in this plan). X-VLA is deferred to a later
-release and is not in v0.4.0. Where a model fell short of its plan, its
+LingBot-VA (LingBot-VA was not in this plan). X-VLA was deferred from
+v0.4.0-rc1 and landed on 2026-12-06 on branch `model/xvla`, after it. Where a model fell short of its plan, its
 section says so under **Status**.
 
 Five models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
@@ -218,8 +218,14 @@ Ledger: [docs/xr1.md](xr1.md).
 
 ## 5. X-VLA
 
-- **Status:** deferred to a later release, decided 2026-12-03. No code, gate or
-  ledger exists yet; the plan below stands for it.
+- **Status:** done on 2026-12-06 (after v0.4.0-rc1, deferred from it on
+  2026-12-03): engine `src/xvla.c`, gate against Embodied.cpp's `xvla-parity`
+  with F32 weights, ledger [docs/xvla.md](xvla.md), LIBERO client
+  `python/xvla_libero.py` with absolute control. All of it in BF16: the
+  arm lands 5e-4 to 8e-4 from the F32 reference, as far as Embodied.cpp's
+  own BF16 path. Short of the plan: int8 DiT is slower than BF16 (192.5 against
+  115.1 ms; no int8 GEMM for 262 rows), and Embodied.cpp's HIP build was not
+  timed.
 - **DaViT:** strided convs (k7 s4, then k3 s2 three times; im2col and GEMM),
   a depthwise 3x3 conv before every attention and FFN, window attention
   (window 12, windows as batch) alternating with channel attention: new
@@ -276,7 +282,7 @@ previous tag, and a `bench/ab.sh` session recorded in `docs/perf/history.csv`
 XR0, XR1 and LingBot-VA (a world-action model, outside the `vla_hip_*` API: its own
 `lingbot-hip` and `liblingbot_hip.so`); it ran all of those checks, and `tests/bitwise.sh`
 found the 52 outputs of v0.3.4's models bit for bit equal (README, Releases). X-VLA
-is not in it.
+is not in it; it came after, on `model/xvla`.
 
 ## Risks
 

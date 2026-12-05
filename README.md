@@ -21,7 +21,7 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 ## Releases
 
 - **v0.4.0-rc1** (pre-release, 2026-12-03): five new models in one checkpoint, each with its ledger and gate.
-  - [TurboVLA](docs/turbovla.md), [VLA-Adapter](docs/vla-adapter.md), [Xiaomi-Robotics-0](docs/xr0.md), [Xiaomi-Robotics-1](docs/xr1.md) and [LingBot-VLA-V2](docs/lingbot-vla2.md) behind the same `vla_hip_*` API (`engine.c` dispatches on `general.architecture`); [LingBot-VA](docs/lingbot-va.md), a world-action model on its own graph family (`lingbot-hip`, `liblingbot_hip.so`: transformer, VAE encoder and UMT5-XXL text encoder on the GPU, a Python closed loop, `python/lingbot_libero.py`).
+  - [TurboVLA](docs/turbovla.md), [VLA-Adapter](docs/vla-adapter.md), [Xiaomi-Robotics-0](docs/xr0.md), [Xiaomi-Robotics-1](docs/xr1.md), [LingBot-VLA-V2](docs/lingbot-vla2.md) and [X-VLA](docs/xvla.md) behind the same `vla_hip_*` API (`engine.c` dispatches on `general.architecture`); [LingBot-VA](docs/lingbot-va.md), a world-action model on its own graph family (`lingbot-hip`, `liblingbot_hip.so`: transformer, VAE encoder and UMT5-XXL text encoder on the GPU, a Python closed loop, `python/lingbot_libero.py`).
   - Checks: clean build and `make HIP_ARCH=gfx1151 test` pass (every model's gate, LingBot-VA's transformer, VAE and text-encoder gates, int8 paths included); `tests/bitwise.sh` against a build of v0.3.4: the 52 outputs of the models v0.3.4 had (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA) are bit for bit equal, the other 144 of the 196 are new models; a `bench/ab.sh` session of every set recorded in [docs/perf/history.csv](docs/perf/history.csv) (`v0.3.4-60-gc145642`, 109 rows; LingBot-VA 5.77 s BF16 and 5.33 s int8 per predict with the cache full).
   - LIBERO closed loops as in the table above (LingBot-VA on LIBERO-10: 389/400 BF16 and 382/400 int8 over two seeds against the published 98.5%); Xiaomi-Robotics-1 on RoboCasa. X-VLA is not in this checkpoint.
   - Not in rc1: a vla.cpp comparison for LingBot-VA (vla.cpp has no engine for it), CDNA ports, and any model the batch did not finish.
@@ -141,7 +141,9 @@ too (v0.4.0-rc1; their
 ledgers [docs/turbovla.md](docs/turbovla.md), [docs/vla-adapter.md](docs/vla-adapter.md),
 [docs/xr0.md](docs/xr0.md) and [docs/xr1.md](docs/xr1.md)). LingBot-VLA-V2
 (RoboTwin checkpoint, MoE action expert) passes its gate against the upstream
-PyTorch policy ([docs/lingbot-vla2.md](docs/lingbot-vla2.md)). LingBot-VA, a
+PyTorch policy ([docs/lingbot-vla2.md](docs/lingbot-vla2.md)). X-VLA (LIBERO
+checkpoint, DaViT vision, BART encoder, 24-block DiT) passes its gate against
+Embodied.cpp's CPU engine ([docs/xvla.md](docs/xvla.md)). LingBot-VA, a
 world-action model on its own graph family (transformer, VAE encoder and UMT5 text
 encoder on the GPU; `lingbot-hip`, `liblingbot_hip.so`), passes its gates and has a
 ledger of its own, [docs/lingbot-va.md](docs/lingbot-va.md): 5.8 s per predict with the
@@ -161,6 +163,7 @@ vla.cpp has no engine for it:
 | Xiaomi-Robotics-0 | 2 | 1174.7 ms | n/a | 84.5 ms | 78.5 ms | 13.9x / 15.0x | n/a |
 | Xiaomi-Robotics-1 | 3 | 3089.2 ms | n/a | 135.1 ms | 121.1 ms | 22.9x / 25.5x | n/a |
 | LingBot-VLA-V2 | 3 | 2964.9 ms | n/a | 356.6 ms | 305.5 ms | 8.3x / 9.7x | n/a |
+| X-VLA | 2 | 2120.8 ms | n/a | 115.1 ms | 192.5 ms | 18.4x / 11.0x | n/a |
 
 Xiaomi-Robotics-0's CPU column is Embodied.cpp's `xr0-parity` (vla.cpp has no
 XR0 model; no ROCm number). Median of 3 single predicts on the gate set,
@@ -176,6 +179,12 @@ precision (neither vla.cpp nor Embodied.cpp has it), `sample_actions` on 3
 views and 226 prefix rows, median of 3, 2026-12-05; vla-hip is session
 `outputs/ab/lingbot_vla2_ff05eb5.log`, int8 the action expert (see
 `docs/lingbot-vla2.md`).
+X-VLA's CPU column is Embodied.cpp's `xvla-parity` with its default BF16 weights
+(3061.1 ms with the F32 weights the gate scores against), median of 3 single
+predicts on the gate's front set, 2026-12-06, Embodied.cpp `156bed1`; vla-hip is
+session `outputs/ab/xvla_6a9ee74.log`. Its int8 DiT is slower than BF16: the
+DiT runs 262 rows, and vla-hip's int8 GEMM is the short-row kernel, so each GEMM
+runs as two calls that each stream the weights (`docs/xvla.md`).
 int8 is not implemented for TurboVLA and VLA-Adapter in vla-hip: their int8 cells
 are n/a because nothing was built or measured, not because the format or the
 hardware rules it out (the plan and each model's status are in
@@ -185,7 +194,7 @@ times come from the 2026-11-18 sessions (`bench/vlacpp.sh` on vla.cpp `47685d4`,
 phases not at all, and LM and head together for VLA-Adapter.
 
 vla-hip int8 is the opt-in `VLA_HIP_EXPERT_I8=1`: int8 action-expert weights
-for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7, VLA-JEPA, Xiaomi-Robotics-0 and Xiaomi-Robotics-1. vla.cpp
+for SmolVLA and pi0.5, int8 DiT weights for GR00T N1.7, VLA-JEPA, Xiaomi-Robotics-0, Xiaomi-Robotics-1 and X-VLA. vla.cpp
 ROCm is vla.cpp's own GPU backend (ggml-hip), the same vla.cpp commit built
 for gfx1151 with ROCm 7.2.1, on the same inputs; scored as the gate scores
 vla-hip, its actions miss cos 0.9999 against the CPU reference on GR00T N1.7
@@ -308,9 +317,9 @@ no same-harness column, and its reference is the checkpoint's own PyTorch code o
 | LingBot-VA | libero_10 | 97.25% | 95.5% | n/a | 98.5% |
 
 n/a in these tables means not measured, and each cell has its own reason:
-TurboVLA's and VLA-Adapter's int8 are not implemented (above); XR0's, XR1's and
-LingBot-VLA-V2's ROCm columns are not timed here (vla.cpp has no build of those models, and Embodied.cpp's
-HIP build of XR0 was not timed); LingBot-VA has no vla.cpp engine, and the released
+TurboVLA's and VLA-Adapter's int8 are not implemented (above); XR0's, XR1's,
+LingBot-VLA-V2's and X-VLA's ROCm columns are not timed here (vla.cpp has no build of those models, and Embodied.cpp's
+HIP builds of XR0 and X-VLA were not timed); LingBot-VA has no vla.cpp engine, and the released
 checkpoint is for LIBERO-10 only, so its other three suites are not run. A blank
 "vla.cpp published" cell means vla.cpp did not publish that suite.
 
@@ -353,6 +362,7 @@ on average, a noise draw by 1.6e-1: 80x and 59x.
 - Xiaomi-Robotics-0 ledger (latency against Embodied.cpp's CPU `xr0-parity`, roofline, gate, LIBERO): [docs/xr0.md](docs/xr0.md)
 - Xiaomi-Robotics-1 ledger (latency against its PyTorch model on the CPU, the 256-row GEMM cliff, roofline, gate, RoboCasa closed loop): [docs/xr1.md](docs/xr1.md)
 - LingBot-VLA-V2 ledger (latency against the upstream PyTorch policy on the CPU, the gate's noise floors, roofline; RoboTwin closed loop not run yet): [docs/lingbot-vla2.md](docs/lingbot-vla2.md)
+- X-VLA ledger (latency against Embodied.cpp's CPU `xvla-parity`, the gate's noise floor, why int8 is slower at 262 rows, roofline, LIBERO): [docs/xvla.md](docs/xvla.md)
 - LingBot-VA, the first world-action model (the transformer, VAE encoder and UMT5 text encoder on the GPU: 5.8 s per predict with the cache full, 5.3 s with int8 FFN, against 41 to 45 s for the PyTorch reference on CPU; LIBERO-10 389/400 over two seeds in BF16, 382/400 in int8; no vla.cpp support, so no vla.cpp rows): [docs/lingbot-va.md](docs/lingbot-va.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)

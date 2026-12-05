@@ -20,7 +20,9 @@ GGUF. Do not vendor ggml or chase a multi-backend runtime here.
   reference is the checkpoint's own PyTorch model, `tools/xr1_reference.py`), and
   LingBot-VLA-V2 (`lingbot_vla_v2`, `src/lingbot_vla2.c`; neither project has it:
   our converter `tools/convert_lingbot_vla2_to_gguf.py` as for XR1, the reference
-  the upstream PyTorch policy in bf16, `tools/lingbot_vla2_reference.py`). Same
+  the upstream PyTorch policy in bf16, `tools/lingbot_vla2_reference.py`), and
+  X-VLA (`xvla`, `src/xvla.c`, `2toINF/X-VLA-Libero` through Embodied.cpp's
+  converter; Embodied.cpp's `xvla-parity` with F32 weights is the reference). Same
   `vla_hip_*` API; `engine.c` dispatches on `general.architecture`. LingBot-VA
   (`lingbot_va`, a world-action model) is not in that API: it has its own graph
   family (`src/lingbot.c`, `src/lingbot_vae.c`, `src/lingbot_t5.c`,
@@ -31,8 +33,8 @@ GGUF. Do not vendor ggml or chase a multi-backend runtime here.
 - **Weights:** consume vla.cpp / `vrfai` GGUF, or, where vla.cpp has none, the
   GGUF Embodied.cpp's converter writes. Do not invent a parallel format.
 - **Numeric gate:** action cosine and `max|delta|` against `vla-cli` CPU on the
-  same image, text, state, and seed. XR0 is scored the same way against
-  Embodied.cpp's `xr0-parity`.
+  same image, text, state, and seed. XR0 and X-VLA are scored the same way
+  against Embodied.cpp's `xr0-parity` and `xvla-parity`.
 - **WAM:** a second graph family (LingBot-VA). Do not share kernels with VLA.
 
 ## Build
@@ -59,17 +61,19 @@ by side of 0.5, graph == eager bitwise) passing, and likewise
 Embodied.cpp's CPU) and `tests/run_gate_xr1.sh` (XR1: 8 input sets, BF16 and
 int8 DiT, against its PyTorch model on the CPU), `tests/run_gate_lingbot_vla2.sh`
 (LingBot-VLA-V2: 8 input sets, BF16 and int8 expert, all 14 joints by value
-against the upstream policy in bf16, graph == eager bitwise), and for LingBot-VA
+against the upstream policy in bf16, graph == eager bitwise), `tests/run_gate_xvla.sh`
+(X-VLA: 8 input sets, BF16 and int8 DiT, the 10 real dims against
+Embodied.cpp's CPU with F32 weights, graph == eager bitwise), and for LingBot-VA
 `tests/run_gate_lingbot.sh` (8 recorded sessions, BF16 and int8 FFN, arm distance as a
 fraction of a noise draw's, gripper by sign), `tests/test_wam_attn`,
 `tests/run_gate_lingbot_vae.sh` and `tests/run_gate_lingbot_t5.sh`. Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
 GR00T N1.7 and VLA-JEPA in `docs/roofline.md`, TurboVLA, VLA-Adapter and XR0
-in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`, `docs/lingbot-vla2.md`, LingBot-VA in
+in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`, `docs/lingbot-vla2.md`, `docs/xvla.md`, LingBot-VA in
 `docs/lingbot-va.md`.
 
 GR00T N1.7's GEAR-SONIC checkpoint (its gate `tests/run_gate_gr00t_sonic.sh`, in `make test` when its GGUF exists; scripts; Isaac-GR00T policy server) is documented on its own in `docs/gr00t-sonic.md`.
 
-A change claimed bitwise must give the same outputs (116 as of LingBot-VLA-V2, 212 with LingBot-VA's eight recorded sessions; a model whose GGUF is missing is skipped on both sides) as the build before it
+A change claimed bitwise must give the same outputs (132 as of X-VLA, 228 with LingBot-VA's eight recorded sessions; a model whose GGUF is missing is skipped on both sides) as the build before it
 (`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
 on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
 as old, and as far from old as from vla.cpp. Latencies for the ledgers come
@@ -149,7 +153,7 @@ against a build of the previous tag, and a `bench/ab.sh` session recorded in
   within the project's fidelity bar over speculative speed-ups.
 - Default path is BF16. Opt-in `VLA_HIP_EXPERT_I8=1` is W8A16 on the
   action-expert GEMM weights only (pi0.5, SmolVLA, the DiTs of GR00T N1.7, VLA-JEPA,
-  XR0 and XR1; activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
+  XR0, XR1 and X-VLA; activations stay BF16); see `docs/pi05.md`, `docs/smolvla.md`,
   `docs/roofline.md`. That is not FoldQuant or BitVLA.
 - FoldQuant integer sites and BitVLA ternary kernels remain out of scope for
   v0.
