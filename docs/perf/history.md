@@ -36,6 +36,7 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-11-27 | `v0.3.4-47-gf7eb76c` | 7.2.1 | 3 | `outputs/ab/lingbot-20261127-b.log` |
 | 2026-11-28 | `v0.3.4-52-gbad11d1-dirty` | 7.2.1 | 3 | `outputs/ab/lingbot-20261128.log` |
 | 2026-12-03 | `v0.3.4-60-gc145642` | 7.2.1 | 3 | `outputs/ab/rc1-20261203.log` |
+| 2026-12-05 | `v0.4.0-rc1-3-gff05eb5` | 7.2.1 | 3 | `outputs/ab/lingbot_vla2_ff05eb5.log` |
 
 ## SmolVLA
 
@@ -297,3 +298,23 @@ Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
 |----------|-----------|------:|------:|------:|------:|-------:|
 | 2 views, 128 tokens, 20 steps x 16 | bf16 | 11189.70 | 6652.00 | 5790.50 | 5766.50 | -0.4% |
 | 2 views, 128 tokens, 20 steps x 16 | int8 | 10864.40 | 6215.20 | 5341.40 | 5332.90 | -0.2% |
+
+## LingBot-VLA-V2
+
+| workload | precision | 2026-12-05 v0.4.0-rc1-3-gff05eb5 | change |
+|----------|-----------|------:|-------:|
+| 3 views, 12 tokens, 10 steps x 50 | bf16 | 356.60 |  |
+| 3 views, 12 tokens, 10 steps x 50 | int8 | 305.49 |  |
+
+vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
+
+| workload | engine | metric | value | date | vla.cpp | method |
+|----------|--------|--------|------:|------|---------|--------|
+| 3 views, 12 tokens, 10 steps x 50 | pytorch-cpu | mean | 2964.9 | 2026-12-05 | `ff05eb5` | tools/lingbot_vla2_reference.py time: upstream policy in bf16, sample_actions only, 16 threads, median of 3 after a warmup |
+
+Phases, 2026-12-05 v0.4.0-rc1-3-gff05eb5 (eager, events at the phase boundaries):
+
+| workload | precision | vision | prefix | denoise |
+|----------|-----------|-------:|-------:|--------:|
+| 3 views, 12 tokens, 10 steps x 50 | bf16 | 21.86 | 64.35 | 261.82 |
+| 3 views, 12 tokens, 10 steps x 50 | int8 | 22.02 | 64.71 | 207.78 |

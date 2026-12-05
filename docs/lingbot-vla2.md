@@ -1,0 +1,120 @@
+# LingBot-VLA-V2 (RoboTwin, 3 views, 256 px, 226 prefix rows, 50 actions, 10 steps): 356.6 ms measured, 217.7 ms floor
+
+LingBot-VLA-V2 (`robbyant/lingbot-vla-v2-6b`, revision `11c703bf`; code
+`Robbyant/lingbot-vla-v2`, Apache-2.0; arch `lingbot_vla_v2`) is a
+Qwen3-VL-4B backbone with a 36-layer action expert that attends every LM
+layer's K / V jointly with its own rows, the pi0 layout with a mixture of
+experts. The prefix is three 256 px views (64 merged tokens each, between
+vision start / end), the chat-templated prompt and 16 learned query rows. The
+expert runs over 51 rows (the state, then 50 actions): adaRMS norms
+conditioned on the flow time, attention with q / k / v biases and the LM's
+interleaved M-RoPE, and a sigmoid-routed MoE (32 experts of width 512, top 4,
+scale 4.0) plus a shared expert of width 704 in every layer. Ten Euler steps
+from t = 1 in bf16 give a 50 x 55 chunk; the RoboTwin layout reads 14 joints
+from it (two arms of 6 joints plus a gripper), normalised with
+`bounds_99_woclip` quantiles. The engine is `src/lingbot_vla2.c`: XR0's
+vision and LM math (`src/xr0.c`), the routed experts dense (one gate | up GEMM
+over all 32, one down GEMM over the concatenated expert columns, routing
+weight 0 for unselected experts), the adaRMS modulation and the time half of
+the action-time MLP baked per step at load.
+
+Neither vla.cpp nor Embodied.cpp has LingBot-VLA-V2 (Embodied.cpp covers
+LingBot-VA, the world-action model, only). As for Xiaomi-Robotics-1 the
+converter is ours, `tools/convert_lingbot_vla2_to_gguf.py` (our `lingbot_vla_v2.*`
+keys and `vlm.*` / `expert.*` / `action.*` / `query.*` tensors; the vision
+tower through llama.cpp's own mmproj converter), and the numeric reference is
+the upstream PyTorch policy, `tools/lingbot_vla2_reference.py`: the RoboTwin
+config, bf16 weights as the deployment server holds them, the server's own
+`_prepare_model_input` and `FlowMatchingV2.sample_actions` with explicit
+noise, on the CPU (eager attention; the fused MoE kernel replaced by a plain
+sum over the selected experts). `lingbot-vla2.gguf` 11.68 GB plus
+`lingbot-vla2-mmproj.gguf` 0.84 GB. The training-only depth / DINO alignment
+heads and the teacher checkpoints are not converted.
+
+## Gate
+
+`tests/run_gate_lingbot_vla2.sh`, 8 input sets (`tests/data/lingbot_vla2_gate/set00`
+to `set07`, written by `tests/gen_lingbot_vla2_gate.py` from the reference's
+`gen-many`): three 256 px views (real photos, not RoboTwin frames), a RoboTwin
+task prompt, a raw 14-joint state inside the q01..q99 bounds, fixed noise. All
+14 joints of the decoded 50 x 14 chunk, grippers included, are compared by
+value on every row: BF16 cosine >= 0.999 and max|delta| <= 0.3, the int8
+expert (`VLA_HIP_EXPERT_I8=1`) cosine >= 0.998 and max|delta| <= 0.4; graph
+and eager must agree bitwise on every set.
+
+The bars are loose next to the other models' because the reference itself is
+bf16 through ten Euler steps, each of which rounds t, dt and x_t to bf16. Two
+floors were measured on the same sets with the reference: the policy with only
+its action expert in fp32 (`rerun-f32`, `ref32.f32`), and the policy from
+another initial noise (`noise-draw`, `refn1.f32`, seed 1000 + set):
+
+| set | vla-hip BF16 cos / max / mean\|delta\| | vla-hip int8 | fp32 expert | noise draw |
+|-----|-----:|-----:|-----:|-----:|
+| set00 | 0.99996 / 0.032 / 0.0047 | 0.99994 / 0.044 / 0.0056 | 0.99845 / 0.223 / 0.0285 | 0.90066 / 1.65 / 0.254 |
+| set01 | 0.99997 / 0.045 / 0.0042 | 0.99995 / 0.052 / 0.0054 | 0.99885 / 0.237 / 0.0260 | 0.89054 / 1.54 / 0.283 |
+| set02 | 0.99995 / 0.034 / 0.0055 | 0.99995 / 0.048 / 0.0055 | 0.99903 / 0.176 / 0.0253 | 0.78415 / 2.04 / 0.385 |
+| set03 | 0.99994 / 0.052 / 0.0055 | 0.99991 / 0.109 / 0.0061 | 0.99674 / 0.625 / 0.0384 | 0.89168 / 2.29 / 0.262 |
+| set04 | 0.99993 / 0.080 / 0.0067 | 0.99990 / 0.088 / 0.0077 | 0.99445 / 0.711 / 0.0490 | 0.91484 / 1.63 / 0.237 |
+| set05 | 0.99966 / 0.217 / 0.0208 | 0.99850 / 0.284 / 0.0468 | 0.99462 / 0.555 / 0.0783 | 0.41633 / 2.96 / 0.929 |
+| set06 | 0.99953 / 0.178 / 0.0152 | 0.99951 / 0.182 / 0.0149 | 0.99622 / 0.311 / 0.0450 | 0.84564 / 2.11 / 0.315 |
+| set07 | 0.99994 / 0.070 / 0.0051 | 0.99992 / 0.057 / 0.0062 | 0.99893 / 0.148 / 0.0248 | 0.89595 / 1.73 / 0.251 |
+
+vla-hip in BF16 lands 3 to 10 times closer to the bf16 reference than the
+reference's own fp32 expert does, and 30 to 60 times closer than a noise draw
+(mean|delta|); int8 adds little except on set05, the set where a noise draw
+moves the chunk most. On 2026-12-05 the gate passed in all 16 runs with graph
+equal to eager.
+
+`tests/bitwise.sh` runs the 8 sets in BF16 and int8 (16 outputs); against the
+build before LingBot-VLA-V2 (`2082a03`), the 84 earlier outputs stayed bitwise
+(XR0 skipped on both sides: its GGUF was not on the machine).
+
+## Against the PyTorch reference
+
+Gate set `set00`, 3 views, 12 prompt tokens (226 prefix rows), 50 actions, 10
+steps. No other engine runs LingBot-VLA-V2 here, so the CPU column is the
+upstream policy itself in bf16, the deployment precision: `sample_actions`
+only (the server's preprocessing excluded), 16 threads, median of 3 after a
+warmup, 2026-12-05 (`tools/lingbot_vla2_reference.py time`). There is no
+ROCm column. vla-hip's numbers are p50s of 30 HIP-graph replays from
+`bench/ab.sh -s lingbot_vla2` (median of 3 runs, 15 s idle), session
+`outputs/ab/lingbot_vla2_ff05eb5.log` (`v0.4.0-rc1-3-gff05eb5`).
+
+| engine | latency | vs vla-hip BF16 |
+|--------|--------:|----------------:|
+| PyTorch CPU bf16 | 2964.9 ms | 8.3x |
+| vla-hip BF16 | 356.60 ms (p95 358.50) | 1.0x |
+| vla-hip int8 expert | 305.49 ms (p95 309.71) | 1.17x |
+
+vla-hip's eager phase split, events at the boundaries:
+
+| phase | BF16 | int8 expert |
+|-------|-----:|------------:|
+| vision | 21.86 | 22.02 |
+| LM (prefix) | 64.35 | 64.71 |
+| expert (denoise) | 261.82 | 207.78 |
+
+int8 is the expert's attention, routed and shared expert GEMMs; the router,
+the action projections and the LM stay BF16. Recorded in `docs/perf/history.csv`.
+
+## Roofline
+
+`bench/roofline/roofline.py` on the GGUF (`--views 3`: 226 prefix rows):
+floor 217.66 ms, vision 11.77, prefix 38.30, denoise 167.59; measured 21.86,
+64.35 and 261.82 ms, 61% of the floor end to end. The denoise is the routed
+experts: every step streams the 32 experts' 2.7 GB over its 36 layers (87.5 +
+41.4 ms of the 167.6 ms floor, the gate | up and down GEMMs at 51 rows). Running
+only the selected experts would not shrink that: 51 rows times top 4 is 204
+picks over 32 experts, so nearly every expert is read each layer anyway, and
+the dense GEMMs are memory-bound, not compute-bound. The int8 expert halves the
+bytes (denoise 261.8 -> 207.8 ms); the rest of the gap is GEMM efficiency at
+51 rows, about 64% of the DRAM ceiling.
+
+## Not done
+
+- RoboTwin closed loop: the first validation target, not run yet (the RoboTwin
+  simulator and its client are not set up on this machine).
+- The gate's views are real photos at 256 px, not RoboTwin frames; the noise
+  floor above is on the same inputs.
+- The reference is bf16, the deployment precision; an f32 policy run (25 GB
+  of weights) does not fit next to the CPU engine here.

@@ -17,7 +17,10 @@ GGUF. Do not vendor ggml or chase a multi-backend runtime here.
   TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 (`xr0`, `src/xr0.c`; where
   vla.cpp has no oracle, Embodied.cpp's `xr0-parity` is the reference), and
   Xiaomi-Robotics-1 (`xr1`, the same `src/xr0.c`; neither project has it, the
-  reference is the checkpoint's own PyTorch model, `tools/xr1_reference.py`). Same
+  reference is the checkpoint's own PyTorch model, `tools/xr1_reference.py`), and
+  LingBot-VLA-V2 (`lingbot_vla_v2`, `src/lingbot_vla2.c`; neither project has it:
+  our converter `tools/convert_lingbot_vla2_to_gguf.py` as for XR1, the reference
+  the upstream PyTorch policy in bf16, `tools/lingbot_vla2_reference.py`). Same
   `vla_hip_*` API; `engine.c` dispatches on `general.architecture`. LingBot-VA
   (`lingbot_va`, a world-action model) is not in that API: it has its own graph
   family (`src/lingbot.c`, `src/lingbot_vae.c`, `src/lingbot_t5.c`,
@@ -54,17 +57,19 @@ by side of 0.5, graph == eager bitwise) passing, and likewise
 `tests/run_gate_turbovla.sh`, `tests/run_gate_vla_adapter.sh` and
 `tests/run_gate_xr0.sh` (XR0: 8 input sets, BF16 and int8 DiT, against
 Embodied.cpp's CPU) and `tests/run_gate_xr1.sh` (XR1: 8 input sets, BF16 and
-int8 DiT, against its PyTorch model on the CPU), and for LingBot-VA
+int8 DiT, against its PyTorch model on the CPU), `tests/run_gate_lingbot_vla2.sh`
+(LingBot-VLA-V2: 8 input sets, BF16 and int8 expert, all 14 joints by value
+against the upstream policy in bf16, graph == eager bitwise), and for LingBot-VA
 `tests/run_gate_lingbot.sh` (8 recorded sessions, BF16 and int8 FFN, arm distance as a
 fraction of a noise draw's, gripper by sign), `tests/test_wam_attn`,
 `tests/run_gate_lingbot_vae.sh` and `tests/run_gate_lingbot_t5.sh`. Performance ledgers: `docs/smolvla.md`, `docs/pi05.md`,
 GR00T N1.7 and VLA-JEPA in `docs/roofline.md`, TurboVLA, VLA-Adapter and XR0
-in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`, LingBot-VA in
+in `docs/turbovla.md`, `docs/vla-adapter.md`, `docs/xr0.md`, `docs/xr1.md`, `docs/lingbot-vla2.md`, LingBot-VA in
 `docs/lingbot-va.md`.
 
 GR00T N1.7's GEAR-SONIC checkpoint (its gate `tests/run_gate_gr00t_sonic.sh`, in `make test` when its GGUF exists; scripts; Isaac-GR00T policy server) is documented on its own in `docs/gr00t-sonic.md`.
 
-A change claimed bitwise must give the same outputs (100 as of XR1, 196 with LingBot-VA's eight recorded sessions) as the build before it
+A change claimed bitwise must give the same outputs (116 as of LingBot-VLA-V2, 212 with LingBot-VA's eight recorded sessions; a model whose GGUF is missing is skipped on both sides) as the build before it
 (`tests/bitwise.sh OUT REF`). One that is not also needs the noise-floor check
 on recorded LIBERO requests (`bench/noise_floor.py`): new as far from vla.cpp
 as old, and as far from old as from vla.cpp. Latencies for the ledgers come
