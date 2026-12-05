@@ -20,7 +20,8 @@ for d in tests/data/*/; do
     d=${d%/}
     name=$(basename "$d")
     [[ "$name" == pi05* || "$name" == gr00t* || "$name" == vlajepa* \
-       || "$name" == turbovla* || "$name" == vla_adapter* || "$name" == xr0* || "$name" == xr1* ]] && continue
+       || "$name" == turbovla* || "$name" == vla_adapter* || "$name" == xr0* || "$name" == xr1* \
+       || "$name" == lingbot_vla2* ]] && continue
     if [[ $REGEN == 1 ]]; then
         ./vla-oracle --gguf "$M" --inputs "$d" --out "$d/ref.f32" >/dev/null
     fi
