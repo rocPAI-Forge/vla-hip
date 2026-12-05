@@ -58,7 +58,7 @@ The DiT's attention runs on `vk_flash_attn` (fp16 q / k / v on WMMA, f32
 softmax). On the 8 sets it lands at the same distance as the f32 kernel
 (worst 4.9e-3 against 4.7e-3, arm 4.8e-4 to 8.2e-4 against 5.1e-4 to 8.6e-4)
 and saves 7.7 ms (`bench/ab.sh` p50 122.71 ms on `7912bff`, the first
-measurement, to 115.05; both sessions in `docs/perf/history.csv`);
+measurement, the tree of `691fce6`, to 115.05; both sessions in `docs/perf/history.csv`);
 `VLA_HIP_ATTN_F32=1` selects the f32 kernel, which passes
 the gate too.
 
@@ -71,7 +71,8 @@ column. The CPU numbers are one `xvla-parity` predict each (8 threads, its
 (`tests/gen_xvla_gate.py --ref GGUF --time front`). vla-hip's numbers are
 p50s of 30 HIP-graph replays from `bench/ab.sh` (median of 3 runs, 15 s
 idle), session `outputs/ab/xvla_6a9ee74.log` on 2026-12-06 (`6a9ee74`, the
-tree of `360a0bc` before the branch was rebased).
+tree of `b7d9787` before the branch was rebased onto LingBot-VLA-V2's; the
+engine is unchanged since).
 
 | engine | latency | vs vla-hip BF16 |
 |--------|--------:|----------------:|
