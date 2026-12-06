@@ -13,7 +13,10 @@ Setup (see docs/lingbot-vla2.md#robotwin):
   - the LingBot-VLA-V2 post-trained GGUF (LINGBOT_VLA2_GGUF) and its mmproj.
 
     ROBOTWIN_DIR=/path/to/RoboTwin python python/lingbot_robotwin.py \\
-        [--task beat_block_hammer] [--seeds 0-9] [--out DIR]
+        [--task beat_block_hammer] [--seeds 0-9] [--out DIR] [--video] [--denoise hip]
+
+--denoise runs OIDN 2.5.1 (OIDN_DIR; python/oidn_denoise.py) on the camera frames, on the
+AMD GPU: sapien's own denoiser needs CUDA and fails here.
 
 Differences from the upstream client, all stated in docs/lingbot-vla2.md:
   - images are resized as the server resizes them (torch bilinear with
@@ -79,6 +82,13 @@ def build_args(robotwin, task_name):
     return args
 
 
+def cam_rgb(obs, den):
+    """The head, left-wrist and right-wrist RGB frames of an observation, denoised if ``den`` is given."""
+    o = obs["observation"]
+    frames = [o["head_camera"]["rgb"], o["left_camera"]["rgb"], o["right_camera"]["rgb"]]
+    return [den(f) for f in frames] if den else frames
+
+
 class Video:
     """Side-by-side head | left wrist | right wrist frames, one per simulator step, to an mp4."""
 
@@ -92,9 +102,8 @@ class Video:
              "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", "-", "-pix_fmt", "yuv420p",
              "-vcodec", "libx264", "-crf", "23", str(path)], stdin=subprocess.PIPE)
 
-    def add(self, obs):
-        o = obs["observation"]
-        frame = np.concatenate([o["head_camera"]["rgb"], o["left_camera"]["rgb"], o["right_camera"]["rgb"]], axis=1)
+    def add(self, frames):
+        frame = np.concatenate(frames, axis=1)
         if self.proc is None:
             self.proc = self._open(frame.shape[1], frame.shape[0])
         self.proc.stdin.write(np.ascontiguousarray(frame, np.uint8).tobytes())
@@ -105,7 +114,7 @@ class Video:
             self.proc.wait()
 
 
-def run_episode(robotwin, model, tok, task_name, seed, out_dir, video=False):
+def run_episode(robotwin, model, tok, task_name, seed, out_dir, video=False, den=None):
     from script.eval_policy import class_decorator
     from description.utils.generate_episode_instructions import generate_episode_descriptions
     from PIL import Image
@@ -128,11 +137,10 @@ def run_episode(robotwin, model, tok, task_name, seed, out_dir, video=False):
     chunk = 0
     vid = Video(out_dir / f"{task_name}_s{seed}.mp4") if video else None
     if vid is not None:
-        vid.add(env.get_obs())
+        vid.add(cam_rgb(env.get_obs(), den))
     while env.take_action_cnt < env.step_lim and not env.eval_success:
         obs = env.get_obs()
-        o = obs["observation"]
-        images = [view(o["head_camera"]["rgb"]), view(o["left_camera"]["rgb"]), view(o["right_camera"]["rgb"])]
+        images = [view(f) for f in cam_rgb(obs, den)]
         state = np.asarray(obs["joint_action"]["vector"], np.float32)
         noise = rng.standard_normal((model.chunk, NOISE_DIM)).astype(np.float32)
 
@@ -146,14 +154,14 @@ def run_episode(robotwin, model, tok, task_name, seed, out_dir, video=False):
         for a in act:
             env.take_action(a.astype(np.float64), action_type="qpos")
             if vid is not None:
-                vid.add(env.get_obs())
+                vid.add(cam_rgb(env.get_obs(), den))
             if env.eval_success or env.take_action_cnt >= env.step_lim:
                 break
         chunk += 1
 
     if vid is not None:
         vid.close()
-    final = env.get_obs()["observation"]["head_camera"]["rgb"]
+    final = cam_rgb(env.get_obs(), den)[0]
     Image.fromarray(final).save(out_dir / f"head_final_t{env.take_action_cnt:03d}.png")
     np.savez(out_dir / "chunks.npz", states=np.stack(states), actions=np.stack(actions))
     result = dict(task=task_name, seed=seed, text=text, steps=env.take_action_cnt, step_lim=env.step_lim,
@@ -174,6 +182,9 @@ def main():
     ap.add_argument("--task", default="beat_block_hammer")
     ap.add_argument("--seeds", default="0")
     ap.add_argument("--out", default=str(HERE.parent / "outputs" / "robotwin"))
+    ap.add_argument("--denoise", choices=["none", "hip", "cpu"], default="none",
+                    help="OIDN 2.5.1 (OIDN_DIR) on every camera frame, before the policy and the video; "
+                         "sapien's own denoiser needs CUDA, so the frames are otherwise the raw 32 spp render")
     ap.add_argument("--video", action="store_true", help="record every step (head | left | right) to an mp4")
     args = ap.parse_args()
 
@@ -193,10 +204,14 @@ def main():
     model = vla_hip.Model(gguf, max_views=3)
     assert model.action_dim == 14 and model.image_side == SIDE, (model.action_dim, model.image_side)
 
+    den = None
+    if args.denoise != "none":
+        from oidn_denoise import Denoiser
+        den = Denoiser(args.denoise)
     results = []
     for seed in parse_seeds(args.seeds):
         out_dir = Path(args.out) / f"{args.task}_s{seed}"
-        r = run_episode(robotwin, model, tok, args.task, seed, out_dir, video=args.video)
+        r = run_episode(robotwin, model, tok, args.task, seed, out_dir, video=args.video, den=den)
         results.append(r)
         print(f"RESULT {r}", flush=True)
     n_ok = sum(r["success"] for r in results)

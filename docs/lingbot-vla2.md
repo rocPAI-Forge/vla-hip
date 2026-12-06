@@ -140,8 +140,9 @@ mplib 0.2.1, torch 2.4.1 CPU, transformers 4.57.1 for the tokenizer).
 
 | checkpoint | task | seeds | success | steps (limit 400) | median predict per 50-step chunk |
 |------------|------|------:|--------:|------------------:|---------------------------------:|
-| post-trained | `beat_block_hammer` | 0-9 | 10/10 | 105 to 117 | 344 to 347 ms |
-| foundation | `beat_block_hammer` | 0 | 0/1 | 400 | 344 ms |
+| post-trained, raw frames | `beat_block_hammer` | 0-9 | 10/10 | 105 to 117 | 344 to 347 ms |
+| post-trained, OIDN 2.5.1 on HIP (`--denoise hip`) | `beat_block_hammer` | 0-9 | 10/10 | 106 to 115 | 344 to 354 ms |
+| foundation, raw frames | `beat_block_hammer` | 0 | 0/1 | 400 | 344 ms |
 
 The clean config (`demo_clean`, no domain randomisation), BF16, one predict per
 chunk, 3 views of 256 px, the HIP graph on. Success is RoboTwin's own
@@ -150,9 +151,32 @@ target point and the two in contact. Seed 0 was run twice with the same
 result. Both checkpoints run the same loop; the foundation run is one episode.
 
 Video: `python/lingbot_robotwin.py --seeds 0 --video` writes one mp4 per episode
-(head | left wrist | right wrist, every simulator step, 10 fps, H.264). The
-frames are the unfiltered noisy renders described in the caveats; the sim's
-denoiser does not run on this machine.
+(head | left wrist | right wrist, every simulator step, 10 fps, H.264). Without
+`--denoise` the frames are the raw 32 spp renders and look grainy (the
+caveats say why). With `--denoise hip` they are clean.
+
+Denoising: sapien 3.0.0b1 cannot denoise on this machine, and a newer OIDN
+cannot be swapped in. Its `libsvulkan2.so` calls `oidnNewCUDADevice` itself and
+hands OIDN Vulkan memory through a statically linked CUDA runtime, so the
+bundled OIDN 2.0.1 (CPU and CUDA devices only) fails with
+`cudaErrorInsufficientDriver`. OIDN 2.5.1's Linux release has a HIP device and
+finds the Radeon 8060S (gfx1151); `python/oidn_denoise.py` drives it through
+the C API and `--denoise hip` (or `cpu`) applies it to each camera frame after
+the render, before the policy and the video see it (about 2 ms per 240 x 320
+frame on HIP, 10 ms on the CPU, the same output on a synthetic check). It runs on
+the colour image alone; the renderer's own call also gives OIDN albedo and
+normal buffers, so the result is close to upstream's input, not equal to it.
+
+```bash
+curl -L -O https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz
+tar xzf oidn-2.5.1.x86_64.linux.tar.gz
+O=$PWD/oidn-2.5.1.x86_64.linux
+ROBOTWIN_DIR=... OIDN_DIR=$O LD_LIBRARY_PATH=$O/lib:/opt/rocm/lib \
+    python python/lingbot_robotwin.py --seeds 0 --video --denoise hip
+```
+
+The renderer still logs its own `CUDA Error` lines; they are the failed
+built-in denoiser, not this one.
 
 The prompt is the ChatML user turn of the task text. Its tokens equal the
 upstream tokenizer's on the 8 gate sets (9 to 18 tokens each, no padding).
@@ -162,10 +186,12 @@ not its samples.
 
 What this is not, and where it differs from upstream:
 
-- Frames are unfiltered. RoboTwin's ray tracer uses the OIDN denoiser, which
-  needs CUDA; here it fails (`cudaErrorInsufficientDriver`) and the frames stay
-  noisy at 32 samples per pixel. The policy still succeeds 10 of 10, but its
-  inputs are not the ones upstream sees; this is not measured.
+- Frames are not the renderer's own denoised output. RoboTwin's ray tracer
+  uses the OIDN denoiser through CUDA; here that fails and the raw frames are
+  noisy at 32 samples per pixel. The policy succeeds 10 of 10 on those raw
+  frames and 10 of 10 on frames denoised after the render with OIDN 2.5.1 on
+  HIP (colour only). Neither is upstream's exact input, and the difference to
+  it is not measured.
 - Motion planning is off. Curobo is CUDA-only, so `robot.reset()` gets a stub
   planner (the patch). The scripted expert needs curobo planning and cannot run,
   so the instruction's placeholders come from the scene (the arm follows the
