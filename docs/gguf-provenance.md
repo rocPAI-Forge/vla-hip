@@ -6,8 +6,9 @@ Two kinds: files published by vrfai, used as they are, and files we converted
 from an upstream checkpoint (safetensors or PyTorch) with a named converter.
 Sizes are bytes; sha256 is of the local file.
 
-The HF upload of our converted GGUFs and the safetensors cleanup are not done
-yet; see [Status](#status).
+Our converted GGUFs are uploaded as private model repos under `alexhegit` on
+Hugging Face (section 4), and the upstream safetensors they came from were
+deleted from this machine after the upload was verified (section 3).
 
 ## 1. Published by vrfai (used as published)
 
@@ -158,21 +159,42 @@ checkpoint is then identified by its index file's sha256.
 - Converter: vla.cpp's `scripts/convert_vla_adapter_to_gguf.py`, run 2026-11-18
   (see [new-models.md](new-models.md#the-other-libero-suites)).
 
-## 3. Safetensors and their status
+## 3. Safetensors: deleted after upload
 
-| Path | Size | Converted into | Status |
+The upstream safetensors behind every GGUF of section 2 were deleted on
+2026-12-06, after each converted GGUF's sha256 and size on the Hub matched the
+local file (section 4). The `*.safetensors` files went; configs, tokenizers,
+index files and the hub cache metadata stayed. To rerun a converter, download
+the upstream repo at the revision of section 2 first.
+
+| Was at | Size | Upstream (section 2) | Also read by |
 |---|---:|---|---|
-| `lingbot-vla-v2-robotwin/hf/` | 24 GB | LingBot RoboTwin GGUF | kept, pending decision |
-| `lingbot-vla-v2/` | 25 GB | LingBot foundation GGUF; the gate's reference checkpoint | kept, pending decision |
-| `xr0/hf/` | 9.4 GB | XR0 GGUF | kept, pending decision |
-| `xr1/hf/` | 10 GB | XR1 GGUF | kept, pending decision |
-| `xvla-libero/model.safetensors` | 3.5 GB | X-VLA GGUF | kept, pending decision |
-| `gr00t-sonic/*.safetensors` | 6.3 GB | GR00T-SONIC GGUF; read by the policy server | kept, pending decision |
-| `vla-adapter/LIBERO-{Spatial,Goal,Long}-Pro/model.safetensors` | 7.5 GB | VLA-Adapter GGUFs | kept, pending decision |
+| `lingbot-vla-v2/` | 25 GB | `robbyant/lingbot-vla-v2-6b` `11c703bf` | the LingBot gate's PyTorch reference (`tools/lingbot_vla2_reference.py`, to regenerate `tests/data/lingbot_vla2_gate`) |
+| `lingbot-vla-v2-robotwin/hf/` | 24 GB | `robbyant/lingbot-vla-v2-6b-robotwin` `04518557` | |
+| `xr0/hf/` | 9.4 GB | `XiaomiRobotics/Xiaomi-Robotics-0-LIBERO` `fc04bbdc` | |
+| `xr1/hf/` | 10 GB | `XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa` | `tools/xr1_reference.py` (the XR1 gate's PyTorch reference) |
+| `xvla-libero/model.safetensors` | 3.5 GB | `2toINF/X-VLA-Libero` `129e7146` | |
+| `gr00t-sonic/model-*.safetensors` | 6.3 GB | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2` | the Isaac-GR00T policy server of [gr00t-sonic.md](gr00t-sonic.md) (section 3 there re-downloads it with sha256 checks) |
+| `vla-adapter/LIBERO-{Spatial,Goal,Long}-Pro/model.safetensors` | 7.5 GB | `VLA-Adapter/LIBERO-*-Pro` | |
+| `lingbot-va/up/vae/diffusion_pytorch_model.safetensors` | 2.8 GB | `robbyant/lingbot-va` VAE | |
 
-## Status
+## 4. Converted GGUFs on Hugging Face
 
-- Converted GGUFs (section 2) are not yet uploaded to a Hugging Face account.
-- Safetensors are not deleted. Each one is needed to rerun its converter, and
-  some are read by reference code and servers (the LingBot gate's PyTorch
-  reference, the GR00T-SONIC policy server).
+Private model repos under `alexhegit`, one per model; each has a model card
+with the same provenance. Uploaded 2026-12-06 and checked file by file: the
+Hub's LFS sha256 and size equal the values of section 2.
+
+| Repo | Files |
+|---|---|
+| `alexhegit/lingbot-vla-v2-6b-gguf` | `lingbot-vla2.gguf`, `lingbot-vla2-mmproj.gguf` |
+| `alexhegit/lingbot-vla-v2-6b-robotwin-gguf` | `lingbot-vla2.gguf`, `lingbot-vla2-mmproj.gguf` |
+| `alexhegit/xiaomi-robotics-0-libero-gguf` | `xr0.gguf`, `xr0-mmproj.gguf` |
+| `alexhegit/xiaomi-robotics-1-robocasa-gguf` | `xr1.gguf`, `xr1-mmproj.gguf` |
+| `alexhegit/x-vla-libero-gguf` | `xvla-libero.gguf` |
+| `alexhegit/lingbot-va-libero-long-gguf` | `lingbot_va_transformer_bf16.gguf`, `lingbot_va_text_encoder_bf16.gguf`, `lingbot_va_vae_encoder_f32.gguf` |
+| `alexhegit/gr00t-n1.7-sonic-gguf` | `gr00t-sonic.gguf` |
+| `alexhegit/vla-adapter-libero-pro-gguf` | `vla-adapter-libero-spatial.gguf`, `-goal.gguf`, `-long.gguf` |
+
+The repos are private because the upstream weights' licences have not been
+checked (LingBot's code is Apache-2.0; its weights' terms are not verified).
+Check each before making one public.
