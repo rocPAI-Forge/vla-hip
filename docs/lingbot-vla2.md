@@ -123,6 +123,9 @@ Two checkpoints, and they are not interchangeable:
   `/home/amd/HF-MODELS/lingbot-vla2-robotwin/` (`lingbot-vla2.gguf` 11.68 GB,
   `lingbot-vla2-mmproj.gguf` 0.84 GB).
 
+The origin and sha256 of every GGUF the project uses, and the converter
+command for each, are in [gguf-provenance.md](gguf-provenance.md).
+
 Closed loop: `python/lingbot_robotwin.py` (`ROBOTWIN_DIR` set; the GGUF from
 `LINGBOT_VLA2_GGUF`). Each step sends the head, left-wrist and right-wrist
 cameras, the 14-joint `joint_action` vector and the task text, as upstream's
@@ -145,6 +148,11 @@ chunk, 3 views of 256 px, the HIP graph on. Success is RoboTwin's own
 `check_success`: the hammer's functional point within 2 cm of the block's
 target point and the two in contact. Seed 0 was run twice with the same
 result. Both checkpoints run the same loop; the foundation run is one episode.
+
+Video: `python/lingbot_robotwin.py --seeds 0 --video` writes one mp4 per episode
+(head | left wrist | right wrist, every simulator step, 10 fps, H.264). The
+frames are the unfiltered noisy renders described in the caveats; the sim's
+denoiser does not run on this machine.
 
 The prompt is the ChatML user turn of the task text. Its tokens equal the
 upstream tokenizer's on the 8 gate sets (9 to 18 tokens each, no padding).

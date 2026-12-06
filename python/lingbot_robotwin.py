@@ -79,7 +79,33 @@ def build_args(robotwin, task_name):
     return args
 
 
-def run_episode(robotwin, model, tok, task_name, seed, out_dir):
+class Video:
+    """Side-by-side head | left wrist | right wrist frames, one per simulator step, to an mp4."""
+
+    def __init__(self, path, fps=10):
+        import subprocess
+        self.path = path
+        self.proc = None
+        self.fps = fps
+        self._open = lambda w, h: subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+             "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", "-", "-pix_fmt", "yuv420p",
+             "-vcodec", "libx264", "-crf", "23", str(path)], stdin=subprocess.PIPE)
+
+    def add(self, obs):
+        o = obs["observation"]
+        frame = np.concatenate([o["head_camera"]["rgb"], o["left_camera"]["rgb"], o["right_camera"]["rgb"]], axis=1)
+        if self.proc is None:
+            self.proc = self._open(frame.shape[1], frame.shape[0])
+        self.proc.stdin.write(np.ascontiguousarray(frame, np.uint8).tobytes())
+
+    def close(self):
+        if self.proc is not None:
+            self.proc.stdin.close()
+            self.proc.wait()
+
+
+def run_episode(robotwin, model, tok, task_name, seed, out_dir, video=False):
     from script.eval_policy import class_decorator
     from description.utils.generate_episode_instructions import generate_episode_descriptions
     from PIL import Image
@@ -100,6 +126,9 @@ def run_episode(robotwin, model, tok, task_name, seed, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     lat, states, actions = [], [], []
     chunk = 0
+    vid = Video(out_dir / f"{task_name}_s{seed}.mp4") if video else None
+    if vid is not None:
+        vid.add(env.get_obs())
     while env.take_action_cnt < env.step_lim and not env.eval_success:
         obs = env.get_obs()
         o = obs["observation"]
@@ -116,10 +145,14 @@ def run_episode(robotwin, model, tok, task_name, seed, out_dir):
             Image.fromarray((images[0] * 255).round().astype(np.uint8)).save(out_dir / "head_start.png")
         for a in act:
             env.take_action(a.astype(np.float64), action_type="qpos")
+            if vid is not None:
+                vid.add(env.get_obs())
             if env.eval_success or env.take_action_cnt >= env.step_lim:
                 break
         chunk += 1
 
+    if vid is not None:
+        vid.close()
     final = env.get_obs()["observation"]["head_camera"]["rgb"]
     Image.fromarray(final).save(out_dir / f"head_final_t{env.take_action_cnt:03d}.png")
     np.savez(out_dir / "chunks.npz", states=np.stack(states), actions=np.stack(actions))
@@ -141,6 +174,7 @@ def main():
     ap.add_argument("--task", default="beat_block_hammer")
     ap.add_argument("--seeds", default="0")
     ap.add_argument("--out", default=str(HERE.parent / "outputs" / "robotwin"))
+    ap.add_argument("--video", action="store_true", help="record every step (head | left | right) to an mp4")
     args = ap.parse_args()
 
     robotwin = os.environ.get("ROBOTWIN_DIR")
@@ -162,7 +196,7 @@ def main():
     results = []
     for seed in parse_seeds(args.seeds):
         out_dir = Path(args.out) / f"{args.task}_s{seed}"
-        r = run_episode(robotwin, model, tok, args.task, seed, out_dir)
+        r = run_episode(robotwin, model, tok, args.task, seed, out_dir, video=args.video)
         results.append(r)
         print(f"RESULT {r}", flush=True)
     n_ok = sum(r["success"] for r in results)
