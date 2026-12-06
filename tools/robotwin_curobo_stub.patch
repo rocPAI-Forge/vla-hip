@@ -1,0 +1,37 @@
+diff --git a/envs/robot/planner.py b/envs/robot/planner.py
+index 21ae432..9fd4df0 100644
+--- a/envs/robot/planner.py
++++ b/envs/robot/planner.py
+@@ -275,6 +275,32 @@ except Exception as e:
+     print('Exception traceback:')
+     traceback.print_exc()
+ 
++# robotwin-smoke local patch (not upstream): curobo needs CUDA, this box is ROCm.
++# The stub lets robot.reset() build its planners; motion planning raises, so
++# the scripted expert cannot run, but take_action(qpos) (mplib TOPP) can.
++if "CuroboPlanner" not in globals():
++
++    class CuroboPlanner:
++
++        def __init__(self, *args, **kwargs):
++            pass
++
++        def update_point_cloud(self, *args, **kwargs):
++            pass
++
++        def plan_grippers(self, now_val, target_val):
++            # same linear ramp as MplibPlanner.plan_grippers (no curobo needed)
++            num_step = 200
++            per_step = (target_val - now_val) / num_step
++            return {
++                "num_step": num_step,
++                "per_step": per_step,
++                "result": np.linspace(now_val, target_val, num_step),
++            }
++
++        def __getattr__(self, name):
++            raise NotImplementedError(f"curobo unavailable on this machine: {name}")
++
+ 
+ # ********************** MplibPlanner **********************
+ class MplibPlanner:
