@@ -39,18 +39,19 @@ Times in ms. vla-hip: HIP graph p50 (pi0.5: eager, it has no graph path), median
 | 2026-12-05 | `v0.4.0-rc1-3-gff05eb5` | 7.2.1 | 3 | `outputs/ab/lingbot_vla2_ff05eb5.log` |
 | 2026-12-05 | `v0.4.0-rc1-4-g7912bff` | 7.2.1 | 3 | `outputs/ab/xvla_7912bff.log` |
 | 2026-12-06 | `v0.4.0-rc1-13-g2cd9acd` | 7.2.1 | 3 | `outputs/ab/xvla_2cd9acd.log` |
+| 2026-12-06 | `v0.4.0-rc1-22-gef16d78` | 7.2.1 | 3 | `outputs/ab/v0.4.0-20261206.log` |
 | 2026-12-06 | `v0.4.0-rc1-5-g6a9ee74` | 7.2.1 | 3 | `outputs/ab/xvla_6a9ee74.log` |
 
 ## SmolVLA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
-| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 35.13 | 35.04 | 34.92 | 34.93 | 35.09 | 35.05 | 34.89 | 34.83 | 34.76 | 34.89 | 35.04 | 34.94 | 35.01 | +0.2% |
-| 1 camera, prompt padded to 48, 10 steps x 50 | int8 | 32.79 | 32.82 | 32.85 | 33.03 | 32.71 | 32.66 | 32.67 | 32.51 | 32.49 | 32.59 | 32.71 | 32.81 | 32.66 | -0.5% |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 47.29 | 47.34 | 46.68 | 46.80 | 47.15 | 46.95 | 46.78 | 46.67 | 46.53 | 46.53 | 46.66 | 46.78 | 46.80 | +0.0% |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | int8 | 44.48 | 44.67 | 44.49 | 44.39 | 44.86 | 44.69 | 44.38 | 44.22 | 44.18 | 44.32 | 44.28 | 44.45 | 44.47 | +0.0% |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 58.47 | 58.94 | 58.15 | 58.88 | 58.97 | 58.30 | 58.28 | 58.15 | 58.15 | 58.14 | 58.06 | 58.29 | 58.37 | +0.1% |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | int8 | 56.13 | 56.53 | 56.48 | 56.59 | 56.09 | 56.19 | 56.09 | 55.74 | 55.85 | 55.97 | 55.79 | 56.11 | 56.04 | -0.1% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
+| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 35.13 | 35.04 | 34.92 | 34.93 | 35.09 | 35.05 | 34.89 | 34.83 | 34.76 | 34.89 | 35.04 | 34.94 | 35.01 | 35.31 | +0.9% |
+| 1 camera, prompt padded to 48, 10 steps x 50 | int8 | 32.79 | 32.82 | 32.85 | 33.03 | 32.71 | 32.66 | 32.67 | 32.51 | 32.49 | 32.59 | 32.71 | 32.81 | 32.66 | 32.93 | +0.8% |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 47.29 | 47.34 | 46.68 | 46.80 | 47.15 | 46.95 | 46.78 | 46.67 | 46.53 | 46.53 | 46.66 | 46.78 | 46.80 | 46.93 | +0.3% |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | int8 | 44.48 | 44.67 | 44.49 | 44.39 | 44.86 | 44.69 | 44.38 | 44.22 | 44.18 | 44.32 | 44.28 | 44.45 | 44.47 | 44.75 | +0.6% |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 58.47 | 58.94 | 58.15 | 58.88 | 58.97 | 58.30 | 58.28 | 58.15 | 58.15 | 58.14 | 58.06 | 58.29 | 58.37 | 58.78 | +0.7% |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | int8 | 56.13 | 56.53 | 56.48 | 56.59 | 56.09 | 56.19 | 56.09 | 55.74 | 55.85 | 55.97 | 55.79 | 56.11 | 56.04 | 56.02 | -0.0% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -73,37 +74,37 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 cameras, prompt padded to 48, 10 steps x 50 | ROCm | vision | 211.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 2 cameras, prompt padded to 48, 10 steps x 50 | ROCm | prefix+denoise | 166.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 8.32 | 6.72 | 20.37 |
-| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 16.67 | 9.75 | 20.80 |
-| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 25.49 | 12.36 | 21.21 |
+| 1 camera, prompt padded to 48, 10 steps x 50 | bf16 | 8.42 | 6.80 | 20.39 |
+| 2 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 16.89 | 9.82 | 20.82 |
+| 3 cameras, prompt padded to 48, 10 steps x 50 | bf16 | 25.71 | 12.42 | 21.27 |
 
 ## pi0.5
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
-| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 133.71 | 134.45 | 133.13 | 133.44 | 133.02 | 133.54 | 132.83 | 130.01 | 129.11 | 129.29 | 129.36 | 129.57 | 129.43 | -0.1% |
-| 2 image slots, 50 tokens, 10 steps x 50 | int8 | 121.39 | 120.63 | 120.15 | 120.07 | 120.46 | 120.56 | 121.48 | 117.26 | 118.59 | 116.68 | 117.15 | 117.23 | 117.41 | +0.2% |
-| 2 image slots, 50 tokens, 10 steps x 10 | bf16 | 125.43 | 125.87 | 125.25 | 126.52 | 125.76 | 125.35 | 125.72 | 124.42 | 123.75 | 123.79 | 123.96 | 124.35 | 124.18 | -0.1% |
-| 2 image slots, 50 tokens, 10 steps x 10 | int8 | 113.71 | 114.46 | 112.96 | 114.05 | 113.08 | 114.09 | 113.57 | 111.39 | 111.13 | 110.81 | 111.22 | 111.36 | 111.49 | +0.1% |
-| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 123.97 | 124.65 | 123.91 | 124.11 | 124.10 | 124.39 | 123.92 | 122.72 | 122.79 | 122.27 | 123.31 | 123.51 | 123.23 | -0.2% |
-| 2 image slots, 13 tokens, 10 steps x 10 | int8 | 112.25 | 113.65 | 112.49 | 112.14 | 112.34 | 112.79 | 113.27 | 110.60 | 110.16 | 109.61 | 110.19 | 110.86 | 110.52 | -0.3% |
-| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 |  |  | 125.65 |  |  |  |  |  |  |  |  | -1.7% |
-| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 |  |  | 113.90 |  |  |  |  |  |  |  |  | -1.5% |
-| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 |  |  | 142.67 |  |  |  |  |  |  |  |  | +0.3% |
-| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 |  |  | 130.06 |  |  |  |  |  |  |  |  | -0.8% |
-| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 |  |  | 150.20 |  |  |  |  |  |  |  |  | -0.4% |
-| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 |  |  | 152.09 |  |  |  |  |  |  |  |  | -2.2% |
-| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 |  |  | 140.05 |  |  |  |  |  |  |  |  | -0.9% |
-| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 |  |  | 215.14 |  |  |  |  |  |  |  |  | -0.5% |
-| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 |  |  | 202.30 |  |  |  |  |  |  |  |  | -1.4% |
-| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 |  |  | 107.18 |  |  |  |  |  |  |  |  | -0.4% |
-| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 |  |  | 101.11 |  |  |  |  |  |  |  |  | -0.5% |
-| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  |  | 123.09 |  |  |  |  |  |  |  |  | -0.3% |
-| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  |  | 117.11 |  |  |  |  |  |  |  |  | -1.7% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
+| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 133.71 | 134.45 | 133.13 | 133.44 | 133.02 | 133.54 | 132.83 | 130.01 | 129.11 | 129.29 | 129.36 | 129.57 | 129.43 | 129.45 | +0.0% |
+| 2 image slots, 50 tokens, 10 steps x 50 | int8 | 121.39 | 120.63 | 120.15 | 120.07 | 120.46 | 120.56 | 121.48 | 117.26 | 118.59 | 116.68 | 117.15 | 117.23 | 117.41 | 117.78 | +0.3% |
+| 2 image slots, 50 tokens, 10 steps x 10 | bf16 | 125.43 | 125.87 | 125.25 | 126.52 | 125.76 | 125.35 | 125.72 | 124.42 | 123.75 | 123.79 | 123.96 | 124.35 | 124.18 | 124.23 | +0.0% |
+| 2 image slots, 50 tokens, 10 steps x 10 | int8 | 113.71 | 114.46 | 112.96 | 114.05 | 113.08 | 114.09 | 113.57 | 111.39 | 111.13 | 110.81 | 111.22 | 111.36 | 111.49 | 111.48 | -0.0% |
+| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 123.97 | 124.65 | 123.91 | 124.11 | 124.10 | 124.39 | 123.92 | 122.72 | 122.79 | 122.27 | 123.31 | 123.51 | 123.23 | 123.24 | +0.0% |
+| 2 image slots, 13 tokens, 10 steps x 10 | int8 | 112.25 | 113.65 | 112.49 | 112.14 | 112.34 | 112.79 | 113.27 | 110.60 | 110.16 | 109.61 | 110.19 | 110.86 | 110.52 | 110.69 | +0.2% |
+| 2 image slots, 62 tokens, 10 steps x 10 | bf16 | 127.07 | 127.78 |  |  | 125.65 |  |  |  |  |  |  |  |  |  | -1.7% |
+| 2 image slots, 62 tokens, 10 steps x 10 | int8 | 113.81 | 115.69 |  |  | 113.90 |  |  |  |  |  |  |  |  |  | -1.5% |
+| 2 image slots, 144 tokens, 10 steps x 10 | bf16 | 143.10 | 142.18 |  |  | 142.67 |  |  |  |  |  |  |  |  |  | +0.3% |
+| 2 image slots, 144 tokens, 10 steps x 10 | int8 | 130.52 | 131.14 |  |  | 130.06 |  |  |  |  |  |  |  |  |  | -0.8% |
+| 2 image slots, 144 tokens, 10 steps x 50 | bf16 | 149.46 | 150.74 |  |  | 150.20 |  |  |  |  |  |  |  |  |  | -0.4% |
+| 2 image slots, 200 tokens, 10 steps x 10 | bf16 | 152.58 | 155.44 |  |  | 152.09 |  |  |  |  |  |  |  |  |  | -2.2% |
+| 2 image slots, 200 tokens, 10 steps x 10 | int8 | 140.84 | 141.35 |  |  | 140.05 |  |  |  |  |  |  |  |  |  | -0.9% |
+| 3 image slots, 200 tokens, 10 steps x 50 | bf16 | 215.83 | 216.26 |  |  | 215.14 |  |  |  |  |  |  |  |  |  | -0.5% |
+| 3 image slots, 200 tokens, 10 steps x 50 | int8 | 203.12 | 205.23 |  |  | 202.30 |  |  |  |  |  |  |  |  |  | -1.4% |
+| 2 image slots, 50 tokens, 5 steps x 10 | bf16 | 107.30 | 107.64 |  |  | 107.18 |  |  |  |  |  |  |  |  |  | -0.4% |
+| 2 image slots, 50 tokens, 5 steps x 10 | int8 | 101.44 | 101.63 |  |  | 101.11 |  |  |  |  |  |  |  |  |  | -0.5% |
+| 2 image slots, 144 tokens, 5 steps x 10 | bf16 | 122.85 | 123.41 |  |  | 123.09 |  |  |  |  |  |  |  |  |  | -0.3% |
+| 2 image slots, 144 tokens, 5 steps x 10 | int8 | 116.89 | 119.17 |  |  | 117.11 |  |  |  |  |  |  |  |  |  | -1.7% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -117,21 +118,21 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 image slots, 50 tokens, 10 steps x 50 | ROCm | vision | 44.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 2 image slots, 50 tokens, 10 steps x 50 | ROCm | prefix+denoise | 331.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 16.98 | 71.56 | 40.92 |
-| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 16.97 | 70.75 | 35.57 |
+| 2 image slots, 50 tokens, 10 steps x 50 | bf16 | 17.09 | 72.24 | 40.91 |
+| 2 image slots, 13 tokens, 10 steps x 10 | bf16 | 16.91 | 70.66 | 35.56 |
 
 ## GR00T N1.7
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-11 v0.2.5-11-g5f58d5f | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
-| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 69.52 | 71.15 | 70.38 | 69.94 | 71.01 | 69.47 | 69.81 | 69.58 | 69.49 | 69.03 | 68.95 | 69.01 | 68.96 | 69.25 | 69.15 | -0.1% |
-| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 58.27 | 59.96 | 59.32 | 58.62 | 60.14 | 58.21 | 58.63 | 58.47 | 58.07 | 53.48 | 53.46 | 53.47 | 53.37 | 53.64 | 53.75 | +0.2% |
-| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 60.71 | 61.95 | 60.93 | 60.69 | 61.91 | 60.74 | 61.04 | 60.96 | 60.83 | 60.25 | 60.27 | 60.15 | 60.07 | 59.95 | 60.05 | +0.2% |
-| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 49.25 | 50.24 | 49.30 | 49.31 | 50.20 | 49.40 | 49.03 | 49.09 | 49.42 | 44.13 | 44.22 | 43.98 | 43.96 | 44.01 | 43.85 | -0.4% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-11 v0.2.5-11-g5f58d5f | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
+| 2 views, 148 tokens, 4 steps x 40 | bf16 | 71.25 | 71.63 | 69.52 | 71.15 | 70.38 | 69.94 | 71.01 | 69.47 | 69.81 | 69.58 | 69.49 | 69.03 | 68.95 | 69.01 | 68.96 | 69.25 | 69.15 | 69.35 | +0.3% |
+| 2 views, 148 tokens, 4 steps x 40 | int8 | 60.07 | 60.50 | 58.27 | 59.96 | 59.32 | 58.62 | 60.14 | 58.21 | 58.63 | 58.47 | 58.07 | 53.48 | 53.46 | 53.47 | 53.37 | 53.64 | 53.75 | 53.77 | +0.0% |
+| 1 view, 82 tokens, 4 steps x 40 | bf16 | 61.76 | 61.98 | 60.71 | 61.95 | 60.93 | 60.69 | 61.91 | 60.74 | 61.04 | 60.96 | 60.83 | 60.25 | 60.27 | 60.15 | 60.07 | 59.95 | 60.05 | 60.05 | +0.0% |
+| 1 view, 82 tokens, 4 steps x 40 | int8 | 50.21 | 50.15 | 49.25 | 50.24 | 49.30 | 49.31 | 50.20 | 49.40 | 49.03 | 49.09 | 49.42 | 44.13 | 44.22 | 43.98 | 43.96 | 44.01 | 43.85 | 44.08 | +0.5% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -156,22 +157,22 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 1 view, 82 tokens, 4 steps x 40 | ROCm | vision | 27.7 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 1 view, 82 tokens, 4 steps x 40 | ROCm | prefix+denoise | 147.8 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 148 tokens, 4 steps x 40 | bf16 | 14.84 | 15.51 | 38.37 |
-| 2 views, 148 tokens, 4 steps x 40 | int8 | 14.97 | 15.67 | 22.70 |
-| 1 view, 82 tokens, 4 steps x 40 | bf16 | 9.61 | 12.41 | 38.06 |
+| 2 views, 148 tokens, 4 steps x 40 | bf16 | 14.87 | 15.55 | 38.41 |
+| 2 views, 148 tokens, 4 steps x 40 | int8 | 14.99 | 15.62 | 22.65 |
+| 1 view, 82 tokens, 4 steps x 40 | bf16 | 9.53 | 12.50 | 38.07 |
 
 ## VLA-JEPA
 
-| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-3-gf8ef77b | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-11 v0.2.5-11-g5f58d5f | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 51.72 | 52.98 | 52.68 | 52.03 | 52.80 | 51.68 | 51.82 | 51.72 | 50.94 | 51.37 | 50.92 | 50.78 | 48.69 | 47.50 | 47.67 | 47.86 | 47.71 | -0.3% |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 50.54 | 51.85 | 51.46 | 50.87 | 51.56 | 50.69 | 50.68 | 50.42 | 49.74 | 49.86 | 49.64 | 49.35 | 47.21 | 46.10 | 46.19 | 46.33 | 46.28 | -0.1% |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | 37.72 | 36.73 | 36.67 | 36.67 | 36.75 | 36.70 | 36.57 | 36.47 | 35.20 | 35.35 | 34.94 | 35.14 | 35.22 | +0.2% |
-| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | 36.11 | 35.53 | 35.58 | 35.44 | 35.62 | 35.64 | 35.41 | 35.04 | 33.80 | 33.84 | 33.47 | 33.63 | 33.70 | +0.2% |
+| workload | precision | 2026-11-05 v0.1.1-13-g5862f02 | 2026-11-06 v0.2.1 | 2026-11-07 v0.2.1-10-g2a76f36 | 2026-11-07 v0.2.1-4-g8aedf44 | 2026-11-07 v0.2.1-5-g1607384 | 2026-11-07 v0.2.1-7-gafa82ed | 2026-11-08 v0.2.1 | 2026-11-08 v0.2.1-12-g68e3208 | 2026-11-08 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.2-3-gdffe41c | 2026-11-09 v0.2.3-3-gf8ef77b | 2026-11-09 v0.2.3-4-g3695357 | 2026-11-09 v0.2.4-4-g8a1c128 | 2026-11-09 v0.2.5-1-gfafd229 | 2026-11-10 v0.2.5-5-g994d210 | 2026-11-11 v0.2.5-10-g966ecd6 | 2026-11-11 v0.2.5-11-g5f58d5f | 2026-11-12 v0.3.1-3-gbbca9b4 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|------:|-------:|
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 52.85 | 53.19 | 51.72 | 52.98 | 52.68 | 52.03 | 52.80 | 51.68 | 51.82 | 51.72 | 50.94 | 51.37 | 50.92 | 50.78 | 48.69 | 47.50 | 47.67 | 47.86 | 47.71 | 47.92 | +0.4% |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 51.69 | 51.96 | 50.54 | 51.85 | 51.46 | 50.87 | 51.56 | 50.69 | 50.68 | 50.42 | 49.74 | 49.86 | 49.64 | 49.35 | 47.21 | 46.10 | 46.19 | 46.33 | 46.28 | 46.61 | +0.7% |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 37.33 | 37.43 | 36.66 | 37.67 | 37.33 | 36.71 | 37.72 | 36.73 | 36.67 | 36.67 | 36.75 | 36.70 | 36.57 | 36.47 | 35.20 | 35.35 | 34.94 | 35.14 | 35.22 | 35.16 | -0.2% |
+| 1 view, 160 tokens, 4 steps x 7 | int8 | 36.18 | 36.33 | 35.81 | 36.30 | 35.89 | 35.34 | 36.11 | 35.53 | 35.58 | 35.44 | 35.62 | 35.64 | 35.41 | 35.04 | 33.80 | 33.84 | 33.47 | 33.63 | 33.70 | 33.75 | +0.1% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -202,19 +203,19 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 1 view, 160 tokens, 4 steps x 7 | ROCm | prefix | 75.2 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 1 view, 160 tokens, 4 steps x 7 | ROCm | denoise | 23.6 | 2026-11-09 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 226 tokens, 4 steps x 7 | bf16 | 12.66 | 27.26 | 6.43 |
-| 2 views, 226 tokens, 4 steps x 7 | int8 | 12.78 | 27.12 | 5.10 |
-| 1 view, 160 tokens, 4 steps x 7 | bf16 | 8.41 | 19.54 | 6.38 |
+| 2 views, 226 tokens, 4 steps x 7 | bf16 | 12.71 | 27.78 | 6.44 |
+| 2 views, 226 tokens, 4 steps x 7 | int8 | 12.90 | 27.28 | 5.09 |
+| 1 view, 160 tokens, 4 steps x 7 | bf16 | 8.29 | 19.76 | 6.40 |
 
 ## TurboVLA
 
-| workload | precision | 2026-11-18 v0.3.4-7-g08b5c83 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|-------:|
-| 2 views, 8 tokens, 1 steps x 12 | bf16 | 10.80 | 10.92 | +1.1% |
+| workload | precision | 2026-11-18 v0.3.4-7-g08b5c83 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|-------:|
+| 2 views, 8 tokens, 1 steps x 12 | bf16 | 10.80 | 10.92 | 10.99 | +0.6% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -223,18 +224,18 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 views, 8 tokens, 1 steps x 12 | CPU | mean | 123.0 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 5, CPU engine, 16 threads, mean; median of 3 runs, 15 s idle before each |
 | 2 views, 8 tokens, 1 steps x 12 | ROCm | mean | 33.9 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 8 tokens, 1 steps x 12 | bf16 | 6.14 | 3.77 | 0.70 |
+| 2 views, 8 tokens, 1 steps x 12 | bf16 | 6.18 | 3.81 | 0.70 |
 
 ## VLA-Adapter
 
-| workload | precision | 2026-11-18 v0.3.4-7-g08b5c83 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|-------:|
-| 2 views, 48 tokens, 1 steps x 8 | bf16 | 64.19 | 63.50 | -1.1% |
-| 1 view, 48 tokens, 1 steps x 8 | bf16 | 39.51 | 39.13 | -1.0% |
+| workload | precision | 2026-11-18 v0.3.4-7-g08b5c83 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|-------:|
+| 2 views, 48 tokens, 1 steps x 8 | bf16 | 64.19 | 63.50 | 63.81 | +0.5% |
+| 1 view, 48 tokens, 1 steps x 8 | bf16 | 39.51 | 39.13 | 39.24 | +0.3% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -253,18 +254,18 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 1 view, 48 tokens, 1 steps x 8 | ROCm | vision | 45.4 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 | 1 view, 48 tokens, 1 steps x 8 | ROCm | prefix+denoise | 38.3 | 2026-11-18 | `47685d4` | bench/vlacpp.sh: vla-oracle --bench 20, ROCm/HIP backend, mean; median of 3 runs, 15 s idle before each |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 48 tokens, 1 steps x 8 | bf16 | 33.45 | 23.70 | 6.84 |
+| 2 views, 48 tokens, 1 steps x 8 | bf16 | 33.51 | 23.72 | 6.83 |
 
 ## Xiaomi-Robotics-0
 
-| workload | precision | 2026-11-22 v0.3.4-15-g811cd39 | 2026-11-24 v0.3.4-29-g6e56c4f | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|-------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.85 | 84.47 | 84.33 | -0.2% |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.23 | 78.48 | 77.85 | -0.8% |
+| workload | precision | 2026-11-22 v0.3.4-15-g811cd39 | 2026-11-24 v0.3.4-29-g6e56c4f | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|-------:|
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 85.85 | 84.47 | 84.33 | 84.64 | +0.4% |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 79.23 | 78.48 | 77.85 | 77.97 | +0.2% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -274,40 +275,40 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | vision | 301.3 | 2026-11-20 | `156bed1` | xr0-parity one predict, median of 3 |
 | 2 views, 148 tokens, 5 steps x 30 | embodied-cpu | prefix+denoise | 868.0 | 2026-11-20 | `156bed1` | xr0-parity inference field (LM + DiT), median of 3 |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 2 views, 148 tokens, 5 steps x 30 | bf16 | 14.80 | 45.97 | 23.17 |
-| 2 views, 148 tokens, 5 steps x 30 | int8 | 14.82 | 45.88 | 16.67 |
+| 2 views, 148 tokens, 5 steps x 30 | bf16 | 14.89 | 46.49 | 23.26 |
+| 2 views, 148 tokens, 5 steps x 30 | int8 | 14.91 | 46.15 | 16.74 |
 
 ## Xiaomi-Robotics-1
 
-| workload | precision | 2026-11-22 v0.3.4-21-g8522781 | 2026-11-23 v0.3.4-27-gf8aa9a6 | 2026-11-23 v0.3.4-28-gbc947b7 | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|-------:|
-| 3 views, 257 tokens, 5 steps x 10 | bf16 | 145.91 | 139.29 | 135.09 | 135.30 | +0.2% |
-| 3 views, 257 tokens, 5 steps x 10 | int8 | 132.27 | 125.14 | 121.12 | 121.20 | +0.1% |
+| workload | precision | 2026-11-22 v0.3.4-21-g8522781 | 2026-11-23 v0.3.4-27-gf8aa9a6 | 2026-11-23 v0.3.4-28-gbc947b7 | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|-------:|
+| 3 views, 257 tokens, 5 steps x 10 | bf16 | 145.91 | 139.29 | 135.09 | 135.30 | 135.79 | +0.4% |
+| 3 views, 257 tokens, 5 steps x 10 | int8 | 132.27 | 125.14 | 121.12 | 121.20 | 121.36 | +0.1% |
 
-Phases, 2026-12-03 v0.3.4-60-gc145642 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 3 views, 257 tokens, 5 steps x 10 | bf16 | 18.82 | 69.89 | 46.29 |
-| 3 views, 257 tokens, 5 steps x 10 | int8 | 18.84 | 69.79 | 32.18 |
+| 3 views, 257 tokens, 5 steps x 10 | bf16 | 18.82 | 69.98 | 46.37 |
+| 3 views, 257 tokens, 5 steps x 10 | int8 | 18.83 | 70.21 | 32.29 |
 
 ## LingBot-VA
 
-| workload | precision | 2026-11-27 v0.3.4-45-gacf0737 | 2026-11-27 v0.3.4-47-gf7eb76c | 2026-11-28 v0.3.4-52-gbad11d1-dirty | 2026-12-03 v0.3.4-60-gc145642 | change |
-|----------|-----------|------:|------:|------:|------:|-------:|
-| 2 views, 128 tokens, 20 steps x 16 | bf16 | 11189.70 | 6652.00 | 5790.50 | 5766.50 | -0.4% |
-| 2 views, 128 tokens, 20 steps x 16 | int8 | 10864.40 | 6215.20 | 5341.40 | 5332.90 | -0.2% |
+| workload | precision | 2026-11-27 v0.3.4-45-gacf0737 | 2026-11-27 v0.3.4-47-gf7eb76c | 2026-11-28 v0.3.4-52-gbad11d1-dirty | 2026-12-03 v0.3.4-60-gc145642 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|------:|------:|------:|-------:|
+| 2 views, 128 tokens, 20 steps x 16 | bf16 | 11189.70 | 6652.00 | 5790.50 | 5766.50 | 5776.90 | +0.2% |
+| 2 views, 128 tokens, 20 steps x 16 | int8 | 10864.40 | 6215.20 | 5341.40 | 5332.90 | 5343.20 | +0.2% |
 
 ## LingBot-VLA-V2
 
-| workload | precision | 2026-12-05 v0.4.0-rc1-3-gff05eb5 | change |
-|----------|-----------|------:|-------:|
-| 3 views, 12 tokens, 10 steps x 50 | bf16 | 356.60 |  |
-| 3 views, 12 tokens, 10 steps x 50 | int8 | 305.49 |  |
+| workload | precision | 2026-12-05 v0.4.0-rc1-3-gff05eb5 | 2026-12-06 v0.4.0-rc1-22-gef16d78 | change |
+|----------|-----------|------:|------:|-------:|
+| 3 views, 12 tokens, 10 steps x 50 | bf16 | 356.60 | 357.99 | +0.4% |
+| 3 views, 12 tokens, 10 steps x 50 | int8 | 305.49 | 306.43 | +0.3% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
@@ -315,19 +316,19 @@ vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 |----------|--------|--------|------:|------|---------|--------|
 | 3 views, 12 tokens, 10 steps x 50 | pytorch-cpu | mean | 2964.9 | 2026-12-05 | `ff05eb5` | tools/lingbot_vla2_reference.py time: upstream policy in bf16, sample_actions only, 16 threads, median of 3 after a warmup |
 
-Phases, 2026-12-05 v0.4.0-rc1-3-gff05eb5 (eager, events at the phase boundaries):
+Phases, 2026-12-06 v0.4.0-rc1-22-gef16d78 (eager, events at the phase boundaries):
 
 | workload | precision | vision | prefix | denoise |
 |----------|-----------|-------:|-------:|--------:|
-| 3 views, 12 tokens, 10 steps x 50 | bf16 | 21.86 | 64.35 | 261.82 |
-| 3 views, 12 tokens, 10 steps x 50 | int8 | 22.02 | 64.71 | 207.78 |
+| 3 views, 12 tokens, 10 steps x 50 | bf16 | 21.97 | 65.05 | 262.54 |
+| 3 views, 12 tokens, 10 steps x 50 | int8 | 22.19 | 64.79 | 208.73 |
 
 ## X-VLA
 
-| workload | precision | 2026-12-05 v0.4.0-rc1-4-g7912bff | 2026-12-06 v0.4.0-rc1-13-g2cd9acd | 2026-12-06 v0.4.0-rc1-5-g6a9ee74 | change |
-|----------|-----------|------:|------:|------:|-------:|
-| 2 views, 50 tokens, 10 steps x 30 | bf16 | 122.71 | 115.02 | 115.05 | +0.0% |
-| 2 views, 50 tokens, 10 steps x 30 | int8 | 198.01 | 122.07 | 192.50 | +57.7% |
+| workload | precision | 2026-12-05 v0.4.0-rc1-4-g7912bff | 2026-12-06 v0.4.0-rc1-13-g2cd9acd | 2026-12-06 v0.4.0-rc1-22-gef16d78 | 2026-12-06 v0.4.0-rc1-5-g6a9ee74 | change |
+|----------|-----------|------:|------:|------:|------:|-------:|
+| 2 views, 50 tokens, 10 steps x 30 | bf16 | 122.71 | 115.02 | 115.69 | 115.05 | -0.6% |
+| 2 views, 50 tokens, 10 steps x 30 | int8 | 198.01 | 122.07 | 122.67 | 192.50 | +56.9% |
 
 vla.cpp on the same inputs, its CPU engine and its ROCm/HIP backend:
 
