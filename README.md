@@ -140,8 +140,10 @@ TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and Xiaomi-Robotics-1 pass their gates
 too (v0.4.0-rc1; their
 ledgers [docs/turbovla.md](docs/turbovla.md), [docs/vla-adapter.md](docs/vla-adapter.md),
 [docs/xr0.md](docs/xr0.md) and [docs/xr1.md](docs/xr1.md)). LingBot-VLA-V2
-(RoboTwin checkpoint, MoE action expert) passes its gate against the upstream
-PyTorch policy ([docs/lingbot-vla2.md](docs/lingbot-vla2.md)). LingBot-VA, a
+(MoE action expert) passes its gate against the upstream PyTorch policy on the
+foundation checkpoint, and its RoboTwin post-trained checkpoint runs a closed
+loop on RoboTwin 2.0 `beat_block_hammer` (10 of 10 seeds on the clean config;
+[docs/lingbot-vla2.md](docs/lingbot-vla2.md)). LingBot-VA, a
 world-action model on its own graph family (transformer, VAE encoder and UMT5 text
 encoder on the GPU; `lingbot-hip`, `liblingbot_hip.so`), passes its gates and has a
 ledger of its own, [docs/lingbot-va.md](docs/lingbot-va.md): 5.8 s per predict with the
@@ -352,7 +354,7 @@ on average, a noise draw by 1.6e-1: 80x and 59x.
 - VLA-Adapter ledger (the same, on LIBERO-Object): [docs/vla-adapter.md](docs/vla-adapter.md)
 - Xiaomi-Robotics-0 ledger (latency against Embodied.cpp's CPU `xr0-parity`, roofline, gate, LIBERO): [docs/xr0.md](docs/xr0.md)
 - Xiaomi-Robotics-1 ledger (latency against its PyTorch model on the CPU, the 256-row GEMM cliff, roofline, gate, RoboCasa closed loop): [docs/xr1.md](docs/xr1.md)
-- LingBot-VLA-V2 ledger (latency against the upstream PyTorch policy on the CPU, the gate's noise floors, roofline; RoboTwin closed loop not run yet): [docs/lingbot-vla2.md](docs/lingbot-vla2.md)
+- LingBot-VLA-V2 ledger (latency against the upstream PyTorch policy on the CPU, the gate's noise floors, roofline; RoboTwin closed loop on `beat_block_hammer`, 10 of 10 clean seeds with the post-trained checkpoint, one task only): [docs/lingbot-vla2.md](docs/lingbot-vla2.md)
 - LingBot-VA, the first world-action model (the transformer, VAE encoder and UMT5 text encoder on the GPU: 5.8 s per predict with the cache full, 5.3 s with int8 FFN, against 41 to 45 s for the PyTorch reference on CPU; LIBERO-10 389/400 over two seeds in BF16, 382/400 in int8; no vla.cpp support, so no vla.cpp rows): [docs/lingbot-va.md](docs/lingbot-va.md)
 - pi0.5 vs FlashRT and NVIDIA (protocol, same-shape table, phase split): [docs/pi05-comparison.md](docs/pi05-comparison.md)
 - pi0.5 frame cache (denoise-only calls on the last prefix, opt-in): [docs/pi05.md](docs/pi05.md#frame-cache-prefix-reuse)
