@@ -3,10 +3,12 @@
 Chinese: [new-models-zh.md](new-models-zh.md). Written 2026-11-17, before any
 of the work; each section is updated when its model lands.
 
-Status (2026-12-03): `v0.4.0-rc1` carries TurboVLA, VLA-Adapter, XR0, XR1 and
-LingBot-VA (LingBot-VA was not in this plan). X-VLA was deferred from
-v0.4.0-rc1 and landed on 2026-12-06 on branch `model/xvla`, after it. Where a model fell short of its plan, its
-section says so under **Status**.
+Status (2026-12-06): **v0.4.0** ships the whole batch, TurboVLA, VLA-Adapter,
+XR0, XR1 and X-VLA, together with two models outside this plan: LingBot-VA (a
+world-action model, in v0.4.0-rc1 already) and LingBot-VLA-V2 (after rc1, with a
+RoboTwin 2.0 closed loop). X-VLA was deferred from v0.4.0-rc1 and landed on
+2026-12-06. Where a model fell short of its plan, its section says so under
+**Status**.
 
 Five models join the current four (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA), one
 at a time, the one with the least new work first. Each is vla-hip's own HIP

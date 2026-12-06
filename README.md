@@ -21,7 +21,7 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 ## Releases
 
 - **v0.4.0-rc1** (pre-release, 2026-12-03): five new models in one checkpoint, each with its ledger and gate.
-  - [TurboVLA](docs/turbovla.md), [VLA-Adapter](docs/vla-adapter.md), [Xiaomi-Robotics-0](docs/xr0.md), [Xiaomi-Robotics-1](docs/xr1.md), [LingBot-VLA-V2](docs/lingbot-vla2.md) and [X-VLA](docs/xvla.md) behind the same `vla_hip_*` API (`engine.c` dispatches on `general.architecture`); [LingBot-VA](docs/lingbot-va.md), a world-action model on its own graph family (`lingbot-hip`, `liblingbot_hip.so`: transformer, VAE encoder and UMT5-XXL text encoder on the GPU, a Python closed loop, `python/lingbot_libero.py`).
+  - [TurboVLA](docs/turbovla.md), [VLA-Adapter](docs/vla-adapter.md), [Xiaomi-Robotics-0](docs/xr0.md) and [Xiaomi-Robotics-1](docs/xr1.md) behind the same `vla_hip_*` API (`engine.c` dispatches on `general.architecture`); [LingBot-VA](docs/lingbot-va.md), a world-action model on its own graph family (`lingbot-hip`, `liblingbot_hip.so`: transformer, VAE encoder and UMT5-XXL text encoder on the GPU, a Python closed loop, `python/lingbot_libero.py`).
   - Checks: clean build and `make HIP_ARCH=gfx1151 test` pass (every model's gate, LingBot-VA's transformer, VAE and text-encoder gates, int8 paths included); `tests/bitwise.sh` against a build of v0.3.4: the 52 outputs of the models v0.3.4 had (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA) are bit for bit equal, the other 144 of the 196 are new models; a `bench/ab.sh` session of every set recorded in [docs/perf/history.csv](docs/perf/history.csv) (`v0.3.4-60-gc145642`, 109 rows; LingBot-VA 5.77 s BF16 and 5.33 s int8 per predict with the cache full).
   - LIBERO closed loops as in the table above (LingBot-VA on LIBERO-10: 389/400 BF16 and 382/400 int8 over two seeds against the published 98.5%); Xiaomi-Robotics-1 on RoboCasa. X-VLA is not in this checkpoint.
   - Not in rc1: a vla.cpp comparison for LingBot-VA (vla.cpp has no engine for it), CDNA ports, and any model the batch did not finish.
@@ -118,14 +118,16 @@ unzip and open `index.html`). To run it on a Strix Halo from scratch (about
 
 ## Scope
 
-| Item | v0.3.3 |
+| Item | v0.4.0 |
 |------|--------|
-| Models | SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA |
+| Models (VLA, `vla_hip_*` API) | SmolVLA, pi0.5, GR00T N1.7 (and its GEAR-SONIC checkpoint), VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0, Xiaomi-Robotics-1, LingBot-VLA-V2, X-VLA |
+| Models (world-action, own graph family) | LingBot-VA (`lingbot-hip`, `liblingbot_hip.so`) |
 | GPU ISAs | `gfx1151` (Strix Halo) with ROCm 7.2; CDNA (`gfx90a` / `gfx942`) planned, not built or tested |
-| Weights | vla.cpp / vrfai GGUF: `vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf` (one per LIBERO suite), `vrfai/vla-jepa-libero` |
+| Weights | vrfai's GGUFs where they exist (`vrfai/smolvla-libero-gguf`, `vrfai/pi05-libero-gguf`, `vrfai/gr00tn1d7-libero-gguf`, `vrfai/vla-jepa-libero`, `vrfai/turbovla-libero-gguf`, `vrfai/vla-adapter-libero-gguf`); the others converted here from the upstream checkpoints with Embodied.cpp's, vla.cpp's or this repo's converter ([docs/gguf-provenance.md](docs/gguf-provenance.md)) |
 | Precision | BF16; opt-in int8 (W8A16) action-expert / DiT weights |
-| Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 vs vla.cpp's CPU engine (`make HIP_ARCH=gfx1151 test`) |
-| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol |
+| Gate | action cosine ≥ 0.9999 and `max\|delta\|` ≤ 3e-2 against vla.cpp's CPU engine, or where vla.cpp has no model against Embodied.cpp's CPU engine or the checkpoint's own PyTorch policy (`make HIP_ARCH=gfx1151 test`) |
+| Interfaces | C API (`src/vla_hip.h`), `vla-hip` CLI, `libvla_hip.so`, Python binding, a server for vla.cpp's `vla-server` protocol, Isaac-GR00T's policy-server protocol |
+| Closed loops | LIBERO (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0, X-VLA, LingBot-VA), RoboCasa (Xiaomi-Robotics-1), RoboTwin 2.0 (LingBot-VLA-V2; [docs/robotwin.md](docs/robotwin.md)), a MuJoCo Unitree G1 (GEAR-SONIC) |
 
 Limits: one observation per call (no batching); pi0.5 launches its kernels
 eagerly (a HIP graph would save at most ~0.5 ms there); LIBERO's success
