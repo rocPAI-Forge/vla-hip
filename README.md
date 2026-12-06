@@ -429,4 +429,4 @@ switches are in [docs/smolvla.md](docs/smolvla.md).
 
 ## License
 
-Apache License 2.0 ([LICENSE](LICENSE)), as vla.cpp.
+Apache License 2.0 ([LICENSE](LICENSE)), as vla.cpp. Third-party code and test data it includes, and their licences, are listed in [NOTICE](NOTICE); to cite the software, see [CITATION.cff](CITATION.cff).

@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use vla-hip.c in your research, please cite it as below."
+title: "vla-hip.c: a HIP inference engine for vision-language-action policies on AMD GPUs"
+type: software
+authors:
+  - family-names: He
+    given-names: Alex
+    email: heye_dev@163.com
+repository-code: "https://github.com/rocPAI-Forge/vla-hip.c"
+license: Apache-2.0
+version: 0.4.0
+date-released: "2026-12-06"
+keywords:
+  - vision-language-action
+  - robot learning
+  - inference engine
+  - HIP
+  - ROCm
+  - AMD GPU
+  - Strix Halo
+abstract: >-
+  vla-hip.c runs vision-language-action policies on AMD GPUs through
+  hand-written HIP kernels: eleven models (SmolVLA, pi0.5, GR00T N1.7,
+  VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0, Xiaomi-Robotics-1,
+  LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA) on gfx1151
+  (Strix Halo), each gated numerically against a CPU reference engine and
+  checked in simulated closed loops.

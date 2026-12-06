@@ -1,0 +1,65 @@
+vla-hip.c
+Copyright 2026 Alex He
+
+Licensed under the Apache License, Version 2.0 (LICENSE). If you use this
+software in research, please cite it (CITATION.cff).
+
+This product includes or is derived from the following third-party material.
+
+Code
+----
+
+vla.cpp (https://github.com/VinRobotics/vla.cpp), Apache License 2.0.
+  - tools/vla.cpp-timing-split.patch is a patch against vla.cpp.
+  - tools/oracle.c drives vla.cpp's C API.
+  - The LIBERO clients in python/ (python/xr0_libero.py, python/xvla_libero.py)
+    follow vla.cpp's eval/client/vla_cpp_client.py for the LIBERO environment
+    setup; modified.
+
+Embodied.cpp (https://github.com/SEU-PAISys/Embodied.cpp), Apache License 2.0.
+  - tools/embodied.cpp-clip-max-nodes.patch and
+    tools/embodied.cpp-no-servers.patch are patches against Embodied.cpp.
+  - tools/xr0_oracle.cpp and tools/xvla_oracle.cpp drive Embodied.cpp's
+    engines.
+  - tools/convert_xr1_to_gguf.py and tools/convert_lingbot_vla2_to_gguf.py
+    follow the structure of Embodied.cpp's scripts/convert_xr0_to_gguf.py
+    (the llama.cpp mmproj path through a temporary view of the checkpoint);
+    modified and extended.
+  - python/xr0_libero.py follows Embodied.cpp's adapter/sim/libero.py for the
+    LIBERO observation conversion; modified.
+
+RoboTwin (https://github.com/RoboTwin-Platform/RoboTwin), MIT License,
+  Copyright (c) 2025 Tianxing Chen.
+  - tools/robotwin_curobo_stub.patch is a patch against RoboTwin.
+
+Test data
+---------
+
+tests/data/front, tests/data/pi05_2v and the gate sets built from them
+(gr00t_gate, pi05_gate, vlajepa_gate, turbovla_gate, vla_adapter_gate,
+xvla_gate) derive from vla.cpp's assets/front.jpg (Apache License 2.0).
+
+tests/data/xr0_gate holds frames recorded from the LIBERO simulator
+(https://github.com/Lifelong-Robot-Learning/LIBERO, MIT License,
+Copyright (c) 2023 Lifelong Robot Learning).
+
+tests/data/gr00t_sonic holds frames, prompts and states from the dataset
+wsagi/SONIC-VLA-BonesSeed-V2, licensed by NVIDIA Corporation under the NVIDIA
+Open Model License
+(https://developer.download.nvidia.com/licenses/nvidia-open-model-license-agreement-june-2024.pdf).
+
+tests/data/lingbot_vla2_gate holds 256 px crops of example images bundled in
+Robbyant/lingbot-vla-v2 (Apache License 2.0): MoGe's example_images
+(https://github.com/microsoft/MoGe, MIT License, Copyright (c) Microsoft
+Corporation) and lingbot-depth's examples (Apache License 2.0).
+
+The ref.f32 files in tests/data are outputs of the reference engines named in
+each gate script (vla.cpp's CPU engine, Embodied.cpp's CPU engine, or the
+checkpoint's own PyTorch policy).
+
+Model weights
+-------------
+
+No model weights are distributed with this repository. docs/gguf-provenance.md
+lists where each GGUF the project loads comes from; each is subject to its
+upstream licence.

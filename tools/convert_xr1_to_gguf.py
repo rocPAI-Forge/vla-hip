@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Convert a Xiaomi-Robotics-1 (MiBoT) checkpoint to the GGUF pair vla-hip loads.
 
+Derived from Embodied.cpp's scripts/convert_xr0_to_gguf.py (Apache License 2.0,
+https://github.com/SEU-PAISys/Embodied.cpp) and modified; see NOTICE.
+
 Embodied.cpp's scripts/convert_xr0_to_gguf.py writes Xiaomi-Robotics-0 and
 nothing newer. This script writes the same layout for XR1, under arch ``xr1``:
 

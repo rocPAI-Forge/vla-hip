@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """LIBERO closed loop for Xiaomi-Robotics-0 on vla-hip.
 
+The LIBERO setup and observation conversion follow vla.cpp's
+eval/client/vla_cpp_client.py and Embodied.cpp's adapter/sim/libero.py (both
+Apache License 2.0), modified; see NOTICE.
+
 The simulator is the installed LIBERO package. This process owns the
 preprocessing vla.cpp's client does not have, and calls ``vla_hip.Model``
 directly:

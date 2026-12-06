@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Convert a LingBot-VLA-V2 checkpoint to the GGUF pair vla-hip loads.
 
+Its structure follows Embodied.cpp's scripts/convert_xr0_to_gguf.py (Apache
+License 2.0, https://github.com/SEU-PAISys/Embodied.cpp), modified; see NOTICE.
+
 Neither vla.cpp nor Embodied.cpp has LingBot-VLA-V2 (Embodied.cpp's converter
 covers LingBot-VA only), so this follows tools/convert_xr1_to_gguf.py: a text
 GGUF under arch ``lingbot_vla_v2`` with our own keys, plus the vision tower as

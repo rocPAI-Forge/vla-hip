@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """LIBERO closed loop for X-VLA (2toINF/X-VLA-Libero) on vla-hip.
 
+The LIBERO setup follows vla.cpp's eval/client/vla_cpp_client.py (Apache
+License 2.0), modified; see NOTICE.
+
 vla.cpp has no X-VLA. This process renders LIBERO and calls ``vla_hip.Model``
 directly, with the official evaluator's observation and action handling as
 Embodied.cpp's reference rollout mirrors it (scripts/rollout_xvla_reference.py,
