@@ -39,9 +39,8 @@ checkpoint is then identified by its index file's sha256.
 - Upstream: `robbyant/lingbot-vla-v2-6b`, revision `11c703bf` (from the hub
   cache metadata). Safetensors in `/home/amd/HF-MODELS/lingbot-vla-v2/`
   (6 shards, 25 GB; index sha256 prefix `5a753ec3`).
-- Converter: `tools/convert_lingbot_vla2_to_gguf.py`, commit `ff05eb5`
-  (branch `model/lingbot-vla2`). Our `lingbot_vla_v2.*` keys; the vision tower
-  goes through llama.cpp's mmproj converter.
+- Converter: `tools/convert_lingbot_vla2_to_gguf.py`, commit `ff05eb5`.
+  Our `lingbot_vla_v2.*` keys; the vision tower goes through llama.cpp's mmproj converter.
 - Command:
 
   ```bash
@@ -96,7 +95,7 @@ checkpoint is then identified by its index file's sha256.
 
 - Upstream: `XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa`. The revision is not in
   the cache. Safetensors in `/home/amd/HF-MODELS/xr1/hf/` (3 shards, 10 GB).
-- Converter: `tools/convert_xr1_to_gguf.py` (branch `model/xvla`, commit `9b17b52`).
+- Converter: `tools/convert_xr1_to_gguf.py` (commit `9b17b52`).
   It extends Embodied.cpp's XR0 converter; the reference is the checkpoint's
   own PyTorch model.
 - Command:
