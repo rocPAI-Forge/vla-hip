@@ -1,0 +1,39 @@
+# bench/energy.sh 2026-12-07T10:30:13+08:00 rounds=2 idle=30s warm=8s sensor=/sys/class/drm/card0/device/hwmon/hwmon5/power1_average (PPT, socket power)
+# build v0.4.0-2-gfcd93d5-dirty
+smol_2v.vla-hip r1 ms=48.96 idle_w=8.92 run_w=89.88 samples=90
+smol_2v.vla-hip-int8 r1 ms=46.93 idle_w=8.86 run_w=86.08 samples=63
+smol_2v.vlacpp-cpu r1 ms=455.75 idle_w=9.12 run_w=86.15 samples=66
+smol_2v.vlacpp-rocm r1 ms=375.36 idle_w=8.99 run_w=87.15 samples=82
+pi05_10x50.vla-hip r1 ms=136.66 idle_w=8.77 run_w=77.46 samples=203
+pi05_10x50.vla-hip-int8 r1 ms=125.65 idle_w=9.27 run_w=92.48 samples=114
+pi05_10x50.vlacpp-cpu r1 ms=1628.93 idle_w=9.64 run_w=91.44 samples=138
+pi05_10x50.vlacpp-rocm r1 ms=374.33 idle_w=8.79 run_w=91.40 samples=116
+gr00t_2v.vla-hip r1 ms=72.53 idle_w=8.83 run_w=86.03 samples=71
+gr00t_2v.vla-hip-int8 r1 ms=57.81 idle_w=9.30 run_w=85.85 samples=69
+gr00t_2v.vlacpp-cpu r1 ms=567.21 idle_w=9.50 run_w=92.19 samples=102
+gr00t_2v.vlacpp-rocm r1 ms=210.07 idle_w=8.57 run_w=89.23 samples=84
+smol_2v.vla-hip r2 ms=49.07 idle_w=9.64 run_w=85.98 samples=69
+smol_2v.vla-hip-int8 r2 ms=47.00 idle_w=9.86 run_w=86.05 samples=63
+smol_2v.vlacpp-cpu r2 ms=460.84 idle_w=8.89 run_w=86.08 samples=67
+smol_2v.vlacpp-rocm r2 ms=375.15 idle_w=8.85 run_w=87.25 samples=80
+pi05_10x50.vla-hip r2 ms=136.00 idle_w=8.75 run_w=91.81 samples=126
+pi05_10x50.vla-hip-int8 r2 ms=125.64 idle_w=9.87 run_w=92.47 samples=113
+pi05_10x50.vlacpp-cpu r2 ms=1612.49 idle_w=9.10 run_w=91.51 samples=136
+pi05_10x50.vlacpp-rocm r2 ms=374.88 idle_w=9.27 run_w=91.44 samples=116
+gr00t_2v.vla-hip r2 ms=72.82 idle_w=8.88 run_w=85.93 samples=72
+gr00t_2v.vla-hip-int8 r2 ms=57.73 idle_w=8.87 run_w=85.95 samples=69
+gr00t_2v.vlacpp-cpu r2 ms=560.39 idle_w=9.37 run_w=92.29 samples=100
+gr00t_2v.vlacpp-rocm r2 ms=209.82 idle_w=9.06 run_w=88.18 samples=84
+# medians: ms per call, idle W, run W, J per inference, J above idle
+smol_2v.vla-hip                  49.02 ms    9.3 W   87.9 W    4.310 J    3.855 J
+smol_2v.vla-hip-int8             46.97 ms    9.4 W   86.1 W    4.042 J    3.602 J
+smol_2v.vlacpp-cpu              458.29 ms    9.0 W   86.1 W   39.466 J   35.339 J
+smol_2v.vlacpp-rocm             375.25 ms    8.9 W   87.2 W   32.722 J   29.375 J
+pi05_10x50.vla-hip              136.33 ms    8.8 W   84.6 W   11.538 J   10.344 J
+pi05_10x50.vla-hip-int8         125.65 ms    9.6 W   92.5 W   11.619 J   10.417 J
+pi05_10x50.vlacpp-cpu          1620.71 ms    9.4 W   91.5 W  148.254 J  133.068 J
+pi05_10x50.vlacpp-rocm          374.61 ms    9.0 W   91.4 W   34.246 J   30.864 J
+gr00t_2v.vla-hip                 72.67 ms    8.9 W   86.0 W    6.249 J    5.605 J
+gr00t_2v.vla-hip-int8            57.77 ms    9.1 W   85.9 W    4.962 J    4.438 J
+gr00t_2v.vlacpp-cpu             563.80 ms    9.4 W   92.2 W   52.005 J   46.685 J
+gr00t_2v.vlacpp-rocm            209.94 ms    8.8 W   88.7 W   18.623 J   16.773 J
