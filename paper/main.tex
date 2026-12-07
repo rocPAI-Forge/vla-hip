@@ -242,10 +242,15 @@ Actions are robot commands, so each change is checked before it is timed.
   engine: vla.cpp's CPU engine, Embodied.cpp's CPU engine (f32 weights for
   X-VLA), or the checkpoint's own PyTorch policy on the CPU
   (Table~\ref{tab:models}). The bar is action cosine $\geq0.9999$ and
-  $\max|\Delta|\leq3\cdot10^{-2}$ against the C++ references, BF16 and INT8;
-  for LingBot-VLA-V2 against its PyTorch policy it is cosine $\geq0.999$,
-  $\max|\Delta|\leq0.3$, inside the spread between the policy's own bf16 and
-  fp32 action experts (cosine 0.994--0.999).
+  $\max|\Delta|\leq3\cdot10^{-2}$ on the arm dimensions, in BF16 and in INT8,
+  against the C++ references and Xiaomi-Robotics-1's PyTorch policy; X-VLA's
+  is tighter (0.99999 and $10^{-2}$ in BF16, 0.99998 and $2\cdot10^{-2}$ in
+  INT8). Gripper dimensions, which switch between two modes, are compared by
+  sign ($\pi_{0.5}$, GR00T N1.7) or by side of 0.5 (VLA-JEPA). LingBot-VLA-V2
+  is compared on all 14 joints against its PyTorch policy in bf16 with cosine
+  $\geq0.999$ and $\max|\Delta|\leq0.3$ (INT8: 0.998 and 0.4), inside the
+  spread between that policy's own bf16 and fp32 action experts (cosine
+  0.994--0.999).
 \item \textbf{Graph equals eager.} Graph replay and eager launch give
   bitwise identical outputs on every set.
 \item \textbf{Bitwise regression.} A change claimed not to alter numerics
@@ -263,7 +268,8 @@ Actions are robot commands, so each change is checked before it is timed.
 
 All measurements are on one Ryzen AI Max+ 395 with ROCm 7.2.1. Latencies are
 from \texttt{bench/ab.sh}: each case runs three times in separate processes,
-after the GPU has been idle for 15\,s, with 30 graph replays after warmup;
+after the GPU has been idle for 15\,s, with 30 graph replays after warmup
+($\pi_{0.5}$, which launches eagerly: 50 calls);
 we report the median of the three p50 values. The \vh{} numbers come from one
 session on the v0.4.0 build.
 

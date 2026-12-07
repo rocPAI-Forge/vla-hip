@@ -5,7 +5,8 @@ type: software
 authors:
   - family-names: He
     given-names: Alex
-    email: heye_dev@163.com
+    affiliation: "Advanced Micro Devices, Inc. (AMD)"
+    email: alehe@amd.com
 repository-code: "https://github.com/rocPAI-Forge/vla-hip.c"
 license: Apache-2.0
 version: 0.4.0
