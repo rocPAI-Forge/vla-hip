@@ -1,0 +1,527 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small}
+
+\newcommand{\vh}{\textsc{vla-hip}}
+
+\title{\vh: Real-Time Vision-Language-Action Inference on an AMD APU\\
+with Hand-Written HIP Kernels and Reference-Gated Numerics}
+\author{Alex He\\\small Independent\quad\texttt{heye\_dev@163.com}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Vision-language-action (VLA) policies are deployed on small computers next to
+the robot, where their inference latency sets the control rate. Optimized VLA
+inference exists for NVIDIA GPUs and for CPUs, but on AMD hardware only
+generic compilation is available, and a recent benchmark on an AMD Ryzen AI
+Max+ 395 finds no fused kernels or low-bit paths for VLAs there. We present
+\vh{}, a single HIP inference engine that runs eleven open policies on the
+Radeon 8060S integrated GPU of that chip (gfx1151): SmolVLA, $\pi_{0.5}$,
+GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and -1,
+LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA. Every model is
+gated numerically against an independent CPU reference (action cosine
+$\geq 0.9999$ for the models with a C++ reference), every release is checked
+bit for bit against the previous one, and every model runs in a simulated
+closed loop, where its task success matches the reference engine's. \vh{} is
+7.9 to 22.7$\times$ faster than the CPU reference engines, 2.4 to 8.1$\times$
+faster than vla.cpp's own ROCm backend, 1.7 to 3.7$\times$ faster than the
+best PyTorch configuration on the same GPU, and uses 3 to 13$\times$ less
+energy per inference than vla.cpp's engines. An ablation shows that the gain
+comes from GEMM and attention kernels shaped for the few-row matrices of a
+VLA call, not from launch overhead: graph capture changes latency by at most
+2\%. The code, the gates and every measurement script are open source.
+\end{abstract}
+
+\section{Introduction}
+
+A VLA policy maps camera images, a language instruction and the robot state
+to a chunk of future actions. Most current policies share one structure: a
+vision-language backbone encodes a prefix once, and an action head generates
+the chunk, often in several flow-matching or diffusion steps over a few dozen
+action tokens~\cite{black2025pi0,black2025pi05,bjorck2025gr00t,shukor2025smolvla}.
+On the robot, the time of one such call bounds how often the policy can
+replan, and slow calls force long open-loop action chunks.
+
+Deployment-oriented runtimes exist for some of these models. TensorRT and
+FlashRT~\cite{su2026flashrt} target NVIDIA GPUs; vla.cpp~\cite{nguyen2026vlacpp}
+and Embodied.cpp~\cite{xu2026embodiedcpp} are portable C++ runtimes built on
+ggml. On AMD's Strix Halo APU, a 40-CU RDNA~3.5 GPU sharing LPDDR5X
+memory with sixteen Zen~5 cores in one package, the situation is different:
+VLA-HWBench~\cite{vlahwbench2026} measures eighteen VLAs on this chip and
+finds that ``only compilation exists there'', that optimization widens the gap
+to an NVIDIA Jetson AGX Thor from 2.0--2.5$\times$ to 5.7--7.8$\times$, and
+that the vision stage runs largely without the matrix units.
+
+This report describes \vh{}, an inference engine written directly in HIP for
+this GPU (gfx1151), and what it achieves. Its contributions are:
+\begin{enumerate}
+\item \textbf{One engine, eleven models.} Ten VLA policies behind one C API,
+  covering flow-matching action experts with joint attention over the
+  backbone's KV ($\pi_{0.5}$, SmolVLA, LingBot-VLA-V2 with a 32-expert MoE),
+  DiTs that cross-attend to backbone layers (GR00T N1.7, VLA-JEPA,
+  Xiaomi-Robotics-0/1, X-VLA), and one-pass decoders (TurboVLA, VLA-Adapter),
+  plus a world-action model (LingBot-VA) with video diffusion on its own
+  graph family (\S\ref{sec:engine}).
+\item \textbf{Reference-gated numerics for robot-critical inference.} Each
+  model has a numeric gate against an independent reference, graph and eager
+  execution agree bit for bit, each release is compared bit for bit with the
+  last over 228 outputs, and a noise-floor test compares engine differences
+  with the spread of the policy's own sampling noise (\S\ref{sec:correctness}).
+\item \textbf{Measurements on one APU.} Latency against CPU engines, vla.cpp's
+  ROCm backend and PyTorch with \texttt{torch.compile} on the same GPU; an
+  ablation of the optimizations; energy per inference; and rooflines
+  (\S\ref{sec:eval}).
+\item \textbf{Closed-loop evidence.} LIBERO~\cite{liu2023libero} for eight
+  VLAs on all four suites and for LingBot-VA on LIBERO-10, RoboCasa for
+  Xiaomi-Robotics-1, RoboTwin~2.0 for LingBot-VLA-V2, and LIBERO against the
+  wall clock, where the faster engine reaches the goal sooner
+  (\S\ref{sec:closedloop}).
+\end{enumerate}
+
+\section{Background and related work}
+
+\paragraph{VLA policies and their action generators.} OpenVLA-style models
+decode actions token by token~\cite{kim2024openvla}. Flow-matching policies
+such as $\pi_0$/$\pi_{0.5}$~\cite{black2025pi0,black2025pi05} and
+SmolVLA~\cite{shukor2025smolvla} run a separate action expert that attends to
+the backbone's keys and values for 10 steps over a 50-action chunk. GR00T
+N1~\cite{bjorck2025gr00t} and its successors use a DiT over action tokens that
+cross-attends to backbone features; X-VLA~\cite{zheng2026xvla} adds
+soft prompts per embodiment; VLA-Adapter~\cite{wang2026vlaadapter} predicts
+the chunk in one pass through a bridge-attention head. Whatever the head, a
+call has the same shape: a prefix of a few hundred tokens processed once, and
+an action head over 10--60 tokens, run once or a few times.
+
+\paragraph{Inference runtimes.} TensorRT and FlashRT~\cite{su2026flashrt}
+reach tens of milliseconds for $\pi_{0.5}$ and GR00T N1.7 on a Jetson AGX Thor
+with fused kernels, CUDA graphs and FP8/NVFP4 weights; FlashRT also has a ROCm
+backend for CDNA data-center GPUs (MI300X, MI350X) but not for RDNA APUs.
+vla.cpp~\cite{nguyen2026vlacpp} and Embodied.cpp~\cite{xu2026embodiedcpp} are
+portable ggml-based C++ runtimes with CPU and GPU backends, including ROCm for
+vla.cpp. LeRobot~\cite{cadene2024lerobot} runs several policies in PyTorch
+with an optional \texttt{torch.compile}.
+
+\paragraph{Characterization.} VLA-HWBench~\cite{vlahwbench2026} measures
+eighteen open VLAs on a Jetson AGX Thor and on the Ryzen AI Max+ PRO 395, the
+chip of this work, with a seven-stage breakdown; Vishwanathan et
+al.~\cite{vishwanathan2026characterizing} identify action generation as the
+bottleneck on edge architectures. \vh{} takes the remedy VLA-HWBench calls
+for, kernel fusion and low-bit weights for more models and platforms, to the
+AMD APU, and we use its PyTorch measurements on the same chip as one baseline
+(\S\ref{sec:eval}).
+
+\section{Platform and workload}
+\label{sec:platform}
+
+The Ryzen AI Max+ 395 integrates a Radeon 8060S GPU (gfx1151, RDNA~3.5, 40
+compute units, wave32, WMMA matrix instructions) with sixteen Zen~5 cores and
+a 256-bit LPDDR5X-8000 memory system shared by both. Table~\ref{tab:ceilings}
+lists ceilings measured with a micro-benchmark shipped in the repository.
+Two properties shape the engine. First, BF16, FP16 and INT8 WMMA run at the
+same rate, about 48--50\,TFLOP/s (TOP/s for INT8), so INT8 saves bytes, not
+compute. Second, DRAM bandwidth is about 240\,GB/s, behind a 32\,MB last-level
+cache (MALL) at about 1\,TB/s.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrl}
+\toprule
+Ceiling & Measured & Note \\
+\midrule
+WMMA BF16$\to$FP32 & 48--50 TFLOP/s & $40\times512$ FLOP/clk at 2.4--2.5 GHz \\
+WMMA IU8$\to$I32 & 49--51 TOP/s & same rate as BF16 \\
+FP32 FMA (VALU) & 16.8 TFLOP/s & \\
+DRAM read & 238--240 GB/s & LPDDR5X-8000, 256 bit (256 GB/s peak) \\
+MALL, 4--32 MB working set & $\sim$1.04 TB/s & 32 MB Infinity Cache \\
+L2, $\leq$1--2 MB & $\sim$4.3 TB/s & \\
+\bottomrule
+\end{tabular}
+\caption{Measured ceilings of the Radeon 8060S (gfx1151), from
+\texttt{bench/roofline/hw\_probe.hip}.}
+\label{tab:ceilings}
+\end{table}
+
+A VLA call on this hardware is dominated by matrices with few rows. The
+prefix has a few hundred rows (vision patches and prompt tokens); the action
+head has 10--60. A GEMM with $T$ rows and a $K\times N$ weight performs
+$2TKN$ operations on $2KN$ weight bytes, so at $T\leq 64$ it is
+memory-bound by a wide margin (the ridge point is about 200 operations per
+byte), and its time is the time to stream the weights once. Vendor GEMM
+libraries are tuned for large $T$; at small $T$ their tiles leave most of the
+GPU idle or re-read weights.
+
+\section{Engine design}
+\label{sec:engine}
+
+\vh{} is written in C and HIP, without a framework. A model is loaded from a
+GGUF file; \texttt{engine.c} dispatches on its architecture to one of the
+model files, which share one set of kernels. Table~\ref{tab:models} lists the
+models.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccl}
+\toprule
+Model & Action generation & Views & Actions $\times$ steps & Gate reference \\
+\midrule
+SmolVLA & flow-matching expert, joint attn. & 2 & 50 $\times$ 10 & vla.cpp CPU \\
+$\pi_{0.5}$ & flow-matching expert, joint attn. & 2 & 50 $\times$ 10 & vla.cpp CPU \\
+GR00T N1.7 & DiT, cross-attn. to LM & 2 & 40 $\times$ 4 & vla.cpp CPU \\
+VLA-JEPA & DiT, cross-attn. to LM & 2 & 7 $\times$ 4 & vla.cpp CPU \\
+TurboVLA & ACT decoder, one pass & 2 & 12 $\times$ 1 & vla.cpp CPU \\
+VLA-Adapter & bridge attention, one pass & 2 & 8 $\times$ 1 & vla.cpp CPU \\
+Xiaomi-Robotics-0 & DiT over LM K/V (16 layers) & 2 & 30 $\times$ 5 & Embodied.cpp CPU \\
+Xiaomi-Robotics-1 & DiT over LM K/V (36 layers) & 3 & 10 $\times$ 5 & PyTorch, CPU, f32 \\
+LingBot-VLA-V2 & MoE expert (32 experts, top 4) & 3 & 50 $\times$ 10 & PyTorch, CPU, bf16 \\
+X-VLA & soft-prompted DiT & 2 & 30 $\times$ 10 & Embodied.cpp CPU, f32 \\
+LingBot-VA & video + action diffusion (WAM) & 2 & chunk-wise & PyTorch, CPU \\
+\bottomrule
+\end{tabular}
+\caption{The models. Backbones range from DINOv3 + BERT (TurboVLA) to
+Qwen3-VL-4B (Xiaomi-Robotics-0/1, LingBot-VLA-V2). All weights are open; the
+GGUF files are published by vrfai or converted from the upstream checkpoints
+with the converters named in the repository.}
+\label{tab:models}
+\end{table}
+
+\paragraph{Residency.} All weights are uploaded once and packed into the
+layouts the kernels read. The prefix runs once per call and its keys and values
+stay on the GPU for the action head; no activation returns to the host between
+denoising steps.
+
+\paragraph{GEMMs for few rows.} The core is a family of BF16 WMMA GEMMs chosen
+by the row count: a packed kernel for $T\leq64$ that streams the pre-packed
+weight once with each wave computing a narrow column strip; a mid-size kernel
+for 65--256 rows with K-chunking and K-start rotation to spread DRAM pages;
+a wide-tile kernel for the vision towers; and a tiled kernel with LDS double
+buffering for large prefixes. Bias, activations (GELU, GeGLU), RoPE,
+residual adds and adaptive-norm modulation are fused into the epilogues where
+a model needs them.
+
+\paragraph{Attention.} Short-sequence attention uses FP16 WMMA with FP32
+softmax accumulation: a flash-style kernel for the prefix, a kernel for the
+action expert's joint attention over the cached prefix keys and values
+($\pi_{0.5}$), cross-attention of DiT blocks to backbone layers, and FP16 WMMA
+ViT attention where it passes the gate (VLA-JEPA, Xiaomi-Robotics-1).
+
+\paragraph{Graphs and precision.} The whole call, including the denoising
+loop, is captured in one HIP graph where the model allows it. BF16 is the
+default; an opt-in W8A16 path stores the action head's GEMM weights as INT8
+with one scale per output column and keeps activations in BF16.
+
+\section{Correctness methodology}
+\label{sec:correctness}
+
+Actions are robot commands, so each change is checked before it is timed.
+\begin{itemize}
+\item \textbf{Numeric gate.} Each model has 8 input sets (2 for SmolVLA) of
+  images, prompt, state and noise, and a reference chunk from an independent
+  engine: vla.cpp's CPU engine, Embodied.cpp's CPU engine (f32 weights for
+  X-VLA), or the checkpoint's own PyTorch policy on the CPU
+  (Table~\ref{tab:models}). The bar is action cosine $\geq0.9999$ and
+  $\max|\Delta|\leq3\cdot10^{-2}$ against the C++ references, BF16 and INT8;
+  for LingBot-VLA-V2 against its PyTorch policy it is cosine $\geq0.999$,
+  $\max|\Delta|\leq0.3$, inside the spread between the policy's own bf16 and
+  fp32 action experts (cosine 0.994--0.999).
+\item \textbf{Graph equals eager.} Graph replay and eager launch give
+  bitwise identical outputs on every set.
+\item \textbf{Bitwise regression.} A change claimed not to alter numerics
+  must reproduce all 228 gate outputs of the previous build bit for bit
+  (\texttt{tests/bitwise.sh}); v0.4.0 reproduced all 196 outputs of the
+  release before it and added 32.
+\item \textbf{Noise floor.} A change that does alter numerics is compared on
+  LIBERO requests recorded from closed loops: its distance from the reference
+  engine must stay below the distance between two noise seeds of the
+  reference itself.
+\end{itemize}
+
+\section{Evaluation}
+\label{sec:eval}
+
+All measurements are on one Ryzen AI Max+ 395 with ROCm 7.2.1. Latencies are
+from \texttt{bench/ab.sh}: each case runs three times in separate processes,
+after the GPU has been idle for 15\,s, with 30 graph replays after warmup;
+we report the median of the three p50 values. The \vh{} numbers come from one
+session on the v0.4.0 build.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+& \multicolumn{2}{c}{\vh{}} & \multicolumn{2}{c}{CPU reference} &
+\multicolumn{2}{c}{vla.cpp ROCm} & \multicolumn{2}{c}{PyTorch, this GPU} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Model & BF16 & INT8 & ms & $\times$ & ms & $\times$ & ms & $\times$ \\
+\midrule
+SmolVLA & 46.9 & 44.8 & 511 & 10.9 & 378.5 & 8.1 & 78$^a$ & 1.7 \\
+$\pi_{0.5}$ & 129.4 & 117.8 & 1586 & 12.2 & 375.9 & 2.9 & 442$^b$ & 3.4 \\
+GR00T N1.7 & 69.3 & 53.8 & 548 & 7.9 & 210.1 & 3.0 & 258$^c$ & 3.7 \\
+VLA-JEPA & 47.9 & 46.6 & 544 & 11.4 & 164.5 & 3.4 & -- & -- \\
+TurboVLA & 11.0 & -- & 123 & 11.2 & 33.9 & 3.1 & -- & -- \\
+VLA-Adapter & 63.8 & -- & 936 & 14.7 & 153.8 & 2.4 & 114$^b$ & 1.8 \\
+Xiaomi-Robotics-0 & 84.6 & 78.0 & 1175$^d$ & 13.9 & -- & -- & -- & -- \\
+Xiaomi-Robotics-1 & 135.8 & 121.4 & 3089$^e$ & 22.7 & -- & -- & -- & -- \\
+LingBot-VLA-V2 & 358.0 & 306.4 & 2965$^f$ & 8.3 & -- & -- & -- & -- \\
+X-VLA & 115.7 & 122.7 & 2121$^d$ & 18.3 & -- & -- & 206$^b$ & 1.8 \\
+\bottomrule
+\end{tabular}
+\caption{Latency per call (ms) and speed-up of \vh{} BF16. CPU reference:
+vla.cpp's CPU engine (16 threads) unless marked; $^d$Embodied.cpp's CPU
+engine; $^e$the checkpoint's PyTorch policy in f32 on the CPU; $^f$in bf16.
+PyTorch on this GPU (ROCm 7.2, PyTorch 2.14): $^a$LeRobot with
+\texttt{torch.compile} max-autotune, measured here; $^b$VLA-HWBench's best
+configuration on the same chip; $^c$Isaac-GR00T's compile recipe, with a
+16-action chunk where \vh{} runs 40. LingBot-VA, a world-action model, takes
+5.78\,s per predict with its cache full (5.34\,s INT8) against 41--45\,s for its
+PyTorch reference on the CPU.}
+\label{tab:latency}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_latency.pdf}
+\caption{Latency per call, log scale. Missing bars: no vla.cpp ROCm build for
+the model, or no PyTorch measurement on this GPU.}
+\label{fig:latency}
+\end{figure}
+
+\paragraph{Against other engines.} Table~\ref{tab:latency} and
+Figure~\ref{fig:latency} compare \vh{} with three kinds of baseline. Against
+the CPU reference engines it is 7.9--22.7$\times$ faster, and against
+vla.cpp's own ROCm backend, which runs the same GGUF files through ggml's HIP
+kernels, 2.4--8.1$\times$.
+
+\paragraph{Against PyTorch on the same GPU.} To check that VLA-HWBench's PyTorch
+numbers describe this machine, we ran its SmolVLA configuration (LeRobot
+0.6.1, PyTorch 2.14.1+rocm7.2, \texttt{HuggingFaceVLA/smolvla\_libero}) here:
+\texttt{torch.compile} max-autotune takes 78.2\,ms against VLA-HWBench's
+77.7\,ms, reduce-overhead 117.4\,ms against 109\,ms, and eager 179.3\,ms
+against 140\,ms. The compiled numbers, which are the ones we compare with,
+agree within 1\%. \vh{} is 1.7$\times$ faster than compiled PyTorch for
+SmolVLA, 1.8$\times$ for VLA-Adapter and X-VLA, 3.4$\times$ for $\pi_{0.5}$
+and 3.7$\times$ for GR00T N1.7. The gains are largest for the models whose
+PyTorch call is least captured by compilation: Isaac-GR00T compiles only the
+action head, and LeRobot pads $\pi_{0.5}$'s prompt.
+
+\paragraph{Across platforms.} For context, VLA-HWBench reports on a Jetson AGX
+Thor: FlashRT runs $\pi_{0.5}$ at 72.8\,ms (FP16) and 44.4\,ms (NVFP4) for 10
+actions, and GR00T N1.7 at 80.7\,ms (FP16) and 45.6\,ms (NVFP4) for 16 actions.
+\vh{} runs $\pi_{0.5}$ with 10 actions at 124.2\,ms (111.5\,ms INT8) and GR00T
+N1.7 with 40 actions at 69.3\,ms (53.8\,ms INT8) on the APU; the workloads
+differ in prompt length and chunk size, so this is context, not a matched
+comparison.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_ablation.pdf}
+\caption{Ablation ladder: each bar turns one optimization on, from the
+reference paths the engine still carries (hipBLAS GEMMs and FP32 attention,
+eager launch) to the default build. Median of three runs.}
+\label{fig:ablation}
+\end{figure}
+
+\paragraph{Ablation.} Figure~\ref{fig:ablation} turns the optimizations on one
+at a time, using the reference paths the engine keeps for checking. For
+SmolVLA, replacing hipBLAS with the packed WMMA GEMMs takes the call from 372
+to 246\,ms, fused FP16 attention to 47.7\,ms, the HIP graph to 47.0\,ms and
+INT8 expert weights to 44.7\,ms: 8.3$\times$ in total. For $\pi_{0.5}$ the
+GEMMs give 4.65$\times$ (916 to 197\,ms), attention 1.51$\times$ and INT8
+1.11$\times$: 7.8$\times$ in total. For GR00T N1.7 the graph changes nothing
+(69.8 to 69.5\,ms) and INT8 DiT weights save 22\% (54.1\,ms); for VLA-JEPA the
+graph changes latency by 2\% and FP16 ViT attention saves 4\%. Graph capture,
+the main gain of \texttt{torch.compile} in PyTorch (it cuts $\pi_{0.5}$'s
+kernel launches from about 13{,}000 to 15~\cite{vlahwbench2026}), matters
+little here because the engine issues few, large kernels; the time is in the
+kernels themselves.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_energy.pdf}
+\caption{Energy per inference from the APU's socket power (amdgpu PPT, CPU
+and GPU together), log scale.}
+\label{fig:energy}
+\end{figure}
+
+\paragraph{Energy.} The APU's socket power, sampled every 100\,ms while an
+engine runs continuously, stays at 85--92\,W whichever engine runs, so energy
+per inference follows latency (Figure~\ref{fig:energy}): SmolVLA takes 4.3\,J
+on \vh{} against 39.5\,J on vla.cpp's CPU engine and 32.7\,J on its ROCm
+backend; $\pi_{0.5}$ 11.5\,J against 148.3\,J and 34.2\,J; GR00T N1.7 6.2\,J
+(5.0\,J INT8) against 52.0\,J and 18.6\,J. Idle power is about 9\,W.
+\vh{} also leaves the CPU almost free: it keeps two cores busy while
+predicting by default and one with blocking synchronization, where vla.cpp's
+CPU engine fills all sixteen.
+
+\paragraph{Where the time goes.} Per-operator rooflines built from each model's
+GEMM and attention shapes (\texttt{bench/roofline/roofline.py}) give floors
+of 61--72\% of the measured time end to end for the models analysed in detail
+(e.g.\ $\pi_{0.5}$ 130.0\,ms against an 87\,ms floor, SmolVLA 46.8 against
+32, GR00T N1.7 69.0 against 50, LingBot-VLA-V2 356.6 against 217.7). The
+denoising steps are memory-bound, which is why INT8 weights help the action
+heads; the dense prefix of $\pi_{0.5}$ is compute-bound and power-capped.
+INT8 does not always help: X-VLA's DiT runs 262 rows, where its GEMMs are no
+longer memory-bound, and the byte-to-BF16 conversion costs more than halving
+the weight bytes saves (122.7 against 115.7\,ms).
+
+\section{Closed loop}
+\label{sec:closedloop}
+
+Speed is useful only if the policy still succeeds. Table~\ref{tab:libero}
+summarizes LIBERO~\cite{liu2023libero} with vla.cpp's client and settings,
+200 episodes per suite, \vh{} averaged over two noise seeds where the model
+takes noise, next to vla.cpp's (or Embodied.cpp's) CPU engine through the same
+client and server.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+Model & \vh{} BF16 & \vh{} INT8 & CPU engine, same harness & Suites \\
+\midrule
+GR00T N1.7 & 93.2 & 94.1 & 94.3 & 4 \\
+$\pi_{0.5}$ & 72.8 & 72.6 & 71.9 & 4 \\
+SmolVLA & 67.4 & 67.9 & 66.8 & 4 \\
+VLA-JEPA & 98.1 & 98.4 & 97.6 & 4 \\
+TurboVLA & 97.3 & -- & 97.6 & 4 \\
+VLA-Adapter & 97.1 & -- & 96.3 & 4 \\
+Xiaomi-Robotics-0 & 97.9 & 97.3 & 97.9 & 4 \\
+X-VLA & 97.3 & 96.9 & 96.8 & 4 \\
+LingBot-VA & 97.3 & 95.5 & -- & LIBERO-10 \\
+\bottomrule
+\end{tabular}
+\caption{LIBERO success (\%), mean over the suites run. The CPU engine is
+vla.cpp's, Embodied.cpp's for Xiaomi-Robotics-0 and X-VLA; LingBot-VA has no
+C++ engine. Per-suite numbers are in the repository's README.}
+\label{tab:libero}
+\end{table}
+
+Across the eight VLA models the mean success of \vh{} BF16 lies within
+1.1 points of the CPU engine's in the same harness, and INT8 within 1.0
+point of BF16, inside the run-to-run spread of 200-episode suites. Beyond
+LIBERO, Xiaomi-Robotics-1 runs RoboCasa through Xiaomi's own evaluation
+client; LingBot-VLA-V2's RoboTwin~2.0 checkpoint succeeds on 10 of 10 seeds
+of \texttt{beat\_block\_hammer}, on raw renders and on renders denoised by
+OIDN on the GPU; and GR00T N1.7's GEAR-SONIC checkpoint drives a simulated
+Unitree G1 in real time through Isaac-GR00T's policy-server protocol.
+
+\paragraph{Against the clock.} When the simulated robot waits for every
+inference and acts at 20\,Hz, the policy rate is the inverse of the latency:
+$\pi_{0.5}$ runs at 0.6\,Hz on vla.cpp's CPU engine and 7.5\,Hz on \vh{} (recorded on the v0.3.1 engine),
+SmolVLA at 1.9 against 20\,Hz, GR00T N1.7 at 1.8 against 14\,Hz. On LIBERO-10
+scenes \vh{} reaches LIBERO's success check 1.5--3.2$\times$ sooner in wall
+time ($\pi_{0.5}$: 14--26\,s against 46--69\,s).
+
+\section{Lessons}
+
+\begin{itemize}
+\item \textbf{Shape the GEMM to the row count.} The largest single gains in
+  the ablation come from GEMMs that stream each weight once at 10--300 rows,
+  not from graph capture or fusion of elementwise operations.
+\item \textbf{INT8 pays where the call is memory-bound.} With BF16 and INT8
+  WMMA at the same rate, INT8 weights help the action heads (up to 22\% for
+  GR00T N1.7) and hurt where a GEMM has hundreds of rows (X-VLA).
+\item \textbf{Let the gates decide defaults.} Faster variants that change
+  numerics stay opt-in until they pass the gate and the noise-floor check:
+  FP16 ViT attention is the default for VLA-JEPA after that check and stays
+  opt-in for GR00T N1.7.
+\item \textbf{The APU is power-capped.} Socket power is near its limit for
+  every engine, so on this chip faster also means less energy.
+\end{itemize}
+
+\section{Limitations}
+
+\vh{} has been built and tested on one ISA (gfx1151); CDNA ports are
+planned but not done. All closed loops are in simulation. The PyTorch
+baselines on this GPU are VLA-HWBench's except SmolVLA, which we re-measured,
+and some of their workloads differ from \vh{}'s (GR00T N1.7's chunk, $\pi_{0.5}$'s
+prompt). The RoboTwin evaluation covers one task, and its denoised renders use
+the colour image only. LingBot-VA's and LingBot-VLA-V2's references are PyTorch
+policies on the CPU, with no second C++ implementation.
+
+\section{Availability}
+
+Code, gates, input sets, measurement scripts and the logs behind every number
+in this report: \url{https://github.com/rocPAI-Forge/vla-hip.c} (Apache License
+2.0), release v0.4.0. The GGUF files are vrfai's or converted from the
+upstream checkpoints with the converters in the repository.
+
+\section*{Acknowledgments}
+This work builds on vla.cpp and Embodied.cpp, whose CPU engines serve as
+references, and on the open checkpoints of the model authors. The code was
+developed with AI coding assistants.
+
+\begin{thebibliography}{99}\small
+
+\bibitem{black2025pi0} K.~Black, N.~Brown, D.~Driess, A.~Esmail, M.~Equi, C.~Finn, et al.
+$\pi_0$: A vision-language-action flow model for general robot control. In
+\emph{Robotics: Science and Systems (RSS)}, 2025.
+
+\bibitem{black2025pi05} K.~Black, N.~Brown, J.~Darpinian, K.~Dhabalia, D.~Driess, A.~Esmail, et al.
+$\pi_{0.5}$: A vision-language-action model with open-world generalization.
+In \emph{Conference on Robot Learning (CoRL)}, PMLR 305, pp.~17--40, 2025.
+
+\bibitem{bjorck2025gr00t} J.~Bjorck, F.~Casta\~neda, N.~Cherniadev, X.~Da, R.~Ding, L.~Fan, et al.
+GR00T N1: An open foundation model for generalist humanoid robots.
+arXiv:2503.14734, 2025.
+
+\bibitem{shukor2025smolvla} M.~Shukor, D.~Aubakirova, F.~Capuano, P.~Kooijmans, S.~Palma, A.~Zouitine, et al.
+SmolVLA: A vision-language-action model for affordable and efficient robotics.
+arXiv:2506.01844, 2025.
+
+\bibitem{kim2024openvla} M.~J.~Kim, K.~Pertsch, S.~Karamcheti, T.~Xiao, A.~Balakrishna, S.~Nair, et al.
+OpenVLA: An open-source vision-language-action model. In \emph{CoRL}, PMLR 270,
+pp.~2679--2713, 2024.
+
+\bibitem{zheng2026xvla} J.~Zheng, J.~Li, Z.~Wang, D.~Liu, X.~Kang, Y.~Feng, Y.~Zheng, J.~Zou, et al.
+X-VLA: Soft-prompted transformer as scalable cross-embodiment
+vision-language-action model. In \emph{ICLR}, pp.~60580--60606, 2026.
+
+\bibitem{wang2026vlaadapter} Y.~Wang, P.~Ding, L.~Li, C.~Cui, Z.~Ge, X.~Tong, W.~Song, H.~Zhao, et al.
+VLA-Adapter: An effective paradigm for tiny-scale vision-language-action model.
+In \emph{AAAI}, 40(22), pp.~18638--18646, 2026.
+
+\bibitem{su2026flashrt} L.~Su. FlashRT: A realtime inference engine for
+small-batch, latency-sensitive AI workloads.
+\url{https://github.com/flashrt-project/FlashRT}, 2026.
+
+\bibitem{nguyen2026vlacpp} K.~D.~Nguyen, H.~T.~Ho, C.~T.~Nguyen, T.~Q.~Duong, L.~D.~Le, D.~M.~H.~Nguyen, V.~A.~Ngo, and A.~T.~Le.
+vla.cpp: A unified inference runtime for vision-language-action models.
+arXiv:2606.08094, 2026.
+
+\bibitem{xu2026embodiedcpp} L.~Xu, B.~Li, H.~Wu, C.~Han, X.~Li, M.~Hua, S.~Jiang, T.~Cao, C.~Li, S.~Zhong, and S.~Wang.
+Embodied.cpp: A portable inference runtime of embodied AI models on
+heterogeneous robots. arXiv:2607.02501, 2026.
+
+\bibitem{vlahwbench2026} VLA-HWBench: Where the time goes when VLA models run
+on edge hardware. arXiv:2610.34717, 2026.
+
+\bibitem{vishwanathan2026characterizing} M.~Vishwanathan, S.~Subramanian, and A.~Raghunathan.
+Characterizing VLA models: Identifying the action generation bottleneck for
+edge AI architectures. arXiv:2603.02271, 2026.
+
+\bibitem{cadene2024lerobot} R.~Cadene, S.~Alibert, A.~Soare, Q.~Gallouedec, A.~Zouitine, S.~Palma, et al.
+LeRobot: State-of-the-art machine learning for real-world robotics in PyTorch.
+\url{https://github.com/huggingface/lerobot}, 2024.
+
+\bibitem{liu2023libero} B.~Liu, Y.~Zhu, C.~Gao, Y.~Feng, Q.~Liu, Y.~Zhu, and P.~Stone.
+LIBERO: Benchmarking knowledge transfer for lifelong robot learning. In
+\emph{NeurIPS Datasets and Benchmarks}, vol.~36, pp.~44776--44791, 2023.
+
+\end{thebibliography}
+\end{document}
