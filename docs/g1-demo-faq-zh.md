@@ -106,7 +106,7 @@ CPU 和 GPU 共用同一块内存和同一份功耗预算（这是 APU）：总�
 进程之间通过共享内存和 ZeroMQ 通信。
 
 用进程而不用线程，是因为 Python 的 GIL（1 kHz 和 50 Hz 的循环不能等 VLA 那边的 Python
-代码），也为了隔离；PyTorch ROCm 基线里的真机方案也是这三个独立进程。机器人状态走带 seqlock 的
+代码），也为了隔离；真机部署也会是这三个独立进程。机器人状态走带 seqlock 的
 共享内存，动作块走 ZeroMQ IPC（push/pull），协议走 ZeroMQ TCP（request/reply，
 msgpack）。线程会继承亲和性，所以 ROCm 和 ONNX Runtime 自己起的线程也留在所属进程的核上。
 绑核并不等于独占：没有 `isolcpus`、`SCHED_FIFO` 和 PM QoS（需要 root，这里没配），
@@ -129,7 +129,7 @@ msgpack）。线程会继承亲和性，所以 ROCm 和 ONNX Runtime 自己起�
 ### 这是照着 NVIDIA 某个真机演示复刻的吗？
 
 **一句话：** 不是；它组合了 NVIDIA 的 G1 控制器和部署代码、第三方为 G1 微调的 GR00T N1.7
-检查点、一份 AMD 平台的PyTorch ROCm 基线，以及我们用公开部件重建的闭环。
+检查点，以及我们在 AMD 平台上用公开部件搭建的闭环。
 
 | 部分 | 来源 | 是否 NVIDIA 的 |
 |------|------|----------------|
@@ -138,8 +138,8 @@ msgpack）。线程会继承亲和性，所以 ROCm 和 ONNX Runtime 自己起�
 | G1 模型（MJCF、50 个网格） | 同一个仓库 | 是 |
 | 策略服务端协议和图像预处理 | `NVIDIA/Isaac-GR00T`，提交 3df8b38 | 是 |
 | VLA 检查点和数据集 | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`、`wsagi/SONIC-VLA-BonesSeed-V2` | 否：wsagi 发布的 GR00T N1.7 微调版 |
-| 演示设计：进程、频率、核分配、模拟 EtherCAT 总线、延迟目标 | the PyTorch ROCm baseline's setup | 否 |
-| 闭环本身：物理、总线和电机 PD、场景、观测构造、弹性带 | 按PyTorch ROCm 基线的频率和核分配在这里重建；PyTorch ROCm 基线的代码没有公开 | 否 |
+| 演示设计：进程、频率、核分配、模拟 EtherCAT 总线、延迟目标 | 本仓库，针对这颗 APU 设计 | 否 |
+| 闭环本身：物理、总线和电机 PD、场景、观测构造、弹性带 | 在这里用上面的公开部件搭建 | 否 |
 
 我们手上没有资料表明 NVIDIA 用这个检查点加 GEAR-SONIC 在真机 G1 上跑过。比较准确的说法
 是：基于 NVIDIA GR00T N1.7 和 GEAR-SONIC 全身控制器，采用 NVIDIA 的 G1 部署参数和
@@ -147,12 +147,12 @@ Isaac-GR00T 协议，在仿真中搭建的闭环演示。
 
 出处：[gr00t-sonic-zh.md](gr00t-sonic-zh.md) 第 3、9 节。
 
-### “PyTorch ROCm 基线”是什么，123 ms 对 64 ms 比的是什么？
+### 123 ms 对 64 ms 比的是什么？
 
-**一句话：** PyTorch ROCm 基线在同一颗芯片上用 PyTorch on ROCm 运行同一个检查点；vla-hip 完成
-同样的工作，用时约一半。
+**一句话：** 同一颗芯片上，同样的频率和核分配下，用 PyTorch on ROCm 运行同一个检查点；
+vla-hip 完成同样的工作，用时约一半。
 
-| | PyTorch ROCm 基线（PyTorch，ROCm 7.2.4） | vla-hip |
+| | PyTorch ROCm（ROCm 7.2.4） | vla-hip |
 |-|-------------------------------:|--------:|
 | BF16，4 步，GPU 空闲 p50 | 123 ms | 引擎 61.4 ms |
 | BF16，4 步，闭环中 5 Hz，p50（p99） | 123（124）ms | 观测到动作 64.6（65.6）ms |
@@ -290,7 +290,7 @@ flash attention、每次调用一个 HIP graph）。在 LIBERO 的 GR00T N1.7 �
 |------|------|--------|------|--------|
 | 默认 | BF16 | BF16，GEMM 用 FP32 累加 | 不设 | 是 |
 | int8 DiT（W8A16） | DiT 的 GEMM 权重在加载时量化为 int8 | BF16 | `VLA_HIP_EXPERT_I8=1` | 否（第 6 节测了它） |
-| 只量化 DiT 的 FFN | DiT 的 FFN 权重为 int8 | BF16 | `VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1` | 否；这是PyTorch ROCm 基线的 int8 范围 |
+| 只量化 DiT 的 FFN | DiT 的 FFN 权重为 int8 | BF16 | `VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1` | 否；这是 PyTorch 基线的 int8 范围 |
 
 检查点本身就是 BF16，它的数值范围和 FP32 相同。int8 不写进文件，同一个 GGUF 两种模式都
 能用。这颗芯片没有 FP8 指令，所以没有 FP8 或 FP4 模式。
@@ -357,7 +357,7 @@ GR00T N1.7 先把画面、指令和状态读一遍（视觉编码器和语言模
 | BF16，2 步 | 41.0 ms |
 | int8 DiT，4 步 | 43.5 ms |
 | int8 DiT，2 步 | 32.6 ms |
-| 只量化 DiT 的 FFN，2 步（PyTorch ROCm 基线的可选配置） | 35.0 ms |
+| 只量化 DiT 的 FFN，2 步（PyTorch 基线的可选配置） | 35.0 ms |
 
 在数据集上做开环测试，动作 token 误差几乎不变：BF16 4 步 MSE 0.00242、71.4% 落在录制的
 网格点上，int8 2 步 0.00210、70.3%。步数用 `VLA_HIP_STEPS=2` 设置。
@@ -368,10 +368,10 @@ GR00T N1.7 先把画面、指令和状态读一遍（视觉编码器和语言模
 
 ### 为什么演示固定每 200 ms 调用一次 VLA？
 
-**一句话：** PyTorch ROCm 基线用的是 5 Hz，保持一致才能直接对比；0.8 秒的动作块在 5 Hz 下还有
+**一句话：** PyTorch ROCm 基线是在 5 Hz 下测的，保持一致才能直接对比；0.8 秒的动作块在 5 Hz 下还有
 0.6 秒余量。它是一个参数（`run --hz`），不是限制。
 
-PyTorch ROCm 基线的闭环是在 2.5 Hz 和 5 Hz 下测的，频率一致，64.6 ms 对 123 ms 才是同条件对比。
+基线的闭环是在 2.5 Hz 和 5 Hz 下测的，频率一致，64.6 ms 对 123 ms 才是同条件对比。
 无论什么频率，动作在时间上都能对齐，因为控制器按距离观测的时间取 token。
 
 ### 最高能到多少 Hz？
@@ -381,7 +381,7 @@ PyTorch ROCm 基线的闭环是在 2.5 Hz 和 5 Hz 下测的，频率一致，64
 
 一次调用是相机渲染和状态（约 5 ms）加往返：BF16 4 步 64 ms，int8 DiT 2 步 37 ms。客户端
 收到上一个回答才会请求下一个，所以 BF16 设成 14 Hz 时，实际每秒 13.4 次，GPU 忙到 85%。
-PyTorch ROCm 基线的 123 ms 最多只能到约 8 Hz。
+PyTorch ROCm 的 123 ms 最多只能到约 8 Hz。
 
 ### 提高调用频率，机器人会动得更好吗？
 
@@ -413,7 +413,7 @@ PyTorch ROCm 基线的 123 ms 最多只能到约 8 Hz。
 
 **一句话：** 能：它是一段录像，用浏览器回放，不需要 GPU、网络或安装任何东西。
 
-zip（[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3) 上的
+zip（[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3) 上的
 `vla-hip-g1-demo-v0.3.3.zip`）里是 `index.html` 和它的视频：H.264 High、1280x720，没有
 外部脚本、样式或字体。需要注意：
 

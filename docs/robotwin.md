@@ -20,7 +20,7 @@ RoboTwin at `13c3c47`, with one patch from this repo:
 ```bash
 git clone https://github.com/RoboTwin-Platform/RoboTwin.git && cd RoboTwin
 git checkout 13c3c47
-git apply /path/to/vla-hip.c/tools/robotwin_curobo_stub.patch
+git apply /path/to/vla-hip/tools/robotwin_curobo_stub.patch
 ```
 
 The patch adds a `CuroboPlanner` stub to `envs/robot/planner.py`. `robot.py`

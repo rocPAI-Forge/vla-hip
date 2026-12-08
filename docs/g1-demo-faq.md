@@ -126,7 +126,8 @@ Source: [gr00t-sonic.md](gr00t-sonic.md), section 9.
 cores with `sched_setaffinity`, talking over shared memory and ZeroMQ.
 
 Processes rather than threads because of Python's GIL (the 1 kHz and 50 Hz
-loops must not wait for the VLA's Python work) and for isolation; the PyTorch ROCm baseline's real-robot layout has the same three processes. The robot state
+loops must not wait for the VLA's Python work) and for isolation; a real
+robot would run the same three processes. The robot state
 goes through shared memory with a seqlock, chunks over ZeroMQ IPC
 (push/pull), the protocol over ZeroMQ TCP (request/reply, msgpack). Threads
 inherit the affinity, so ROCm's and ONNX Runtime's threads stay on their
@@ -154,7 +155,8 @@ Source: [gr00t-sonic.md](gr00t-sonic.md#the-web-page-and-three-engines-in-the-sa
 ### Is this a copy of an NVIDIA real-robot demo?
 
 **In short:** no; it combines NVIDIA's G1 controller and deployment code, a
-third party's GR00T N1.7 checkpoint for the G1, an AMD-platform the PyTorch ROCm baseline, and a closed loop rebuilt here from public parts.
+third party's GR00T N1.7 checkpoint for the G1, and a closed loop built here
+from public parts on an AMD platform.
 
 | part | from | NVIDIA's |
 |------|------|----------|
@@ -163,8 +165,8 @@ third party's GR00T N1.7 checkpoint for the G1, an AMD-platform the PyTorch ROCm
 | G1 model (MJCF, 50 meshes) | the same repository | yes |
 | policy-server protocol and image preprocessing | `NVIDIA/Isaac-GR00T`, commit 3df8b38 | yes |
 | VLA checkpoint and its dataset | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, `wsagi/SONIC-VLA-BonesSeed-V2` | no: a fine-tune of GR00T N1.7 published by wsagi |
-| the demo's design: processes, rates, cores, the EtherCAT bus emulation, latency targets | the PyTorch ROCm baseline's setup | no |
-| the closed loop itself: physics, bus and motor PD, scene, observation building, band | rebuilt here at the PyTorch ROCm baseline's rates and cores; the PyTorch ROCm baseline's code is not public | no |
+| the demo's design: processes, rates, cores, the EtherCAT bus emulation, latency targets | this repository, for this APU | no |
+| the closed loop itself: physics, bus and motor PD, scene, observation building, band | built here from the public parts above | no |
 
 Nothing we have says NVIDIA ran this checkpoint with GEAR-SONIC on a real G1.
 A fair description: a closed-loop demo in simulation built on NVIDIA GR00T
@@ -173,12 +175,12 @@ parameters and Isaac-GR00T's protocol.
 
 Source: [gr00t-sonic.md](gr00t-sonic.md), sections 3 and 9.
 
-### What is "the PyTorch ROCm baseline", and what does 123 ms against 64 ms compare?
+### What does 123 ms against 64 ms compare?
 
-**In short:** the PyTorch ROCm baseline runs the same checkpoint in PyTorch on ROCm
-on the same chip; vla-hip does the same work in about half the time.
+**In short:** the same checkpoint in PyTorch on ROCm on the same chip, at the
+same rates and cores; vla-hip does the same work in about half the time.
 
-| | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
+| | PyTorch ROCm (ROCm 7.2.4) | vla-hip |
 |-|-----------------------------------:|--------:|
 | BF16, 4 steps, idle GPU p50 | 123 ms | 61.4 ms engine |
 | BF16, 4 steps, 5 Hz in the closed loop, p50 (p99) | 123 (124) ms | 64.6 (65.6) ms observation to action |
@@ -339,7 +341,7 @@ from the checkpoint's safetensors with vla.cpp's converter.
 |------|---------|-------------|--------|-------------|
 | default | BF16 | BF16, GEMMs accumulate in FP32 | none | yes |
 | int8 DiT (W8A16) | the DiT's GEMM weights int8, quantized at load | BF16 | `VLA_HIP_EXPERT_I8=1` | no (section 6 measures it) |
-| int8 DiT FFN only | the DiT FFN weights int8 | BF16 | `VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1` | no; the PyTorch ROCm baseline's int8 scope |
+| int8 DiT FFN only | the DiT FFN weights int8 | BF16 | `VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1` | no; the PyTorch baseline's int8 scope |
 
 The checkpoint is BF16, which has FP32's range. int8 is not written to the
 file: one GGUF serves both modes. The chip has no FP8 instructions, so there
@@ -419,7 +421,7 @@ less time, coarser in principle. On this checkpoint (engine, 2026-11-11):
 | BF16, 2 steps | 41.0 ms |
 | int8 DiT, 4 steps | 43.5 ms |
 | int8 DiT, 2 steps | 32.6 ms |
-| int8 DiT FFN only, 2 steps (the PyTorch ROCm baseline's option) | 35.0 ms |
+| int8 DiT FFN only, 2 steps (the PyTorch baseline's option) | 35.0 ms |
 
 Open loop on the dataset, the motion-token error hardly moves: MSE 0.00242
 and 71.4% on the recorded grid point (BF16, 4 steps) against 0.00210 and
@@ -431,11 +433,11 @@ Source: [gr00t-sonic.md](gr00t-sonic.md), sections 6, 9 and 10.
 
 ### Why does the demo call the VLA every 200 ms?
 
-**In short:** the PyTorch ROCm baseline uses 5 Hz, which keeps the comparison
-direct, and a 0.8 s chunk at 5 Hz leaves 0.6 s of slack; it is a parameter
+**In short:** the PyTorch ROCm baseline is measured at 5 Hz, which keeps the
+comparison direct, and a 0.8 s chunk at 5 Hz leaves 0.6 s of slack; it is a parameter
 (`run --hz`), not a limit.
 
-The PyTorch ROCm baseline measures its loop at 2.5 and 5 Hz; matching it is what makes
+The baseline's loop is measured at 2.5 and 5 Hz; matching it is what makes
 64.6 against 123 ms a like-for-like number. Its PyTorch inference (123 ms)
 would allow at most about 8 Hz. Any rate keeps the motion aligned in time,
 since the controller picks tokens by the time since the observation.
@@ -448,7 +450,8 @@ one call right after the other; above 50 Hz the controller could not use it.
 A call is the camera rendering and the state (about 5 ms) and then the round
 trip: 64 ms in BF16 with 4 steps, 37 ms with int8 DiT and 2 steps. The client
 asks for the next chunk only when the last answer is in, so asked for 14 Hz,
-BF16 answers 13.4 times a second, with the GPU 85% busy. the PyTorch ROCm baseline's 123 ms would allow about 8 Hz.
+BF16 answers 13.4 times a second, with the GPU 85% busy. PyTorch ROCm's
+123 ms would allow about 8 Hz.
 
 ### Does a higher rate make the robot move better?
 
@@ -487,7 +490,7 @@ Source: [gr00t-sonic.md](gr00t-sonic.md#how-often-to-call-the-vla).
 network or install.
 
 The zip (`vla-hip-g1-demo-v0.3.3.zip` on the
-[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3))
+[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3))
 holds `index.html` and its videos: H.264 High, 1280x720, no external scripts,
 styles or fonts. Things to know:
 

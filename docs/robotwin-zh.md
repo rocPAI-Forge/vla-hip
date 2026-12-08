@@ -13,7 +13,7 @@ RoboTwin 固定在 `13c3c47`，并打上本仓库的一个补丁：
 ```bash
 git clone https://github.com/RoboTwin-Platform/RoboTwin.git && cd RoboTwin
 git checkout 13c3c47
-git apply /path/to/vla-hip.c/tools/robotwin_curobo_stub.patch
+git apply /path/to/vla-hip/tools/robotwin_curobo_stub.patch
 ```
 
 补丁在 `envs/robot/planner.py` 里加了一个 `CuroboPlanner` 桩。原因是 `robot.py` 会无条件导入 `CuroboPlanner`，而没有 CUDA 就装不了 curobo。这个桩接受构造参数和点云更新；`plan_grippers` 与 `MplibPlanner` 的线性插值相同；其他规划调用会抛出 `NotImplementedError`。

@@ -726,7 +726,7 @@ token，直到下一个动作块到达。同一个闭环，vla-hip 只用三分�
 
 #### VLA 该多久调用一次
 
-演示每 0.2 s 调用一次 VLA，原因有两个：它依照的PyTorch ROCm 基线就是这样定的（SONIC 的 VLA 5 Hz、
+演示每 0.2 s 调用一次 VLA，原因有两个：这是 PyTorch ROCm 基线的频率（VLA 5 Hz、
 解码器 50 Hz、机器人 1 kHz）；而一个 40 token 的动作块持续 800 ms，5 Hz 的策略只用到每个
 计划的前五分之一。算上每次调用前约 5 ms 的渲染，vla-hip 在 BF16 下（往返 64 ms）最高可到约 14 Hz，
 int8 DiT 权重加 2 个 flow 步（往返 37 ms）可到约 24 Hz。`bench/gr00t_sonic_hz.sh` 回答提高频率值不值：默认时间表，VLA 分别

@@ -827,8 +827,8 @@ which the CPU engine fell at 25.0 s.
 
 #### How often to call the VLA
 
-The demo asks every 0.2 s because the PyTorch ROCm baseline it follows does
-(SONIC's VLA at 5 Hz, the decoder at 50 Hz, the robot at 1 kHz) and because
+The demo asks every 0.2 s because that is the rate of the PyTorch ROCm
+baseline (VLA at 5 Hz, the decoder at 50 Hz, the robot at 1 kHz) and because
 a 40-token chunk lasts 800 ms, so a 5 Hz policy acts on the first fifth of
 each plan. With the 5 ms of rendering before each call, vla-hip's round trip
 would allow about 14 Hz in BF16 (64 ms) and 24 Hz with int8 DiT weights and
