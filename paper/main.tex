@@ -383,7 +383,7 @@ and GPU together), log scale.}
 \end{figure}
 
 \paragraph{Energy.} The APU's socket power, sampled every 100\,ms while an
-engine runs continuously, stays at 85--92\,W whichever engine runs, so energy
+engine runs continuously, stays at 85--93\,W whichever engine runs, so energy
 per inference follows latency (Figure~\ref{fig:energy}): SmolVLA takes 4.3\,J
 on \vh{} against 39.5\,J on vla.cpp's CPU engine and 32.7\,J on its ROCm
 backend; $\pi_{0.5}$ 11.5\,J against 148.3\,J and 34.2\,J; GR00T N1.7 6.2\,J
@@ -528,7 +528,7 @@ Configuration & PyTorch ROCm & \vh{}, full load & $\times$ & Headroom at 5\,Hz \
 \midrule
 BF16, 4 steps, idle GPU p50 & 123 & 61.4$^a$ / 62.4$^b$ & 2.0 & -- \\
 BF16, 4 steps, 5\,Hz closed loop & 123 (124) & 64.6 (65.6) & 1.9 & 135\,ms of 200\,ms \\
-\quad 30\,min at 5\,Hz, p50 (p99) & 123 (177) & 64.7 (66.0) & 1.9 / 2.7 & 133\,ms \\
+\quad 30\,min at 5\,Hz, p50 (p99) & 123 (177) & 64.7 (66.0) & 1.9 / 2.7 & 135\,ms \\
 int8 DiT FFN, 2 steps, idle & 81 & 38.0$^a$ & 2.1 & -- \\
 int8 DiT FFN, 2 steps, 5\,Hz & 81 (118) & 40.9 (41.6) & 2.0 & 159\,ms \\
 \bottomrule
