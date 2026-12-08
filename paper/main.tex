@@ -153,8 +153,15 @@ AMD APU, and we use its PyTorch measurements on the same chip as one baseline
 \label{sec:platform}
 
 The Ryzen AI Max+ 395 integrates a Radeon 8060S GPU (gfx1151, RDNA~3.5, 40
-compute units, wave32, WMMA matrix instructions) with sixteen Zen~5 cores and
-a 256-bit LPDDR5X-8000 memory system shared by both. Table~\ref{tab:ceilings}
+compute units, wave32, WMMA matrix instructions) with sixteen Zen~5 cores, an
+XDNA~2 NPU that \vh{} does not use, and a 256-bit LPDDR5X-8000 memory system
+shared by all of them~\cite{amd395}. Our test system is a GMKtec NucBox
+EVO-X2 with 128\,GB of memory, 96\,GB of it assigned to the GPU. The chip's
+configurable TDP spans 45--120\,W; this system runs near the top, and dense
+GEMMs reach about 117\,W before the GPU clock drops from about 2.44 to
+2.25\,GHz. All power figures in this report are package power as the amdgpu
+driver reports it (PPT: CPU, GPU, NPU and memory controller), not wall power.
+Table~\ref{tab:ceilings}
 lists ceilings measured with a micro-benchmark shipped in the repository.
 Two properties shape the engine. First, BF16, FP16 and INT8 WMMA run at the
 same rate, about 48--50\,TFLOP/s (TOP/s for INT8), so INT8 saves bytes, not
@@ -176,7 +183,9 @@ L2, $\leq$1--2 MB & $\sim$4.3 TB/s & \\
 \bottomrule
 \end{tabular}
 \caption{Measured ceilings of the Radeon 8060S (gfx1151), from
-\texttt{bench/roofline/hw\_probe.hip}.}
+\texttt{bench/roofline/hw\_probe.hip}, at sustained clocks; at the 2.9\,GHz
+peak clock the WMMA rate would be about 59\,TFLOP/s, in line with AMD's quoted
+60\,TFLOPS FP16.}
 \label{tab:ceilings}
 \end{table}
 
@@ -384,14 +393,16 @@ kernels themselves.
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{fig_energy.pdf}
-\caption{Energy per inference from the APU's socket power (amdgpu PPT, CPU
-and GPU together), log scale.}
+\caption{Energy per inference from the APU's package power (amdgpu PPT: CPU,
+GPU, NPU and memory controller; not DRAM or the rest of the system), log
+scale.}
 \label{fig:energy}
 \end{figure}
 
-\paragraph{Energy.} The APU's socket power, sampled every 100\,ms while an
-engine runs continuously, stays at 85--93\,W whichever engine runs, so energy
-per inference follows latency (Figure~\ref{fig:energy}): SmolVLA takes 4.3\,J
+\paragraph{Energy.} The APU's package power, sampled every 100\,ms while an
+engine runs continuously, averages 85--93\,W whichever engine runs, and nears
+the 120\,W limit only during dense prefixes, so energy per inference follows
+latency (Figure~\ref{fig:energy}): SmolVLA takes 4.3\,J
 on \vh{} against 39.5\,J on vla.cpp's CPU engine and 32.7\,J on its ROCm
 backend; $\pi_{0.5}$ 11.5\,J against 148.3\,J and 34.2\,J; GR00T N1.7 6.2\,J
 (5.0\,J INT8) against 52.0\,J and 18.6\,J. Idle power is about 9\,W.
@@ -405,7 +416,8 @@ of 61--72\% of the measured time end to end for the models analysed in detail
 (e.g.\ $\pi_{0.5}$ 130.0\,ms against an 87\,ms floor, SmolVLA 46.8 against
 32, GR00T N1.7 69.0 against 50, LingBot-VLA-V2 356.6 against 217.7). The
 denoising steps are memory-bound, which is why INT8 weights help the action
-heads; the dense prefix of $\pi_{0.5}$ is compute-bound and power-capped.
+heads; the dense prefix of $\pi_{0.5}$ is compute-bound and runs at the package
+power limit.
 INT8 does not always help: X-VLA's DiT runs 262 rows, where its GEMMs are no
 longer memory-bound, and the byte-to-BF16 conversion costs more than halving
 the weight bytes saves (122.7 against 115.7\,ms).
@@ -569,8 +581,9 @@ ROCm p99 rises to 177\,ms. The decoder never misses a 20\,ms tick
 Pinning the VLA to cores~0--7 does not change its latency, and the engine
 itself keeps only one or two cores busy while predicting
 (\S\ref{sec:eval}): the rest of the package stays available for the 1\,kHz
-bus and the decoder. That is the system reading of the energy result: on a
-power-capped APU, a faster VLA is also the configuration that leaves
+bus and the decoder. That is the system reading of the energy result: on an
+APU whose CPU and GPU share one power budget and one memory system, a faster
+VLA is also the configuration that leaves
 bandwidth and cores for the controller that actually moves the robot.
 
 \paragraph{Accuracy.} Open-loop motion-token MSE on 270 held-out frames is
@@ -637,8 +650,9 @@ bandwidth for the controller.
   numerics stay opt-in until they pass the gate and the noise-floor check:
   FP16 ViT attention is the default for VLA-JEPA after that check and stays
   opt-in for GR00T N1.7.
-\item \textbf{The APU is power-capped.} Socket power is near its limit for
-  every engine, so on this chip faster also means less energy.
+\item \textbf{Power follows time.} Every engine draws a similar 85--93\,W of
+  package power on average, so on this chip faster also means less energy;
+  only dense prefixes reach the power limit.
 \item \textbf{System headroom matters as much as the microbenchmark.} On the
   GEAR-SONIC stack the same kernels that cut the call in half also keep
   p99 flat for thirty minutes and leave the 1\,kHz / 50\,Hz control path
@@ -652,9 +666,9 @@ bandwidth for the controller.
 \section{Limitations}
 
 \vh{} has been built and tested on one ISA (gfx1151); CDNA ports are
-planned but not done. All measurements use the Ryzen AI Max+ 395 at its
-default power limits, under which the socket draws 85--93\,W during
-inference; the Ryzen AI Embedded X199 runs the same kind of chip at 45--55\,W,
+planned but not done. All measurements use a system configured near the top
+of the chip's 45--120\,W cTDP range, where package power averages 85--93\,W
+during inference; the Ryzen AI Embedded X199 runs the same chip at 45--55\,W,
 where compute-bound stages such as dense prefixes and vision towers will
 slow down more than the memory-bound denoising steps. Measurements on X199
 hardware are left to a later version of this report. All closed loops are in
