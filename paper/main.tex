@@ -450,7 +450,18 @@ inference and acts at 20\,Hz, the policy rate is the inverse of the latency:
 $\pi_{0.5}$ runs at 0.6\,Hz on vla.cpp's CPU engine and 7.5\,Hz on \vh{} (recorded on the v0.3.1 engine),
 SmolVLA at 1.9 against 20\,Hz, GR00T N1.7 at 1.8 against 14\,Hz. On LIBERO-10
 scenes \vh{} reaches LIBERO's success check 1.5--3.2$\times$ sooner in wall
-time ($\pi_{0.5}$: 14--26\,s against 46--69\,s).
+time ($\pi_{0.5}$: 14--26\,s against 46--69\,s). Figure~\ref{fig:libero_grid}
+is one frame of that comparison; the videos are on the project page.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{fig_libero_grid.jpg}
+\caption{LIBERO-10 task~3 on one Ryzen AI Max+ 395, ten seconds in. Rows:
+$\pi_{0.5}$, SmolVLA, GR00T N1.7; columns: vla.cpp's CPU engine, \vh{} BF16,
+\vh{} INT8. Each panel shows the engine's policy rate (Hz), GPU and CPU use;
+the robot waits for every inference and acts at 20\,Hz.}
+\label{fig:libero_grid}
+\end{figure}
 
 \FloatBarrier
 \section{System case study: GR00T N1.7 + GEAR-SONIC}
@@ -549,10 +560,33 @@ bandwidth and cores for the controller that actually moves the robot.
 0.00242 / 0.00269 for two noise seeds (71.4\% / 70.9\% of tokens on the
 recorded 1/16 FSQ grid), matching a $\sim$0.0022--0.0027 / $\sim$71\% band
 reported for the same checkpoint under PyTorch; int8 DiT weights do not move
-those digits. The rebuilt loop holds the pelvis with an elastic band rather
-than free locomotion, and it runs without a real-time kernel, so this
-section claims latency, stability and open-loop token match under a matched
-rate and core map---not free whole-body motion clips.
+those digits. The timed runs above hold the pelvis with an elastic band, so
+that every configuration sees the same load.
+
+\paragraph{Free whole-body motion.} A separate demonstration releases the
+robot. The VLA process becomes an Isaac-GR00T policy client that sends
+\texttt{get\_action} to \vh{}'s policy server every 0.2\,s; after a 2\,s
+hold, the G1 follows a 40\,s instruction script (stand, squat, forward
+lunge, walk and turn around) on GEAR-SONIC's decoder alone. The same loop
+runs with vla.cpp's ROCm backend and its CPU engine (8 threads on the VLA
+cores) behind the same server (Figure~\ref{fig:g1_engines}). Over three
+sessions, \vh{} answers in 63.6\,ms p50 at 32.5\% GPU busy and 49\,W package
+power, vla.cpp ROCm in 177\,ms at 85\% and 80\,W, and the CPU engine in
+379--527\,ms, slow enough that the decoder runs past the end of the 40-step
+plan on 33--66\% of its ticks. Over every recorded run of the script, the
+G1 fell in 0 of 8 runs on \vh{}, 1 of 4 on vla.cpp ROCm and 2 of 4 on the
+CPU engine. The faster engine thus keeps the plan fresh, and does so in a
+third of the GPU and 31\,W less than vla.cpp's ROCm backend.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{fig_g1_engines.jpg}
+\caption{The G1 under GEAR-SONIC with the pelvis released, the same 40\,s
+script on three engines behind the same policy server (one session; the
+inset is the VLA's camera). In this session the CPU engine's G1 fell at
+25.0\,s. Videos on the project page.}
+\label{fig:g1_engines}
+\end{figure}
 
 \section{Lessons}
 
@@ -584,15 +618,18 @@ and some of their workloads differ from \vh{}'s (GR00T N1.7's chunk, $\pi_{0.5}$
 prompt). The RoboTwin evaluation covers one task, and its denoised renders use
 the colour image only. LingBot-VA's and LingBot-VLA-V2's references are PyTorch
 policies on the CPU, with no second C++ implementation. The GEAR-SONIC comparison uses a matched PyTorch ROCm baseline on this chip
-and a loop rebuilt from public parts, without a real-time kernel; the pelvis
-is held, so free locomotion is not claimed.
+and a loop rebuilt from public parts, without a real-time kernel. Its timed
+runs hold the pelvis; the free-motion demonstration counts falls over a
+handful of runs per engine, which shows a trend, not a success rate.
 
 \section{Availability}
 
 Code, gates, input sets, measurement scripts and the logs behind every number
 in this report: \url{https://github.com/rocPAI-Forge/vla-hip.c} (Apache License
 2.0), release v0.4.0. The GGUF files are vrfai's or converted from the
-upstream checkpoints with the converters in the repository.
+upstream checkpoints with the converters in the repository. Videos of the
+LIBERO comparison, the G1 demonstration and RoboTwin are on the project
+page, \url{https://rocpai-forge.github.io/vla-hip.c/}.
 
 \section*{Acknowledgments}
 We thank Andy Luo (AMD) for sponsoring this
