@@ -156,37 +156,43 @@ def fig_energy():
 
 def fig_sonic_stack():
     """Deployment stack: rates and core partition on one APU."""
-    fig, ax = plt.subplots(figsize=(7.2, 2.55))
+    fig, ax = plt.subplots(figsize=(7.2, 2.9))
     ax.set_xlim(0, 10)
-    ax.set_ylim(0, 4.2)
+    ax.set_ylim(-0.25, 4.3)
     ax.axis("off")
-    boxes = [
-        (0.2, 2.6, 2.3, 1.2, "Ego camera\n640×480 + prompt\n+ 46-d state", "#e9ecef"),
-        (2.8, 2.6, 2.6, 1.2, "GR00T N1.7 VLA\ncores 0–7 · 5 Hz\nvla-hip / PyTorch", "#c1121f"),
-        (5.7, 2.6, 2.0, 1.2, "64-d motion\ntokens\n(40-step chunk)", "#f4a261"),
-        (8.0, 2.6, 1.8, 1.2, "Unitree G1\n(sim)", "#2a9d8f"),
-        (2.8, 0.35, 2.6, 1.35, "GEAR-SONIC decoder\nONNX · core 14\n50 Hz", "#457b9d"),
-        (5.7, 0.35, 2.0, 1.35, "1 kHz bus / PD\ncore 15", "#1d3557"),
-    ]
-    for x, y, w, h, text, col in boxes:
+    dark = ("#c1121f", "#1d3557", "#457b9d", "#2a9d8f")
+    boxes = {
+        "obs": (0.1, 2.75, 2.1, 1.25, "Observation\nego view 640×480\n+ prompt + 46-d state", "#e9ecef"),
+        "vla": (2.75, 2.75, 2.2, 1.25, "GR00T N1.7 VLA\ncores 0–7 · 5 Hz\n(vla-hip or PyTorch)", "#c1121f"),
+        "tok": (5.5, 2.75, 1.7, 1.25, "64-d motion\ntokens\n(40-step chunk)", "#f4a261"),
+        "dec": (7.75, 2.75, 2.15, 1.25, "GEAR-SONIC\ndecoder (ONNX)\ncore 14 · 50 Hz", "#457b9d"),
+        "bus": (7.75, 0.35, 2.15, 1.25, "bus + PD\ncore 15 · 1 kHz", "#1d3557"),
+        "g1": (4.15, 0.35, 2.2, 1.25, "Unitree G1\n(MuJoCo)", "#2a9d8f"),
+    }
+    for x, y, w, h, text, col in boxes.values():
         ax.add_patch(plt.Rectangle((x, y), w, h, facecolor=col, edgecolor="black",
                                    linewidth=0.8, alpha=0.9, zorder=2))
         ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=7.5,
-                color="white" if col in ("#c1121f", "#1d3557", "#457b9d", "#2a9d8f") else "black",
-                zorder=3)
-    # arrows
-    for x0, x1, y in [(2.5, 2.8, 3.2), (5.4, 5.7, 3.2), (7.7, 8.0, 3.2)]:
-        ax.annotate("", xy=(x1, y), xytext=(x0, y),
-                    arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
-    ax.annotate("", xy=(4.1, 2.6), xytext=(4.1, 1.7),
-                arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
-    ax.annotate("", xy=(6.7, 2.6), xytext=(6.7, 1.7),
-                arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
-    ax.annotate("", xy=(8.9, 2.6), xytext=(7.7, 1.0),
-                arrowprops=dict(arrowstyle="->", color="black", lw=1.0,
-                                connectionstyle="arc3,rad=-0.2"), zorder=1)
-    ax.text(5.0, 0.05, "Same Ryzen AI Max+ 395 package (shared LPDDR5X)", ha="center",
-            fontsize=8, color="black")
+                color="white" if col in dark else "black", zorder=3)
+
+    def arrow(p0, p1, label=None, lxy=None, dashed=False, rad=0.0):
+        ax.annotate("", xy=p1, xytext=p0, zorder=1,
+                    arrowprops=dict(arrowstyle="->", color="black", lw=1.0,
+                                    linestyle="--" if dashed else "-",
+                                    connectionstyle=f"arc3,rad={rad}"))
+        if label:
+            ax.text(*lxy, label, fontsize=6.8, ha="center", va="center", color="#333")
+
+    ym = 2.75 + 1.25 / 2
+    arrow((2.2, ym), (2.75, ym))
+    arrow((4.95, ym), (5.5, ym))
+    arrow((7.2, ym), (7.75, ym))
+    arrow((8.55, 2.75), (8.55, 1.6), "joint\ntargets", (8.05, 2.17))
+    arrow((9.35, 1.6), (9.35, 2.75), "robot\nstate", (9.72, 2.17), dashed=True)
+    arrow((7.75, 0.97), (6.35, 0.97), "torques", (7.05, 1.18))
+    arrow((4.15, 0.97), (1.15, 2.75), "render + state", (2.1, 1.55), dashed=True, rad=-0.25)
+    ax.text(5.0, -0.12, "One Ryzen AI Max+ 395 package: CPU cores and GPU share LPDDR5X",
+            ha="center", fontsize=8, color="black")
     fig.tight_layout()
     fig.savefig(HERE / "fig_sonic_stack.pdf")
 

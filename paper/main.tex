@@ -493,8 +493,11 @@ map; scripts and logs are in \texttt{docs/gr00t-sonic.md}.
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{fig_sonic_stack.pdf}
-\caption{GEAR-SONIC deployment on one APU: VLA, decoder and bus at different
-rates and core pins, sharing LPDDR5X.}
+\caption{GEAR-SONIC deployment on one APU. The VLA's motion tokens feed the
+decoder, whose joint targets feed the bus and PD loop that drives the G1;
+dashed arrows are feedback (the rendered view and state back to the VLA, the
+robot state back to the decoder). Each stage runs at its own rate on its own
+cores, sharing LPDDR5X.}
 \label{fig:sonic_stack}
 \end{figure}
 
