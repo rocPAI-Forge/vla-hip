@@ -25,8 +25,8 @@ this APU:
 The parent (cores 8-13) holds the robot in an elastic band for the whole run and
 prints the timings. --load render keeps only the vla process and its rendering
 (the robot stands still); --load none feeds it a recorded frame instead.
-What the PyTorch ROCm baseline has and this does not: SCHED_FIFO, isolated cores and the PM
-QoS request (root on this machine), and its own observation building and scene.
+Not set up here: SCHED_FIFO, isolated cores and the PM QoS request (root on
+this machine); the observation building and scene are rebuilt from public parts.
 Needs mujoco >= 3.2 (MjSpec), onnxruntime, pyzmq, pyopengl, opencv, pyarrow, av.
 """
 

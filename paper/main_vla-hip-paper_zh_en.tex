@@ -85,7 +85,7 @@ faster than vla.cpp's own ROCm backend, 1.7 to 3.7$\times$ faster than the
 best PyTorch configuration on the same GPU, and uses 3 to 13$\times$ less
 energy per inference than vla.cpp's engines. In a rebuilt GEAR-SONIC
 whole-body stack on a simulated Unitree G1, the same GR00T N1.7 checkpoint
-runs at half the observation-to-action latency of the PyTorch ROCm baseline's PyTorch
+runs at half the observation-to-action latency of a PyTorch ROCm
 path on this chip ($\approx$65\,ms against 123\,ms at 5\,Hz), holds that
 margin for thirty minutes, and leaves the 1\,kHz bus and 50\,Hz decoder
 their own cores. An ablation shows that the gain comes from GEMM and
@@ -468,7 +468,7 @@ tokens into G1 joint targets. A matched PyTorch ROCm deployment on this APU runs
 GR00T N1.7 checkpoint in PyTorch on ROCm under a fixed partition: 1\,kHz bus on core~15,
 50\,Hz ONNX decoder on core~14, VLA on cores~0--7. We convert the same checkpoint to GGUF,
 gate it, and rebuild the loop from public parts (\texttt{bench/gr00t\_sonic\_loop.py}),
-without the PyTorch ROCm baseline's \texttt{PREEMPT\_RT} setup.
+without a real-time kernel.
 \zh{上表测的是单次策略调用。人形全身栈还要问：同封装上高频率控制器并存时，该调用是否仍装得下。GEAR-SONIC 将 64 维运动 token 转为 G1 关节目标。同 APU 上用 PyTorch+ROCm 跑 G1 微调的GR00T N1.7，并固定核分区（总线 15、解码 14、VLA 0--7）。我们将同权重转为 GGUF、做门禁，并用公开部件重建闭环（无实时内核配置）。}
 
 \begin{table}[t]
@@ -507,9 +507,9 @@ On a power-capped APU, faster VLA is also the setup that leaves bandwidth and co
 \paragraph{Accuracy.}
 \zhtitle{精度}
 Open-loop motion-token MSE 0.00242 / 0.00269 (two seeds; 71.4\% / 70.9\% on 1/16 FSQ grid),
-inside the PyTorch ROCm baseline's 0.0022--0.0027 / $\sim$71\% band; int8 does not move those digits.
+inside the PyTorch 0.0022--0.0027 / $\sim$71\% band; int8 does not move those digits.
 Claims: latency, stability, open-loop token match under matched rate/core map---not a copy of
-the PyTorch ROCm baseline's free-locomotion clips (pelvis held; no \texttt{PREEMPT\_RT}).
+free-locomotion clips (pelvis held; no real-time kernel).
 \zh{开环运动 token MSE 与 FSQ 命中率落在文档带内；INT8 不改变这些位数。本节声明的是匹配频率/核图下的延迟、稳定性与开环 token 一致，而非文档自由步态片段的复刻（骨盆固定、无实时内核）。}
 
 \section{Lessons}
