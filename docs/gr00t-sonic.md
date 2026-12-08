@@ -802,6 +802,20 @@ default script, 40 s):
 
 "Plan used up": the share of the wbc's ticks with the chunk past its 40th
 step, when the decoder repeats the last token until the next chunk lands.
+
+The wbc on core 14 in the third session (`runs-web-20261116-2`, read from each
+run's `run.npz`: `wbc_dec` for the decoder, `u_proc` for the process's share
+of one core from schedstat, samples after the first 3 s):
+
+| engine next to it | decoder p50 / p99.9 / max | ticks past 20 ms | wbc process, share of core 14 (median / p95) |
+|-------------------|--------------------------:|-----------------:|---------------------------------------------:|
+| vla-hip | 0.89 / 1.86 / 1.92 ms | 0 of 2,001 | 5.7% / 8.1% |
+| vla.cpp ROCm | 1.44 / 2.17 / 2.39 ms | 0 of 2,002 | 7.7% / 10.3% |
+| vla.cpp CPU | 0.87 / 1.29 / 1.39 ms | 0 of 2,026 | 5.4% / 6.0% |
+
+The decoder runs on the CPU in every case; it is slower next to vla.cpp's
+ROCm backend, which keeps the GPU 85% busy, through the shared memory
+system. The bus process on core 15 takes 10-11% of its core (median).
 vla-hip runs the same loop in a third of the GPU and 31 W less package
 power than vla.cpp's ROCm backend. Falls and walks are not the same each
 run (the noise is sampled, the timing differs): over every recorded run of

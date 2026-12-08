@@ -598,6 +598,25 @@ inset is the VLA's camera). In this session the CPU engine's G1 fell at
 \label{fig:g1_engines}
 \end{figure}
 
+\paragraph{The CPU half of the APU.} The whole-body controller never
+touches the GPU. GEAR-SONIC's decoder (the release model, about 10\,M
+parameters) runs on one Zen~5 core with ONNX Runtime's CPU backend and a
+single thread~\cite{onnxruntime}. In one free-motion session on \vh{} it takes
+0.89\,ms p50 and 1.86\,ms p99.9 per 20\,ms tick (0 of 2{,}001 ticks late),
+and the controller process, including observation building, keeps core~14
+5.7\% busy (median; 8.1\% p95); over the thirty-minute run, p99.9 is
+1.93\,ms and no tick of 90{,}005 is late. For scale, SONIC's authors report
+1--2\,ms per policy forward pass on a Jetson Orin GPU with TensorRT and CUDA
+graphs for their largest, 42\,M-parameter model~\cite{luo2026sonic}; the
+models, hardware and timers differ, so this is context rather than a matched
+comparison. What the CPU placement buys on an APU is isolation: the GPU stays
+free for the VLA, and the controller's timing depends on the VLA only through
+shared memory bandwidth. That dependence is visible: next to vla.cpp's ROCm
+backend, which keeps the GPU 85\% busy, the same decoder on the same core
+takes 1.44\,ms p50 (2.17\,ms p99.9) and its process 7.7\% of the core, against
+0.89\,ms and 5.7\% next to \vh{}. A faster VLA thus also leaves more memory
+bandwidth for the controller.
+
 \section{Lessons}
 
 \begin{itemize}
@@ -617,6 +636,10 @@ inset is the VLA's camera). In this session the CPU engine's G1 fell at
   GEAR-SONIC stack the same kernels that cut the call in half also keep
   p99 flat for thirty minutes and leave the 1\,kHz / 50\,Hz control path
   its cores; a 123\,ms PyTorch call on a 200\,ms period does not.
+\item \textbf{Use both halves of the APU.} The GPU runs the VLA and one
+  CPU core runs the 50\,Hz whole-body controller in under 2\,ms at p99.9,
+  another the 1\,kHz bus; the controller needs no GPU time, and only the
+  shared memory system couples it to the VLA.
 \end{itemize}
 
 \section{Limitations}
