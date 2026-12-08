@@ -10,7 +10,7 @@ GR00T N1.7 的 GEAR-SONIC 检查点在一颗 Strix Halo 上实时驱动 MuJoCo �
 展示有两种方式：
 
 - **回放**：2026-11-16 录制的网页，挂在
-  [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3) 上
+  [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3) 上
   （`vla-hip-g1-demo-v0.3.3.zip`）。解压后用任意浏览器打开 `index.html` 即可：不需要
   GPU、不需要网络、不用安装任何东西，本页的步骤都用不到。
 - **实际运行**：在 Strix Halo 上按本页搭建。闭环按真实时间运行（每个引擎 40 秒），运行
@@ -46,11 +46,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## 2. 获取代码
 
-仓库目前是私有的，需要有访问权限：
-
 ```bash
-git clone git@github.com:rocPAI-Forge/vla-hip.c.git
-cd vla-hip.c
+git clone https://github.com/rocPAI-Forge/vla-hip.git
+cd vla-hip
 ```
 
 ## 3. 运行安装脚本

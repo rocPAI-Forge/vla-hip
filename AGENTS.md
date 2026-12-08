@@ -1,4 +1,4 @@
-# AGENTS.md — vla-hip.c
+# AGENTS.md — vla-hip
 
 HIP inference engine for Vision-Language-Action policies on AMD GPUs.
 Sibling of h3-hip.c and FoundationStereo-hip.c: one tree, ROCm-only.

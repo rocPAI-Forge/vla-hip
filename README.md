@@ -1,4 +1,4 @@
-# vla-hip.c
+# vla-hip
 
 HIP inference engine for **Vision-Language-Action (VLA)** policies on **AMD GPUs**.
 Same family as [h3-hip.c](https://github.com/alexhegit/h3-hip.c) and
@@ -20,7 +20,7 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 
 ## Releases
 
-- **[v0.4.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.4.0)** (latest, 2026-12-06): eleven models, seven of them new since v0.3.4; v0.4.0-rc1's outputs bit for bit (all 196).
+- **[v0.4.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.4.0)** (latest, 2026-12-06): eleven models, seven of them new since v0.3.4; v0.4.0-rc1's outputs bit for bit (all 196).
   - New since rc1: [X-VLA](docs/xvla.md) (DaViT vision, BART encoder, a 24-block soft-prompted DiT; gated against Embodied.cpp's CPU engine with F32 weights) and [LingBot-VLA-V2](docs/lingbot-vla2.md) (Qwen3-VL-4B with a 36-layer MoE action expert; gated against the upstream PyTorch policy), both behind the `vla_hip_*` API. With rc1's TurboVLA, VLA-Adapter, Xiaomi-Robotics-0, Xiaomi-Robotics-1 and LingBot-VA, the whole v0.4.0 batch of [docs/new-models.md](docs/new-models.md) is in.
   - Closed loops: X-VLA on LIBERO, 776 / 780 of 800 in BF16 over two seeds and 778 / 772 with int8 DiT, against 774 for Embodied.cpp's CPU engine in the same harness. LingBot-VLA-V2 on RoboTwin 2.0 `beat_block_hammer`, 10 of 10 seeds with the post-trained checkpoint, on the raw frames and on frames denoised by OIDN 2.5.1 on the GPU.
   - RoboTwin 2.0 on an AMD machine, [docs/robotwin.md](docs/robotwin.md) (Chinese: [docs/robotwin-zh.md](docs/robotwin-zh.md)): setup, a curobo stub, and denoising with OIDN 2.5.1's HIP device (`python/oidn_denoise.py`, `--denoise hip`), since sapien's own denoiser needs CUDA.
@@ -32,34 +32,34 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
   - Checks: clean build and `make HIP_ARCH=gfx1151 test` pass (every model's gate, LingBot-VA's transformer, VAE and text-encoder gates, int8 paths included); `tests/bitwise.sh` against a build of v0.3.4: the 52 outputs of the models v0.3.4 had (SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA) are bit for bit equal, the other 144 of the 196 are new models; a `bench/ab.sh` session of every set recorded in [docs/perf/history.csv](docs/perf/history.csv) (`v0.3.4-60-gc145642`, 109 rows; LingBot-VA 5.77 s BF16 and 5.33 s int8 per predict with the cache full).
   - LIBERO closed loops as in the table above (LingBot-VA on LIBERO-10: 389/400 BF16 and 382/400 int8 over two seeds against the published 98.5%); Xiaomi-Robotics-1 on RoboCasa. X-VLA is not in this checkpoint.
   - Not in rc1: a vla.cpp comparison for LingBot-VA (vla.cpp has no engine for it), CDNA ports, and any model the batch did not finish.
-- **[v0.3.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.4)** (2026-11-17): documents, demos and bench scripts; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+- **[v0.3.4](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.4)** (2026-11-17): documents, demos and bench scripts; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - The G1 demo set up from scratch on a Strix Halo with one script, checked from a fresh clone ([docs/g1-demo.md](docs/g1-demo.md)), and its three engines side by side on one clock (`bench/gr00t_sonic_grid.py`, [above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
   - The LIBERO-10 side-by-side videos re-recorded in real time, each panel with its policy rate, GPU and the engine's CPU cores; task 3 at the top of this page.
-- **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)** (2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+- **[v0.3.3](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3)** (2026-11-16): a simulation demo; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - GR00T N1.7's G1 checkpoint drives a simulated Unitree G1 in real time through Isaac-GR00T's policy-server protocol, against vla.cpp's ROCm and CPU engines behind the same server ([above](#on-a-humanoid-gr00t-n17-drives-a-simulated-unitree-g1)).
   - `python/vla_hip_gr00t_server.py --oracle` serves vla.cpp's engine in vla-hip's place; its replies add the server's own time split.
   - `bench/gr00t_sonic_demo.sh` records the runs and builds the web page; the page is attached to the release.
-- **[v0.3.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.2)** (2026-11-13): documents only; the engine is v0.3.1's, with its outputs bit for bit (all 52).
+- **[v0.3.2](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.2)** (2026-11-13): documents only; the engine is v0.3.1's, with its outputs bit for bit (all 52).
   - The LIBERO-10 side-by-side videos re-recorded on v0.3.1: vla-hip reaches LIBERO's success check 1.5-3.3× sooner than vla.cpp's CPU engine (pi0.5: 14-26 s against 47-71 s).
   - All four models remeasured in one `bench/ab.sh` session (2026-11-12), within run to run of the README's rows.
   - Every runtime switch the code reads is documented ([docs/smolvla.md](docs/smolvla.md#runtime-switches)), and the Chinese GEAR-SONIC page is in step with the English one.
-- **[v0.3.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.1)** (2026-11-12)
+- **[v0.3.1](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.1)** (2026-11-12)
   - VLA-JEPA 48.8 -> 47.5 ms with 2 views (int8 DiT 47.3 -> 46.1) against v0.3.0 in one session, from its LM's o and down in five-fragment row blocks.
   - One view: 35.4 -> 34.9 ms (int8 DiT 34.2 -> 33.5), from the ViT's 1024-wide GEMMs on waves of 64 x 16 outputs at up to 256 rows.
   - Both bit for bit with v0.3.0's outputs (all 52).
-- **[v0.3.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.0)** (2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2) against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an f32 softmax.
+- **[v0.3.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.0)** (2026-11-10): VLA-JEPA 50.7 -> 48.7 ms with 2 views (int8 DiT 49.3 -> 47.2) against v0.2.6 in one session, from its ViT attention on fp16 WMMA with an f32 softmax.
   - A numeric change on VLA-JEPA's default path. Its gate passes (12 of 16 sets closer to vla.cpp), and on the recorded LIBERO requests its actions sit as far from vla.cpp as before.
   - LIBERO closed loop (seed 0, all four suites): 97.9% of episodes BF16 and 98.3% int8 DiT, inside the earlier builds' two seeds on every suite.
   - The other three models give v0.2.6's outputs bit for bit.
 - **v0.2.6** (2026-11-09, not tagged separately; its code is in v0.3.0): GR00T N1.7 with int8 DiT 58.3 -> 53.5 ms with 2 views (BF16 69.4 -> 69.0), and VLA-JEPA 51.0 -> 50.8 ms, against v0.2.5 in one session. From its DiTs' 40-41-row GEMMs on three row fragments instead of four, with v0.2.5's outputs bit for bit (all 52).
-- **[v0.2.5](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.5)** (2026-11-09): pi0.5 132.5 -> 130.0 ms (int8 expert 121.3 -> 117.3) against v0.2.4 in one session. From its expert's GeGLU and RoPE folded into the GEMM epilogues and two smaller kernel changes, with v0.2.4's outputs bit for bit (all 52). The first step of the [v0.2.x speed-up plan](docs/perf/targets-v0.2.x.md).
-- **[v0.2.4](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.4)** (2026-11-09): VLA-JEPA 51.8 -> 51.4 ms with 2 views (int8 DiT 50.7 -> 49.9) against v0.2.3 in one session. From its LM's qkv GEMM in two calls, with v0.2.3's outputs bit for bit. vla.cpp synced to `47685d4`, and its ROCm backend timed next to its CPU engine on the same inputs (`bench/vlacpp.sh`).
-- **[v0.2.3](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.3)** (2026-11-08): documents and tools: the 2026-11-08 performance report and `tools/canvas_export`, which renders it. The engine is v0.2.2's, built to the same binaries.
-- **[v0.2.2](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.2)** (2026-11-08): GR00T N1.7 71.0 -> 69.5 ms with 2 views (int8 DiT 60.1 -> 58.2) and VLA-JEPA 52.8 -> 51.7 ms, against v0.2.1 in one session. From three kernel changes that keep v0.2.1's outputs bit for bit.
-- **[v0.2.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.1)** (2026-11-06): documents, tests and bench scripts.
-- **[v0.2.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.2.0)** (2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views, gated against vla.cpp's CPU engine like the other models, and 95-100% on the four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness). GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T N1.7 give v0.1.1's outputs bit for bit.
-- **[v0.1.1](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.1)**: opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting.
-- **[v0.1.0](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.1.0)**: the first release. SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked in the LIBERO closed loop on all four suites.
+- **[v0.2.5](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.5)** (2026-11-09): pi0.5 132.5 -> 130.0 ms (int8 expert 121.3 -> 117.3) against v0.2.4 in one session. From its expert's GeGLU and RoPE folded into the GEMM epilogues and two smaller kernel changes, with v0.2.4's outputs bit for bit (all 52). The first step of the [v0.2.x speed-up plan](docs/perf/targets-v0.2.x.md).
+- **[v0.2.4](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.4)** (2026-11-09): VLA-JEPA 51.8 -> 51.4 ms with 2 views (int8 DiT 50.7 -> 49.9) against v0.2.3 in one session. From its LM's qkv GEMM in two calls, with v0.2.3's outputs bit for bit. vla.cpp synced to `47685d4`, and its ROCm backend timed next to its CPU engine on the same inputs (`bench/vlacpp.sh`).
+- **[v0.2.3](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.3)** (2026-11-08): documents and tools: the 2026-11-08 performance report and `tools/canvas_export`, which renders it. The engine is v0.2.2's, built to the same binaries.
+- **[v0.2.2](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.2)** (2026-11-08): GR00T N1.7 71.0 -> 69.5 ms with 2 views (int8 DiT 60.1 -> 58.2) and VLA-JEPA 52.8 -> 51.7 ms, against v0.2.1 in one session. From three kernel changes that keep v0.2.1's outputs bit for bit.
+- **[v0.2.1](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.1)** (2026-11-06): documents, tests and bench scripts.
+- **[v0.2.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.2.0)** (2026-11-06): VLA-JEPA (`vrfai/vla-jepa-libero`), 52.9 ms with 2 views, gated against vla.cpp's CPU engine like the other models, and 95-100% on the four LIBERO suites (vla.cpp's CPU engine 93.5-99.75% in the same harness). GR00T N1.7 on LIBERO 72.6 -> 71.3 ms. SmolVLA, pi0.5 and GR00T N1.7 give v0.1.1's outputs bit for bit.
+- **[v0.1.1](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.1.1)**: opt-in `VLA_HIP_BLOCKING_SYNC=1` halves the CPU use while predicting.
+- **[v0.1.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.1.0)**: the first release. SmolVLA, pi0.5 and GR00T N1.7 on gfx1151, gated against vla.cpp's CPU engine and checked in the LIBERO closed loop on all four suites.
 
 ## On the robot: LIBERO-10 against the clock
 
@@ -77,10 +77,10 @@ and the engine's CPU over the last 0.5 s: vla.cpp's CPU engine fills all 16
 cores while it infers, vla-hip keeps under one core and runs on the GPU.
 Recorded in real time on v0.3.3 (v0.3.1's engine, 2026-11-17). Shown
 at 4× speed; the full-speed 1920×1080 videos are attached to the
-[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)
-([task 3](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t3_v0.3.3.mp4),
-[task 5](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t5_v0.3.3.mp4),
-[task 9](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/grid_libero10_t9_v0.3.3.mp4));
+[v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3)
+([task 3](https://github.com/rocPAI-Forge/vla-hip/releases/download/v0.3.3/grid_libero10_t3_v0.3.3.mp4),
+[task 5](https://github.com/rocPAI-Forge/vla-hip/releases/download/v0.3.3/grid_libero10_t5_v0.3.3.mp4),
+[task 9](https://github.com/rocPAI-Forge/vla-hip/releases/download/v0.3.3/grid_libero10_t9_v0.3.3.mp4));
 [how these are made](docs/python.md#side-by-side-libero-videos).
 
 **Task 3:** put the black bowl in the bottom drawer of the cabinet and close it
@@ -109,7 +109,7 @@ vla.cpp ROCm's in 1 of 4 and vla.cpp CPU's in 2 of 4. One session, the
 three engines on one clock at 2x speed: each panel shows the policy rate and
 round trip, the GPU, the engine's CPU cores and the package power, and how
 old the controller's plan is
-([full speed](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/g1_sonic_engines_v0.3.3.mp4),
+([full speed](https://github.com/rocPAI-Forge/vla-hip/releases/download/v0.3.3/g1_sonic_engines_v0.3.3.mp4),
 [still](docs/img/g1_sonic_engines.jpg) at 27.5 s for slides):
 
 ![GR00T N1.7 driving a simulated G1, one session: vla-hip at 5 Hz and 63 ms on a third of the GPU, vla.cpp ROCm at 5 Hz and 178 ms on 88% of it, vla.cpp CPU at 1-1.5 Hz on a plan up to 780 ms old, fallen at 25 s](docs/img/g1_sonic_engines.webp)
@@ -117,7 +117,7 @@ old the controller's plan is
 A web page replays it, English and Chinese: the run in step with the GPU,
 power and each process's CPU, the layered architecture with a timing chart,
 the three engines side by side, the numbers
-([download](https://github.com/rocPAI-Forge/vla-hip.c/releases/download/v0.3.3/vla-hip-g1-demo-v0.3.3.zip),
+([download](https://github.com/rocPAI-Forge/vla-hip/releases/download/v0.3.3/vla-hip-g1-demo-v0.3.3.zip),
 unzip and open `index.html`). To run it on a Strix Halo from scratch (about
 30 minutes, one script): [docs/g1-demo.md](docs/g1-demo.md) (Chinese:
 [docs/g1-demo-zh.md](docs/g1-demo-zh.md)); what it measures:

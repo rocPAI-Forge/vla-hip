@@ -11,7 +11,7 @@ fresh machine to the demo's web page. What the demo measures and why is in
 Two ways to show it:
 
 - **Replay**: the page recorded on 2026-11-16, attached to the
-  [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip.c/releases/tag/v0.3.3)
+  [v0.3.3 release](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.3.3)
   (`vla-hip-g1-demo-v0.3.3.zip`). Unzip it and open `index.html` in any
   browser: no GPU, no network, nothing to install. Nothing here is needed
   for that.
@@ -50,11 +50,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## 2. The code
 
-The repository is private for now; with access:
-
 ```bash
-git clone git@github.com:rocPAI-Forge/vla-hip.c.git
-cd vla-hip.c
+git clone https://github.com/rocPAI-Forge/vla-hip.git
+cd vla-hip
 ```
 
 ## 3. The setup script
