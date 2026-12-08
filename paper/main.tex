@@ -476,15 +476,21 @@ Unitree G1 as the plant, all on one Ryzen AI Max+ 395.
 \paragraph{Architecture and deployment.} Figure~\ref{fig:sonic_stack} is the
 data path. A single 640$\times$480 ego view, a language prompt and 46-d
 proprioception enter a G1-tuned GR00T N1.7 checkpoint
-(\texttt{wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2}). The policy emits a
-40-step chunk whose leading 64-d motion tokens feed GEAR-SONIC's ONNX
-decoder; the decoder produces joint targets that a 1\,kHz bus/PD loop
-applies to the G1. The three stages share the APU but not the same cores or
-rates: the VLA on cores~0--7 at 5\,Hz (a 200\,ms period), the decoder on
-core~14 at 50\,Hz, and the bus on core~15 at 1\,kHz. We convert the
-checkpoint to GGUF, gate it against vla.cpp's CPU engine, and run the stack
-from the public decoder, MJCF and gains
-(\texttt{bench/gr00t\_sonic\_loop.py}), without a real-time kernel.
+(\texttt{wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2}). As in NVIDIA's
+GR00T-WholeBodyControl stack~\cite{gr00twbc}, the VLA replaces SONIC's
+planner and encoder: each step of its 40-step chunk has 78 dimensions, a 64-d
+motion token that fills the decoder's \texttt{token\_state} input and 14 hand
+joints. The decoder takes the token with ten frames of proprioception
+(base angular velocity, joint positions and velocities, last actions and
+gravity direction) and produces 29 joint targets, which a bus and PD loop
+applies to the G1. The upstream stack runs the VLA at 2.5\,Hz and publishes
+motor commands to the robot's drives at 500\,Hz over DDS; here the VLA runs
+at 5\,Hz (a 200\,ms period) on cores~0--7, the decoder at 50\,Hz on
+core~14, and core~15 emulates a 1\,kHz EtherCAT master with position-mode
+drives, stepping MuJoCo at 2\,kHz. We convert the checkpoint to GGUF, gate
+it against vla.cpp's CPU engine, and run the stack from the upstream
+decoder, MJCF and gains (\texttt{bench/gr00t\_sonic\_loop.py}), without a
+real-time kernel.
 Isaac-GR00T's policy-server clients can drive the same GGUF through
 \texttt{python/vla\_hip\_gr00t\_server.py}. The PyTorch ROCm numbers in this
 section are a matched baseline on the same chip, checkpoint and rate/core
@@ -494,7 +500,8 @@ map; scripts and logs are in \texttt{docs/gr00t-sonic.md}.
 \centering
 \includegraphics[width=\linewidth]{fig_sonic_stack.pdf}
 \caption{GEAR-SONIC deployment on one APU. The VLA's motion tokens feed the
-decoder, whose joint targets feed the bus and PD loop that drives the G1;
+decoder, whose 29 joint targets go to an emulated EtherCAT bus with PD drives
+that moves the G1 (the upstream stack sends them over DDS at 500\,Hz);
 dashed arrows are feedback (the rendered view and state back to the VLA, the
 robot state back to the decoder). Each stage runs at its own rate on its own
 cores, sharing LPDDR5X.}

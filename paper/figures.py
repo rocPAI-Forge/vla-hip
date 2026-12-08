@@ -164,9 +164,9 @@ def fig_sonic_stack():
     boxes = {
         "obs": (0.1, 2.75, 2.1, 1.25, "Observation\nego view 640×480\n+ prompt + 46-d state", "#e9ecef"),
         "vla": (2.75, 2.75, 2.2, 1.25, "GR00T N1.7 VLA\ncores 0–7 · 5 Hz\n(vla-hip or PyTorch)", "#c1121f"),
-        "tok": (5.5, 2.75, 1.7, 1.25, "64-d motion\ntokens\n(40-step chunk)", "#f4a261"),
+        "tok": (5.5, 2.75, 1.7, 1.25, "40 × (64-d token\n+ 14 hand joints)", "#f4a261"),
         "dec": (7.75, 2.75, 2.15, 1.25, "GEAR-SONIC\ndecoder (ONNX)\ncore 14 · 50 Hz", "#457b9d"),
-        "bus": (7.75, 0.35, 2.15, 1.25, "bus + PD\ncore 15 · 1 kHz", "#1d3557"),
+        "bus": (7.75, 0.35, 2.15, 1.25, "EtherCAT emu.\n+ PD drives\ncore 15 · 1 kHz", "#1d3557"),
         "g1": (4.15, 0.35, 2.2, 1.25, "Unitree G1\n(MuJoCo)", "#2a9d8f"),
     }
     for x, y, w, h, text, col in boxes.values():
