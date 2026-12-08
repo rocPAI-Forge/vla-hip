@@ -8,7 +8,7 @@ missing experiments of section 9.
 ## Working title
 
 vla-hip: Real-Time Vision-Language-Action Inference on an AMD APU with
-Hand-Written HIP Kernels and Reference-Gated Numerics
+HIP Kernels and Reference-Gated Numerics
 
 (Alternatives: "Eleven VLA Policies on One Laptop-Class AMD APU"; "Closing
 the AMD Gap for Robot Foundation-Model Inference".)
