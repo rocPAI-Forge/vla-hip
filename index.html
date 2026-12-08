@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vla-hip: Real-Time VLA Inference on an AMD APU</title>
+<meta name="description" content="vla-hip runs eleven open vision-language-action policies on the Radeon 8060S GPU of an AMD Ryzen AI Max+ 395, gated against independent CPU references.">
+<meta property="og:title" content="vla-hip: Real-Time VLA Inference on an AMD APU">
+<meta property="og:description" content="Eleven open VLA policies on one AMD APU: 7.9-22.7x faster than CPU engines, 1.7-3.7x faster than PyTorch on the same GPU, reference-gated numerics.">
+<meta property="og:image" content="media/libero10_t3.jpg">
+<style>
+  :root {
+    --fg: #1d2330; --muted: #5b6475; --line: #e3e6ec; --bg: #ffffff; --soft: #f6f7f9;
+    --hip: #c1121f; --i8: #780000; --rocm: #f4a261; --cpu: #8d939c; --accent: #c1121f;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: var(--fg); background: var(--bg); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  header.hero { text-align: center; padding: 56px 0 28px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 2.1rem; line-height: 1.25; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h1 .name { color: var(--accent); }
+  .subtitle { font-size: 1.15rem; color: var(--muted); margin: 0 0 18px; }
+  .authors { font-size: 1.05rem; margin: 0; }
+  .affil { color: var(--muted); font-size: 0.95rem; margin: 2px 0 20px; }
+  .buttons { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 18px; border-radius: 999px; background: var(--fg); color: #fff; font-weight: 600; font-size: 0.95rem; }
+  .btn:hover { text-decoration: none; opacity: 0.88; }
+  .btn.off { background: #b8bdc7; cursor: default; }
+  section { padding: 40px 0 8px; }
+  h2 { font-size: 1.5rem; margin: 0 0 12px; }
+  h3 { font-size: 1.1rem; margin: 22px 0 8px; }
+  p { margin: 0 0 12px; }
+  .lead { font-size: 1.08rem; }
+  .muted { color: var(--muted); }
+  .small { font-size: 0.9rem; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 22px 0 6px; }
+  .stat { background: var(--soft); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .stat .num { font-size: 1.7rem; font-weight: 700; color: var(--accent); line-height: 1.2; }
+  .stat .lbl { color: var(--muted); font-size: 0.92rem; }
+  video, img.fig { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid var(--line); background: #000; }
+  img.fig { background: #fff; }
+  figure { margin: 14px 0 18px; }
+  figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 8px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 10px; }
+  .tab { border: 1px solid var(--line); background: #fff; color: var(--fg); padding: 6px 14px; border-radius: 999px; cursor: pointer; font-size: 0.92rem; }
+  .tab.on { background: var(--fg); color: #fff; border-color: var(--fg); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } h1 { font-size: 1.6rem; } }
+  table { border-collapse: collapse; width: 100%; font-size: 0.93rem; margin: 10px 0 6px; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { border-bottom: 2px solid var(--fg); font-weight: 600; }
+  td.hip { color: var(--hip); font-weight: 600; }
+  .tablewrap { overflow-x: auto; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: 0.85rem; line-height: 1.45; }
+  ul.tight { margin: 0 0 12px; padding-left: 20px; }
+  ul.tight li { margin: 3px 0; }
+  footer { border-top: 1px solid var(--line); margin-top: 40px; padding: 22px 0 40px; color: var(--muted); font-size: 0.88rem; text-align: center; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.88rem; color: var(--muted); }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <h1><span class="name">vla-hip</span>: Real-Time Vision-Language-Action Inference on an AMD APU</h1>
+    <p class="subtitle">with HIP Kernels and Reference-Gated Numerics</p>
+    <p class="authors"><a href="https://github.com/alexhegit">Alex He</a></p>
+    <p class="affil">Advanced Micro Devices, Inc. (AMD)</p>
+    <div class="buttons">
+      <a class="btn" href="media/vla-hip-paper.pdf">Paper (PDF)</a>
+      <span class="btn off" title="Link added when the arXiv entry is live">arXiv (soon)</span>
+      <a class="btn" href="https://github.com/rocPAI-Forge/vla-hip.c">Code</a>
+      <a class="btn" href="#bibtex">BibTeX</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section id="tldr">
+  <h2>TL;DR</h2>
+  <p class="lead">
+    One HIP inference engine runs eleven open VLA policies on the Radeon 8060S integrated GPU of an
+    AMD Ryzen AI Max+ 395 (gfx1151). Every model is gated against an independent CPU reference,
+    every release is checked bit for bit against the last, and every model runs in a simulated closed
+    loop where its task success matches the reference engine's.
+  </p>
+  <div class="stats">
+    <div class="stat"><div class="num">7.9&ndash;22.7&times;</div><div class="lbl">faster than the CPU reference engines</div></div>
+    <div class="stat"><div class="num">2.4&ndash;8.1&times;</div><div class="lbl">faster than vla.cpp's ROCm backend on the same GGUFs</div></div>
+    <div class="stat"><div class="num">1.7&ndash;3.7&times;</div><div class="lbl">faster than the best PyTorch configuration on the same GPU</div></div>
+    <div class="stat"><div class="num">3&ndash;13&times;</div><div class="lbl">less energy per inference than vla.cpp's engines</div></div>
+  </div>
+  <p class="small muted">Models: SmolVLA, &pi;<sub>0.5</sub>, GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter,
+    Xiaomi-Robotics-0 and -1, LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA.</p>
+</section>
+
+<section id="libero">
+  <h2>On the robot: LIBERO-10 against the clock</h2>
+  <p>
+    Three policies on one machine, three engines each. The simulated robot waits for every inference
+    and acts at 20&nbsp;Hz, so the policy rate is the inverse of the latency. Rows share the scene and
+    noise seed; each panel shows the engine's policy rate, GPU and CPU use. The clock stops at LIBERO's
+    success check.
+  </p>
+  <div class="legend">
+    <span><span class="sw" style="background:var(--rocm)"></span>vla.cpp CPU (16 threads)</span>
+    <span><span class="sw" style="background:var(--hip)"></span>vla-hip BF16</span>
+    <span><span class="sw" style="background:#8e44ad"></span>vla-hip INT8</span>
+  </div>
+  <div class="tabs" data-group="libero">
+    <button class="tab on" data-src="media/libero10_t3.mp4" data-poster="media/libero10_t3.jpg" data-cap="Task 3: put the black bowl in the bottom drawer of the cabinet and close it.">Task 3 &middot; drawer</button>
+    <button class="tab" data-src="media/libero10_t5.mp4" data-poster="media/libero10_t5.jpg" data-cap="Task 5: pick up the book and place it in the back compartment of the caddy.">Task 5 &middot; book</button>
+    <button class="tab" data-src="media/libero10_t9.mp4" data-poster="media/libero10_t9.jpg" data-cap="Task 9: put the yellow and white mug in the microwave and close it.">Task 9 &middot; microwave</button>
+  </div>
+  <figure>
+    <video id="libero-video" controls muted playsinline preload="metadata" poster="media/libero10_t3.jpg">
+      <source src="media/libero10_t3.mp4" type="video/mp4">
+    </video>
+    <figcaption id="libero-cap">Task 3: put the black bowl in the bottom drawer of the cabinet and close it.</figcaption>
+  </figure>
+  <p>
+    &pi;<sub>0.5</sub> runs at 0.6&nbsp;Hz on vla.cpp's CPU engine and 7.5&nbsp;Hz on vla-hip; SmolVLA at
+    1.9 against 20&nbsp;Hz; GR00T N1.7 at 1.8 against 14&nbsp;Hz. On LIBERO-10 scenes vla-hip reaches the
+    success check 1.5&ndash;3.2&times; sooner in wall time.
+  </p>
+</section>
+
+<section id="sonic">
+  <h2>System case study: GR00T N1.7 + GEAR-SONIC on a Unitree G1</h2>
+  <p>
+    A humanoid whole-body stack asks whether the policy call still fits next to a high-rate controller
+    on the same package. GR00T N1.7 emits 64-d motion tokens; NVIDIA's GEAR-SONIC decoder turns them into
+    joint targets; a 1&nbsp;kHz bus/PD loop drives a simulated G1. The VLA runs on cores 0&ndash;7 at
+    5&nbsp;Hz, the decoder on core 14 at 50&nbsp;Hz, the bus on core 15 at 1&nbsp;kHz, all sharing one
+    LPDDR5X memory system.
+  </p>
+  <figure>
+    <img class="fig" src="media/fig_sonic_stack.svg" alt="GEAR-SONIC deployment stack: VLA, decoder and bus at different rates and cores on one APU">
+    <figcaption>Deployment on one APU: rates and core pins.</figcaption>
+  </figure>
+
+  <h3>Three engines, same loop, pelvis released</h3>
+  <p>
+    The G1 follows a 40&nbsp;s script (stand, squat, forward lunge, walk and turn around) behind
+    Isaac-GR00T's policy-server protocol. Shown at 2&times; speed.
+  </p>
+  <figure>
+    <video controls muted playsinline preload="metadata" poster="media/g1_engines.jpg">
+      <source src="media/g1_engines.mp4" type="video/mp4">
+    </video>
+    <figcaption>vla-hip, vla.cpp ROCm and vla.cpp CPU behind the same server, one session; in this session the CPU engine's G1 fell at 25.0&nbsp;s.</figcaption>
+  </figure>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Engine</th><th>Round trip p50</th><th>GPU busy</th><th>Package power</th><th>Plan used up</th><th>Falls</th></tr></thead>
+    <tbody>
+      <tr><td>vla-hip</td><td class="hip">63.6 ms</td><td class="hip">32.5%</td><td class="hip">49 W</td><td class="hip">0%</td><td class="hip">0 of 8</td></tr>
+      <tr><td>vla.cpp ROCm</td><td>177 ms</td><td>85%</td><td>80 W</td><td>0&ndash;0.4%</td><td>1 of 4</td></tr>
+      <tr><td>vla.cpp CPU, 8 threads</td><td>379&ndash;527 ms</td><td>0.1&ndash;0.5%</td><td>65&ndash;68 W</td><td>33&ndash;66%</td><td>2 of 4</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">Three sessions on 2026-11-16, BF16, 4 flow steps. "Plan used up": share of the decoder's ticks after the 40-step chunk ran out. Falls are counted over every recorded run of the script, so they show a trend, not a success rate.</p>
+
+  <h3>Headroom in the 5&nbsp;Hz period</h3>
+  <p>
+    Timed with the pelvis held so every configuration sees the same load: vla-hip takes 64.6&nbsp;ms
+    observation to action against 123&nbsp;ms for a matched PyTorch ROCm path, and stays flat over
+    30&nbsp;minutes (p99 66.0 against 177&nbsp;ms).
+  </p>
+  <figure>
+    <img class="fig" src="media/fig_sonic_headroom.svg" alt="Latency against the 200 ms policy period for PyTorch ROCm, vla-hip BF16 and vla-hip int8">
+  </figure>
+
+  <h3>vla-hip run with the robot camera</h3>
+  <figure>
+    <video controls muted playsinline preload="metadata" poster="media/g1_vlahip.jpg">
+      <source src="media/g1_vlahip.mp4" type="video/mp4">
+    </video>
+    <figcaption>One vla-hip run of the default script, real time; the inset is the VLA's input.</figcaption>
+  </figure>
+</section>
+
+<section id="robotwin">
+  <h2>RoboTwin 2.0: LingBot-VLA-V2</h2>
+  <p>
+    LingBot-VLA-V2's RoboTwin checkpoint succeeds on 10 of 10 seeds of <code>beat_block_hammer</code>,
+    on raw renders and on renders denoised by OIDN on the GPU (HIP).
+  </p>
+  <div class="grid2">
+    <figure>
+      <video controls muted playsinline loop preload="metadata" poster="media/robotwin_raw.jpg">
+        <source src="media/robotwin_raw.mp4" type="video/mp4">
+      </video>
+      <figcaption>Raw renders (three cameras).</figcaption>
+    </figure>
+    <figure>
+      <video controls muted playsinline loop preload="metadata" poster="media/robotwin_oidn.jpg">
+        <source src="media/robotwin_oidn.mp4" type="video/mp4">
+      </video>
+      <figcaption>Renders denoised by OIDN on the GPU.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="results">
+  <h2>Latency</h2>
+  <figure>
+    <img class="fig" src="media/fig_latency.svg" alt="Latency per call, log scale, for CPU reference, vla.cpp ROCm, PyTorch on this GPU and vla-hip BF16">
+    <figcaption>Latency per call (log scale). Missing bars: no vla.cpp ROCm build for the model, or no PyTorch measurement on this GPU.</figcaption>
+  </figure>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Model</th><th>vla-hip BF16</th><th>vla-hip INT8</th><th>CPU reference</th><th>vla.cpp ROCm</th><th>PyTorch, this GPU</th></tr></thead>
+    <tbody>
+      <tr><td>SmolVLA</td><td class="hip">46.9</td><td>44.8</td><td>511</td><td>378.5</td><td>78</td></tr>
+      <tr><td>&pi;<sub>0.5</sub></td><td class="hip">129.4</td><td>117.8</td><td>1586</td><td>375.9</td><td>442</td></tr>
+      <tr><td>GR00T N1.7</td><td class="hip">69.3</td><td>53.8</td><td>548</td><td>210.1</td><td>258*</td></tr>
+      <tr><td>VLA-JEPA</td><td class="hip">47.9</td><td>46.6</td><td>544</td><td>164.5</td><td>&ndash;</td></tr>
+      <tr><td>TurboVLA</td><td class="hip">11.0</td><td>&ndash;</td><td>123</td><td>33.9</td><td>&ndash;</td></tr>
+      <tr><td>VLA-Adapter</td><td class="hip">63.8</td><td>&ndash;</td><td>936</td><td>153.8</td><td>114</td></tr>
+      <tr><td>Xiaomi-Robotics-0</td><td class="hip">84.6</td><td>78.0</td><td>1175</td><td>&ndash;</td><td>&ndash;</td></tr>
+      <tr><td>Xiaomi-Robotics-1</td><td class="hip">135.8</td><td>121.4</td><td>3089</td><td>&ndash;</td><td>&ndash;</td></tr>
+      <tr><td>LingBot-VLA-V2</td><td class="hip">358.0</td><td>306.4</td><td>2965</td><td>&ndash;</td><td>&ndash;</td></tr>
+      <tr><td>X-VLA</td><td class="hip">115.7</td><td>122.7</td><td>2121</td><td>&ndash;</td><td>206</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">Milliseconds per call on one Ryzen AI Max+ 395, ROCm 7.2.1. CPU reference: vla.cpp's CPU engine (16 threads), Embodied.cpp's for Xiaomi-Robotics-0 and X-VLA, the checkpoint's PyTorch policy for Xiaomi-Robotics-1 and LingBot-VLA-V2. *GR00T N1.7 under PyTorch uses a 16-action chunk; vla-hip runs 40. Full notes in the paper.</p>
+
+  <div class="grid2">
+    <figure>
+      <img class="fig" src="media/fig_ablation.svg" alt="Ablation ladder for SmolVLA and pi0.5">
+      <figcaption>Ablation: the gain comes from GEMM and attention kernels shaped for few-row matrices; graph capture changes latency by at most 2%.</figcaption>
+    </figure>
+    <figure>
+      <img class="fig" src="media/fig_energy.svg" alt="Energy per inference from socket power">
+      <figcaption>Energy per inference from socket power. Power stays at 85&ndash;92&nbsp;W for every engine, so energy follows latency.</figcaption>
+    </figure>
+  </div>
+
+  <h2>Closed-loop success (LIBERO)</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Model</th><th>vla-hip BF16</th><th>vla-hip INT8</th><th>CPU engine, same harness</th><th>Suites</th></tr></thead>
+    <tbody>
+      <tr><td>GR00T N1.7</td><td class="hip">93.2</td><td>94.1</td><td>94.3</td><td>4</td></tr>
+      <tr><td>&pi;<sub>0.5</sub></td><td class="hip">72.8</td><td>72.6</td><td>71.9</td><td>4</td></tr>
+      <tr><td>SmolVLA</td><td class="hip">67.4</td><td>67.9</td><td>66.8</td><td>4</td></tr>
+      <tr><td>VLA-JEPA</td><td class="hip">98.1</td><td>98.4</td><td>97.6</td><td>4</td></tr>
+      <tr><td>TurboVLA</td><td class="hip">97.3</td><td>&ndash;</td><td>97.6</td><td>4</td></tr>
+      <tr><td>VLA-Adapter</td><td class="hip">97.1</td><td>&ndash;</td><td>96.3</td><td>4</td></tr>
+      <tr><td>Xiaomi-Robotics-0</td><td class="hip">97.9</td><td>97.3</td><td>97.9</td><td>4</td></tr>
+      <tr><td>X-VLA</td><td class="hip">97.3</td><td>96.9</td><td>96.8</td><td>4</td></tr>
+      <tr><td>LingBot-VA</td><td class="hip">97.3</td><td>95.5</td><td>&ndash;</td><td>LIBERO-10</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">Success (%), mean over the suites run (libero_spatial, libero_object, libero_goal, libero_10), 200 episodes each. LingBot-VA's released checkpoint is for LIBERO-10 only.</p>
+</section>
+
+<section id="method">
+  <h2>How it works</h2>
+  <ul class="tight">
+    <li><b>Residency.</b> Weights are uploaded once and packed; the prefix KV stays on the GPU; no activation returns to the host between denoising steps.</li>
+    <li><b>GEMMs for few rows.</b> BF16 WMMA GEMMs chosen by row count, streaming each weight once at 10&ndash;300 rows, with bias, activations, RoPE and adaptive norms fused into epilogues.</li>
+    <li><b>Attention.</b> FP16 WMMA with FP32 softmax for the prefix, the action expert's joint attention and DiT cross-attention.</li>
+    <li><b>Graphs and precision.</b> One HIP graph per call where the model allows; BF16 by default, opt-in W8A16 for action-head weights.</li>
+    <li><b>Reference-gated numerics.</b> Action cosine &ge; 0.9999 against independent references, graph equals eager bit for bit, releases compared bit for bit over 228 outputs, and a noise-floor check for numeric changes.</li>
+  </ul>
+</section>
+
+<section id="bibtex">
+  <h2>BibTeX</h2>
+<pre>@misc{he2026vlahip,
+  author       = {Alex He},
+  title        = {vla-hip: Real-Time Vision-Language-Action Inference on an AMD APU
+                  with HIP Kernels and Reference-Gated Numerics},
+  year         = {2026},
+  howpublished = {\url{https://github.com/rocPAI-Forge/vla-hip.c}}
+}</pre>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    Code under the Apache License 2.0 &middot; <a href="https://github.com/rocPAI-Forge/vla-hip.c">github.com/rocPAI-Forge/vla-hip.c</a><br>
+    We thank Andy Luo (AMD) for sponsoring this work, and the authors of vla.cpp, Embodied.cpp and the open checkpoints.
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll('.tabs[data-group="libero"] .tab').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.tabs[data-group="libero"] .tab').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      var v = document.getElementById('libero-video');
+      v.pause();
+      v.setAttribute('poster', b.dataset.poster);
+      v.querySelector('source').setAttribute('src', b.dataset.src);
+      v.load();
+      document.getElementById('libero-cap').textContent = b.dataset.cap;
+    });
+  });
+</script>
+</body>
+</html>
