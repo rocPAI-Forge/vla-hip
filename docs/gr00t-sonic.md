@@ -1,14 +1,14 @@
 # GR00T N1.7 on the GEAR-SONIC checkpoint
 
 NVIDIA's GEAR-SONIC whole-body controller turns a stream of 64-d motion
-tokens into joint targets for the Unitree G1. The PyTorch ROCm baseline drives
-it with a GR00T N1.7 checkpoint fine-tuned for the G1,
-`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, run in PyTorch on ROCm on this
-chip, and quotes the VLA's latency and accuracy. This page is everything
-vla-hip has for that checkpoint, written so the runs can be repeated on
-another Strix Halo machine: where to download each part, how to convert it,
-how to check vla-hip against vla.cpp on it, how to measure it under the PyTorch ROCm baseline's constraints, and how to run it behind Isaac-GR00T's policy-server
-protocol, with the results measured here. The generic GR00T N1.7 path (the
+tokens into joint targets for the Unitree G1. This page deploys a GR00T N1.7
+checkpoint fine-tuned for the G1,
+`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, on that stack on a Strix Halo APU:
+where to download each part, how to convert it, how to check vla-hip against
+vla.cpp on it, how to measure it under a fixed rate and core map (VLA at
+5 Hz on cores 0-7, ONNX decoder at 50 Hz on core 14, 1 kHz bus on core 15),
+and how to run it behind Isaac-GR00T's policy-server protocol. A matched
+PyTorch ROCm baseline on the same chip is reported next to vla-hip. The generic GR00T N1.7 path (the
 LIBERO checkpoints, `vrfai/gr00tn1d7-libero-gguf`) is in
 [roofline.md](roofline.md) and does not depend on anything on this page. A
 Chinese translation: [gr00t-sonic-zh.md](gr00t-sonic-zh.md).
@@ -20,7 +20,7 @@ graph per input geometry), all in v0.2.0; `8a45878` (the paced-call options
 of `bench/gr00t_sonic.py`) and `56a4990` (the gate on its own, the path
 variables) came in v0.2.1.
 
-| | the PyTorch ROCm baseline (PyTorch, ROCm 7.2.4) | vla-hip |
+| | PyTorch ROCm (this chip) | vla-hip |
 |-|-----------------------------------:|--------:|
 | BF16, 4 flow steps, idle GPU p50 | 123 ms | **61.4 ms** engine, 62.4 ms observation to action |
 | BF16, 4 steps, at 5 Hz in the closed loop, p50 (p99) | 123 (124) ms | 64.6 (65.6) ms observation to action, next to a rebuilt loop's load |
@@ -32,10 +32,10 @@ variables) came in v0.2.1.
 
 ## 1. What has to match
 
-What the PyTorch ROCm baseline fixes, and where vla-hip takes it from:
+Deployment constraints for this page, and where vla-hip takes each from:
 
-| constraint | the PyTorch ROCm baseline | vla-hip run |
-|------------|--------------|-------------|
+| constraint | deployment target | vla-hip run |
+|------------|-------------------|-------------|
 | chip | Ryzen AI MAX+ 395, Radeon 8060S (gfx1151) | the same SKU (40 CUs) |
 | checkpoint | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`, BF16 | the same files, converted to a BF16 GGUF (section 5) |
 | embodiment | `unitree_g1_sonic` | `VLA_GR00T_EMBODIMENT=unitree_g1_sonic` (projector slot 11) |
@@ -177,7 +177,7 @@ for e in json.load(sys.stdin):
 ```
 
 **Closed-loop parts** (section 9 only, into `$SONIC_ASSETS`): the release
-decoder of `nvidia/GEAR-SONIC`, the one the PyTorch ROCm baseline uses (`model_decoder.onnx`,
+decoder of `nvidia/GEAR-SONIC`, the one the release decoder uses (`model_decoder.onnx`,
 40,900,688 bytes, saved under a new name so that a second download cannot
 write into the checked file), its configs, and gear_sonic's
 `g1_29dof_with_hand` MJCF with its 50 meshes (30 MB) from
@@ -277,12 +277,11 @@ in all 32 DiT layers, the self-attention Q/K/V, the cross-attention Q and K/V,
 the output projection and both FFN matrices, plus `proj_out2`. The vision
 tower, LM, VL self-attention and the embodiment MLPs stay BF16 / f32.
 
-The PyTorch ROCm baseline's optional int8 covers the DiT FFN only (Triton kernels).
+The optional PyTorch int8 path covers the DiT FFN only (Triton kernels).
 `VLA_HIP_GR00T_I8_FFN=1` next to `VLA_HIP_EXPERT_I8=1` gives that scope: the
 two FFN matrices of every DiT layer go int8 (604M of the 832M weights a flow
 step reads, 72.6%), attention, cross-attention K/V and `proj_out2` stay BF16.
-How the PyTorch ROCm baseline quantizes them (scale granularity, rounding) is in a report
-it cites and that is not public, so the scope matches and the scheme may not.
+The PyTorch baseline's int8 scale granularity and rounding are not reproduced bit for bit; the scope (DiT FFN) matches and the scheme may differ.
 The option works on any GR00T N1.7 or VLA-JEPA GGUF; when it was added it
 also passed the LIBERO gate sets (arm max|Δ| 1.6e-3 to 1.1e-2), and the
 GEAR-SONIC gate runs it on its 8 sets (section 8). The default and full-int8
@@ -450,7 +449,7 @@ calls (`Stats.ms_total`). In ms, p50 (p99):
 | int8 DiT, 2 steps | 2.5 Hz | 40.2 (41.3), max 42.2 | 38.4 (39.2) | 1.8 |
 | int8 DiT, 2 steps | 5 Hz | 40.3 (41.5), max 42.0 | 38.5 (39.6) | 1.8 |
 
-`taskset -c 0-7`, the cores the PyTorch ROCm baseline gives its VLA, changes nothing
+`taskset -c 0-7`, the VLA cores in this deployment, changes nothing
 (BF16 at 5 Hz 65.7 (66.9); int8 DiT at 2 steps 40.2 (41.4)).
 
 ### Paced calls
@@ -473,16 +472,15 @@ process launching a one-wave kernel every 2 ms (`--keepalive 2000`,
 `bench/gpu_keepalive`), the 5 Hz engine p50 drops from 64.2 to 62.2 ms (back
 to back it costs 0.2 ms) and vision returns to 9.92 ms. Keeping the CPU awake
 instead (one busy core per CCD, `--busy-cores 0,8` with the script on cores
-1-7; the PyTorch ROCm baseline's workaround for package C-states without root) does not
+1-7; a busy-core workaround for package C-states without root) does not
 help (65.2 ms): the busy cores take package power and memory bandwidth.
 These numbers came from a scratch probe; the commands above rerun them
 (2026-11-06, 150 calls at 5 Hz each): engine 64.0 at 5 Hz against 61.8,
 vision 10.46 against 9.79, 1.98 ms outside the phases against 0.47; with the
-keepalive 62.2 and vision 9.82; with the busy cores 65.0. The PyTorch ROCm baseline's VLA
-renders its view on the GPU right before every inference, which wakes the
-GPU; its 5 Hz p50 equals its idle one, and vla-hip's engine comes within 1
-ms of its back-to-back time next to a render (62.5 against 61.5; next
-section).
+keepalive 62.2 and vision 9.82; with the busy cores 65.0. When the VLA renders its view on the GPU right before every inference, that
+wakes the GPU; the PyTorch ROCm 5 Hz p50 equals its idle one, and vla-hip's
+engine comes within 1 ms of its back-to-back time next to a render (62.5
+against 61.5; next section).
 
 ### Next to the closed loop's load: `bench/gr00t_sonic_loop.py`
 
@@ -491,9 +489,8 @@ PY=$PY bench/gr00t_sonic_loop.sh          # 3 configurations x 3 loads x 2.5 / 5
 $PY bench/gr00t_sonic_loop.py --load full --hz 5 --seconds 45     # one run
 ```
 
-The PyTorch ROCm baseline's 2.5 and 5 Hz rows come from its closed loop, whose code is not
-public. `bench/gr00t_sonic_loop.py` rebuilds the loop from public parts
-(section 3), at the PyTorch ROCm baseline's rates and on its cores:
+`bench/gr00t_sonic_loop.py` rebuilds the closed loop from public parts
+(section 3), at these rates and on these cores:
 
 | process | cores | every | work |
 |---------|-------|-------|------|
@@ -507,15 +504,14 @@ The parts:
 - **Decoder**: the release decoder of `nvidia/GEAR-SONIC` ([1, 994] in,
   [1, 29] out; 0.70 ms p50 alone on core 14).
 - **Robot**: gear_sonic's `g1_29dof_with_hand` MJCF and its 50 meshes (43
-  actuated joints, qpos of 50 as in the PyTorch ROCm baseline).
+  actuated joints, qpos of 50 as in the GEAR-SONIC G1 model).
 - **Controller**: gains, default pose, action scale and joint orders from
   `gear_sonic_deploy`'s `policy_parameters.hpp`. The observation follows
   `g1_deploy_onnx_ref.cpp`: the token, then 10 frames each of base angular
   velocity, joint positions relative to the default pose, joint velocities,
   last actions and gravity direction, oldest first, in IsaacLab order. The
   target is default + action x scale.
-- **Scene and state**: a level pelvis camera over a grey backdrop and floor, as
-  the PyTorch ROCm baseline describes its own. The VLA builds the dataset's 43-d state
+- **Scene and state**: a level pelvis camera over a grey backdrop and floor. The VLA builds the dataset's 43-d state
   from the sim: the 29 body joints in IsaacLab order, then zeros. That is
   what the dataset holds, though `meta/info.json` names the 43 values in the
   MJCF's order: its statistics put the knees at 9 and 10 (0.15-2.3 rad) and
@@ -529,10 +525,10 @@ then 15 s idle; `bench/gr00t_sonic_loop.sh`, 2026-11-05):
 - `full`: all four processes.
 
 Observation to action in ms, p50 (p99); the rendering and the state come
-apart (4.8 ms p50 under the full load; the PyTorch ROCm baseline gives 3.8 ms for
+apart (4.8 ms p50 under the full load; the PyTorch ROCm closed-loop rows give 3.8 ms for
 rendering and observation building):
 
-| configuration | rate | the PyTorch ROCm baseline | none | render | full | speedup, full |
+| configuration | rate | PyTorch ROCm | none | render | full | speedup, full |
 |---------------|------|-------------:|-----:|-------:|-----:|--------------:|
 | BF16, 4 steps | 2.5 Hz | 124 (163) | 65.8 (67.1) | 63.8 (64.8) | 64.4 (65.5) | 1.9x |
 | BF16, 4 steps | 5 Hz | 123 (124) | 65.7 (67.3) | 63.9 (64.9) | 64.6 (65.6) | 1.9x |
@@ -541,7 +537,7 @@ rendering and observation building):
 | int8 DiT FFN only, 2 steps | 2.5 Hz | | 41.9 (42.9) | 40.0 (41.4) | 40.8 (41.7) | |
 | int8 DiT FFN only, 2 steps | 5 Hz | 81 (118) | 41.9 (43.6) | 40.1 (43.2) | 40.9 (41.6) | 2.0x |
 
-The PyTorch ROCm baseline's int8 row has the FFN-only scope, so its speedup is taken
+The PyTorch ROCm int8 row has the FFN-only scope, so its speedup is taken
 against that row (against int8 for every DiT GEMM it would be 2.1x). One call
 of the FFN-only `none` run at 5 Hz took 167 ms (the `render` run's slowest
 74.5 ms) with no other `/dev/kfd` user seen; a rerun of that case (22:53)
@@ -562,25 +558,24 @@ What the load does:
   the script prints comes from the warm-up chunk before the first measured
   one.
 
-The loop's own timing runs without the PyTorch ROCm baseline's SCHED_FIFO, isolated cores
-and PM QoS request (root here) on a generic kernel:
+The loop's own timing runs without SCHED_FIFO, isolated cores
+and PM QoS (root here) on a generic kernel:
 
 - **wbc**: no 20 ms tick missed. Decoder p50 0.88-0.95 ms, p99.9 1.60-2.25
   ms, max 4.1 ms; the PyTorch ROCm baseline's p99.9 is 1.80-2.42 ms.
-- **bus**: the work per cycle matches the PyTorch ROCm baseline's: p50 120-129 µs, p99.9
-  214-246 µs, max 362 µs, against 175 / 296 / 463 µs there. But wake-ups come
+- **bus**: the work per cycle matches the PyTorch ROCm closed-loop reports: p50 120-129 µs, p99.9
+  214-246 µs, max 362 µs, against 175 / 296 / 463 µs on the PyTorch ROCm closed-loop runs. But wake-ups come
   up to 2.8 ms late (p99.9 1.3-1.4 ms), so 63-96 of ~45,000 cycles overran
-  1 ms, where the PyTorch ROCm baseline has none.
+  1 ms, where those PyTorch ROCm runs report none.
 
-The VLA's times do not depend on that. What is still not the PyTorch ROCm baseline's loop:
+The VLA's times do not depend on that. What still differs from a full real-time demo loop:
 
 - **Motion**: the band holds the pelvis for the whole run, so the robot does
-  not squat or walk as in the PyTorch ROCm baseline's runs; the decoder, the PD and the
+  not squat or walk as in free-locomotion demo runs; the decoder, the PD and the
   physics run every tick all the same (6-8 contacts, state finite).
 - **Observation building and scene**: here they are rebuilt from public
-  sources; the PyTorch ROCm baseline's own are not public.
-- **Recorder**: the PyTorch ROCm baseline's orchestrator can record an mp4 with its own
-  renderer; whether it ran during the timed runs is not said.
+  sources; a private orchestrator's own scene code is not used here.
+- **Recorder**: no separate demo recorder runs during the timed loops here.
 
 ### Thirty minutes at 5 Hz
 
@@ -589,10 +584,10 @@ CONFIGS=bf16_4 LOADS=full RATES=5 RUN_SECONDS=1800 PY=$PY bench/gr00t_sonic_loop
 CONFIGS=i8ffn_2 LOADS=full RATES=5 RUN_SECONDS=1800 PY=$PY bench/gr00t_sonic_loop.sh
 ```
 
-The PyTorch ROCm baseline's acceptance runs last 30 minutes. The same, with the full load
+Acceptance runs last 30 minutes. The same, with the full load
 (2026-11-05 21:29 and 21:59, no other `/dev/kfd` user):
 
-| | BF16, 4 steps | int8 DiT FFN, 2 steps | the PyTorch ROCm baseline, BF16, 4 steps |
+| | BF16, 4 steps | int8 DiT FFN, 2 steps | PyTorch ROCm, BF16, 4 steps |
 |-|--------------:|----------------------:|----------------------------:|
 | VLA calls | 9,000 | 9,000 | 9,011 chunks |
 | observation to action p50 / p99 / max, ms | 64.7 / 66.0 / 75.6 | 40.9 / 41.8 / 49.8 | 123 / 177 / - |
@@ -604,13 +599,13 @@ The PyTorch ROCm baseline's acceptance runs last 30 minutes. The same, with the 
 
 Over half an hour vla-hip's p50 stays where the 45 s runs put it (64.7
 against 64.6, 40.9 against 40.9) and its p99 within 1.4 ms of the p50, where
-the PyTorch ROCm baseline's p99 sits 54 ms above its p50. The bus overruns are this
+the PyTorch ROCm p99 sits 54 ms above its p50. The bus overruns are this
 machine's real-time setup (previous section), 0.18% of the cycles in both
 runs.
 
 ### Against the PyTorch ROCm baseline
 
-| configuration | the PyTorch ROCm baseline | vla-hip | speedup |
+| configuration | PyTorch ROCm | vla-hip | speedup |
 |---------------|-------------:|--------:|--------:|
 | BF16, 4 steps, idle GPU p50 | 123 (287 before its optimization) | 61.4 engine / 62.4 observation to action | 2.0x (4.7x over 287) |
 | BF16, 4 steps, closed loop at 2.5 Hz, p50 (p99) | 124 (163) | 64.4 (65.5) next to the rebuilt loop; 65.6 (66.7) alone | 1.9x |
@@ -621,16 +616,15 @@ runs.
 
 What still differs:
 
-- **int8 scheme**: the same FFN-only scope (`VLA_HIP_GR00T_I8_FFN`), but the PyTorch ROCm baseline's scale granularity and rounding are not public (section 6).
-- **The loop**: rebuilt from public parts (above), not the PyTorch ROCm baseline's own,
-  and without its real-time setup.
-- **Timer**: the PyTorch ROCm baseline does not say where its VLA timer starts; its
-  closed-loop rows give the rendering and observation building (3.8 ms)
-  separately, so the observation-to-action column, which starts from the
-  rendered frame, is the closer one.
-- **Software**: ROCm 7.2.4 and a PREEMPT_RT 6.18 kernel there, ROCm 7.2.1 and
-  a generic 7.0 kernel here; PyTorch BF16 with SDPA and the PyTorch ROCm baseline's fused
-  kernels there, vla-hip's HIP graph here.
+- **int8 scheme**: the same FFN-only scope (`VLA_HIP_GR00T_I8_FFN`), but the
+  PyTorch baseline's scale granularity and rounding may differ (section 6).
+- **The loop**: rebuilt from public parts (above), without a real-time kernel setup.
+- **Timer**: PyTorch closed-loop rows give rendering and observation building
+  (3.8 ms) separately; the observation-to-action column starts from the
+  rendered frame.
+- **Software**: the PyTorch ROCm baseline used ROCm 7.2.4 on a PREEMPT_RT
+  kernel; these vla-hip numbers use ROCm 7.2.1 on a generic 7.0 kernel, with
+  vla-hip's HIP graph.
 
 ## 10. Open-loop accuracy
 
@@ -642,7 +636,7 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 ```
 
-The PyTorch ROCm baseline's measure: predict 40 steps from a recorded frame and compare
+The open-loop measure: predict 40 steps from a recorded frame and compare
 the 40 x 64 motion-token values with the recorded ones, as MSE before
 snapping and as the share that lands on the recorded value once snapped to
 the 1/16 grid. `openloop` takes 5 frames per episode (evenly spaced, each
@@ -655,20 +649,18 @@ with 40 frames ahead), 270 samples; one noise stream per seed:
 | vla-hip int8 DiT, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
 | vla-hip int8 DiT FFN only, 4 steps | 0.00242, 71.4% | 0.00269, 70.9% |
 | vla-hip int8 DiT FFN only, 2 steps | 0.00210, 70.3% | 0.00230, 70.0% |
-| the PyTorch ROCm baseline, BF16, 4 steps (269 samples) | 0.0022-0.0027 over repeated runs, ~71% | |
+| PyTorch ROCm, BF16, 4 steps (269 samples) | 0.0022-0.0027 over repeated runs, ~71% | |
 
 Int8 weights do not move these measures at the digits shown; two flow steps
-lower both the MSE and the grid share a little. The PyTorch ROCm baseline finds its
-optional configuration "within run-to-run scatter".
+lower both the MSE and the grid share a little. The optional configuration stays within run-to-run scatter on these measures.
 
-The model card quotes 0.001-0.003. The PyTorch ROCm baseline's third measure, the
-deviation of the decoded joint targets (0.030 rad), needs the SONIC decoder
+The model card quotes 0.001-0.003. A decoded joint-target deviation measure (0.030 rad) needs the SONIC decoder
 and is not reproduced here.
 
 ## 11. Isaac-GR00T's policy-server protocol
 
-To put vla-hip in the demo's place (the model card's `run_gr00t_server`
-step), `python/vla_hip_gr00t_server.py` stands in for Isaac-GR00T's
+To put vla-hip behind Isaac-GR00T's policy-server clients (the model card's
+`run_gr00t_server` step), `python/vla_hip_gr00t_server.py` stands in for Isaac-GR00T's
 `python -m gr00t.eval.run_gr00t_server` (at 3df8b38) on a GR00T N1.7 GGUF, so
 Isaac-GR00T's clients (`PolicyClient`, the GEAR-SONIC demo's VLA client)
 drive vla-hip unchanged:

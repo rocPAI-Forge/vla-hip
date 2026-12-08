@@ -3,12 +3,11 @@
 > 本文是 [gr00t-sonic.md](gr00t-sonic.md) 的中文译本，内容以英文版为准。
 
 NVIDIA 的 GEAR-SONIC 全身控制器把一串 64 维的 motion token 转换成 Unitree G1
-的关节目标。PyTorch ROCm 基线用一个为 G1 微调的 GR00T N1.7 检查点
-`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2` 驱动它，在这颗芯片上用 ROCm 版 PyTorch
-运行，并给出了 VLA 的延迟和精度。本文是 vla-hip 关于这个检查点的全部内容，写法上力求
-让别人能在另一台 Strix Halo 机器上重复这些测试：每个部件从哪里下载、怎么转换、怎么在它
-上面拿 vla-hip 和 vla.cpp 对照、怎么按PyTorch ROCm 基线的约束条件测量、怎么通过 Isaac-GR00T 的
-策略服务端协议运行，以及本机测得的结果。通用的 GR00T N1.7 路径（LIBERO 检查点，
+的关节目标。本文把为 G1 微调的 GR00T N1.7 检查点
+`wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2` 部署到该栈上（Strix Halo APU）：各部件从哪里
+下载、怎么转换、怎么与 vla.cpp 对照、怎么在固定的频率与核分区下测量（VLA 5 Hz、核 0–7；
+ONNX 解码器 50 Hz、核 14；1 kHz 总线、核 15），以及如何通过 Isaac-GR00T 的策略服务端
+协议运行。同芯片上的匹配 PyTorch ROCm 基线与 vla-hip 并列报告。通用的 GR00T N1.7 路径（LIBERO 检查点，
 `vrfai/gr00tn1d7-libero-gguf`）见 [roofline.md](roofline.md)，不依赖本文的任何内容。
 
 代码来自以下提交：`d784211`（输入、门控、GR00T 的 `VLA_HIP_STEPS`）、`ac29a20`
@@ -17,7 +16,7 @@ NVIDIA 的 GEAR-SONIC 全身控制器把一串 64 维的 motion token 转换成 
 （`bench/gr00t_sonic.py` 的周期调用选项）和 `56a4990`（单独的门控、路径变量）在
 v0.2.1 中。
 
-| | PyTorch ROCm 基线（PyTorch，ROCm 7.2.4） | vla-hip |
+| | PyTorch ROCm（本机） | vla-hip |
 |-|-------------------------------:|--------:|
 | BF16，4 步，GPU 空闲，p50 | 123 ms | 引擎 **61.4 ms**，观测到动作 62.4 ms |
 | BF16，4 步，闭环中 5 Hz，p50（p99） | 123（124）ms | 观测到动作 64.6（65.6）ms，在重建闭环的负载旁 |
@@ -29,9 +28,9 @@ v0.2.1 中。
 
 ## 1. 需要对齐的条件
 
-PyTorch ROCm 基线固定了哪些条件，vla-hip 的测试从哪里取得对应的东西：
+本页的部署约束，以及 vla-hip 测试从哪里取得对应的东西：
 
-| 约束 | PyTorch ROCm 基线 | vla-hip 的做法 |
+| 约束 | 部署目标 | vla-hip 的做法 |
 |------|----------|----------------|
 | 芯片 | Ryzen AI MAX+ 395，Radeon 8060S（gfx1151） | 同一型号（40 个 CU） |
 | 检查点 | `wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2`，BF16 | 同一套文件，转换成 BF16 GGUF（第 5 节） |
@@ -258,10 +257,10 @@ embodiment 映射、处理器配置和统计量。`use_relative_action` 为 0。
 的 Q 和 K/V、输出投影和两个 FFN 矩阵，以及 `proj_out2`。视觉塔、LM、VL 自注意力和
 embodiment 的 MLP 保持 BF16 / f32。
 
-PyTorch ROCm 基线的可选 int8 只覆盖 DiT 的 FFN（Triton kernel）。在 `VLA_HIP_EXPERT_I8=1` 之外
+该部署的可选 int8 只覆盖 DiT 的 FFN（Triton kernel）。在 `VLA_HIP_EXPERT_I8=1` 之外
 再设 `VLA_HIP_GR00T_I8_FFN=1` 就是这个范围：每个 DiT 层的两个 FFN 矩阵用 int8（每个
 flow 步读取的 832M 权重中的 604M，占 72.6%），注意力、交叉注意力的 K/V 和 `proj_out2`
-保持 BF16。PyTorch ROCm 基线如何量化这些权重（缩放粒度、取整方式）写在它引用的一份未公开的报告
+保持 BF16。PyTorch ROCm 基线如何量化这些权重（缩放粒度、取整方式）写在它引用的一份未采用私有编排器的报告
 里，所以范围一致，方案未必一致。这个选项适用于任何 GR00T N1.7 或 VLA-JEPA 的 GGUF；
 加入时它也通过了 LIBERO 的门控输入（arm max|Δ| 1.6e-3 到 1.1e-2），GEAR-SONIC 门控
 在它的 8 组输入上运行这个模式（第 8 节）。默认路径和全部 int8 的输出与之前逐位相同
@@ -447,7 +446,7 @@ $PY bench/gr00t_sonic_loop.py --load full --hz 5 --seconds 45     # 单次运行
 ```
 
 PyTorch ROCm 基线中 2.5 Hz 和 5 Hz 的结果来自它的闭环，而闭环的代码没有公开。
-`bench/gr00t_sonic_loop.py` 用公开组件（第 3 节）按PyTorch ROCm 基线的频率和核分配重建了这个
+`bench/gr00t_sonic_loop.py` 用公开组件（第 3 节）按该部署的频率和核分配重建了这个
 闭环：
 
 | 进程 | 核 | 周期 | 工作 |
@@ -491,7 +490,7 @@ PyTorch ROCm 基线中 2.5 Hz 和 5 Hz 的结果来自它的闭环，而闭环�
 | int8 DiT 只量化 FFN，2 步 | 2.5 Hz | | 41.9（42.9） | 40.0（41.4） | 40.8（41.7） | |
 | int8 DiT 只量化 FFN，2 步 | 5 Hz | 81（118） | 41.9（43.6） | 40.1（43.2） | 40.9（41.6） | 2.0x |
 
-PyTorch ROCm 基线的 int8 一行是只量化 FFN 的范围，所以它的加速比按那一行计算（若与所有 DiT GEMM
+该部署的 int8 一行是只量化 FFN 的范围，所以它的加速比按那一行计算（若与所有 DiT GEMM
 都用 int8 相比则为 2.1x）。只量化 FFN、5 Hz 的 `none` 运行中有一次调用耗时 167 ms
 （`render` 运行中最慢的一次为 74.5 ms），期间没有发现其他 `/dev/kfd` 用户；重跑该用例
 （22:53）得到 42.0（43.4），最慢 43.9 ms。其他运行中最慢的调用都在各自 p99 的 2 ms
@@ -504,24 +503,24 @@ PyTorch ROCm 基线的 int8 一行是只量化 FFN 的范围，所以它的加�
 - **CPU 上的两个循环代价很小。** bus 和 wbc 进程在只渲染的基础上再多 0.5–0.8 ms（引擎
   62.9 / 63.2 BF16，37.4 / 37.6 int8 DiT）：CPU 和 GPU 共用封装功耗和内存带宽。
 - **观测时效。** wbc 取用的 token 序号（p50）：BF16 在 2.5 Hz 时为 13，5 Hz 时为 9；
-  int8 DiT 2 步时为 13 和 7。PyTorch ROCm 基线的数值为 16、11 和 10。每个值约等于（延迟 + 半个
+  int8 DiT 2 步时为 13 和 7。该部署的数值为 16、11 和 10。每个值约等于（延迟 + 半个
   周期）/ 20 ms。脚本打印的最大值 39 来自第一个计入统计的输出块之前的预热输出块。
 
-闭环本身的计时没有PyTorch ROCm 基线的 SCHED_FIFO、隔离核和 PM QoS 请求（本机需要 root 权限），
+闭环本身的计时没有该部署的 SCHED_FIFO、隔离核和 PM QoS 请求（本机需要 root 权限），
 运行在普通内核上：
 
 - **wbc**：没有错过任何 20 ms 周期。解码器 p50 0.88–0.95 ms，p99.9 1.60–2.25 ms，
-  最大 4.1 ms；PyTorch ROCm 基线的 p99.9 为 1.80–2.42 ms。
+  最大 4.1 ms；该部署的 p99.9 为 1.80–2.42 ms。
 - **bus**：每个周期的计算量与PyTorch ROCm 基线相当：p50 120–129 µs，p99.9 214–246 µs，最大
   362 µs，PyTorch ROCm 基线为 175 / 296 / 463 µs。但唤醒最多晚 2.8 ms（p99.9 1.3–1.4 ms），所以
   约 45,000 个周期中有 63–96 个超过 1 ms，而PyTorch ROCm 基线一个都没有。
 
-VLA 的耗时不受这些影响。与PyTorch ROCm 基线的闭环相比，仍有以下不同：
+VLA 的耗时不受这些影响。与该部署的闭环相比，仍有以下不同：
 
-- **运动**：弹性绳在整个运行期间托住骨盆，所以机器人不会像PyTorch ROCm 基线的运行那样下蹲或
+- **运动**：弹性绳在整个运行期间托住骨盆，所以机器人不会像该部署的运行那样下蹲或
   行走；但解码器、PD 控制和物理仿真每个周期都照常运行（6–8 个接触点，状态数值正常）。
 - **观测构建和场景**：这里是按公开资料重写的；PyTorch ROCm 基线自己的版本没有公开。
-- **录像**：PyTorch ROCm 基线的编排进程可以用自己的渲染器录 mp4；计时运行期间是否开着录像，
+- **录像**：该部署的编排进程可以用自己的渲染器录 mp4；计时运行期间是否开着录像，
   文档没有说明。
 
 ### 5 Hz 持续 30 分钟
@@ -531,7 +530,7 @@ CONFIGS=bf16_4 LOADS=full RATES=5 RUN_SECONDS=1800 PY=$PY bench/gr00t_sonic_loop
 CONFIGS=i8ffn_2 LOADS=full RATES=5 RUN_SECONDS=1800 PY=$PY bench/gr00t_sonic_loop.sh
 ```
 
-PyTorch ROCm 基线的验收测试持续 30 分钟。这里同样在满负载下运行（2026-11-05 21:29 和 21:59，
+该部署的验收测试持续 30 分钟。这里同样在满负载下运行（2026-11-05 21:29 和 21:59，
 没有其他 `/dev/kfd` 用户）：
 
 | | BF16，4 步 | int8 DiT FFN，2 步 | PyTorch ROCm 基线，BF16，4 步 |
@@ -545,7 +544,7 @@ PyTorch ROCm 基线的验收测试持续 30 分钟。这里同样在满负载下
 | bus 执行时间 p99.9 / 最大，µs | 250 / 1838 | 260 / 610 | 302 / 500 |
 
 半小时里，vla-hip 的 p50 与 45 秒运行的结果一致（64.7 对 64.6，40.9 对 40.9），p99 比
-p50 高不到 1.4 ms，而PyTorch ROCm 基线的 p99 比它的 p50 高 54 ms。bus 的超时来自本机的实时配置
+p50 高不到 1.4 ms，而该部署的 p99 比它的 p50 高 54 ms。bus 的超时来自本机的实时配置
 （见上一节），两次运行中都占 0.18% 的周期。
 
 ### 与PyTorch ROCm 基线对比
@@ -561,7 +560,7 @@ p50 高不到 1.4 ms，而PyTorch ROCm 基线的 p99 比它的 p50 高 54 ms。b
 
 仍然不同的地方：
 
-- **int8 方案**：量化范围相同（只量化 FFN，`VLA_HIP_GR00T_I8_FFN`），但PyTorch ROCm 基线的缩放
+- **int8 方案**：量化范围相同（只量化 FFN，`VLA_HIP_GR00T_I8_FFN`），但该部署的缩放
   粒度和取整方式没有公开（第 6 节）。
 - **闭环**：用公开组件重建（见上文），不是PyTorch ROCm 基线自己的闭环，也没有它的实时配置。
 - **计时范围**：PyTorch ROCm 基线没有说明 VLA 的计时从哪里开始；它的闭环各行把渲染和观测构建
@@ -580,7 +579,7 @@ VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 $PY bench/gr00t_sonic.py openloop
 VLA_HIP_EXPERT_I8=1 VLA_HIP_GR00T_I8_FFN=1 VLA_HIP_STEPS=2 $PY bench/gr00t_sonic.py openloop
 ```
 
-PyTorch ROCm 基线的指标：从一帧录制画面预测 40 步，把 40 × 64 个 motion token 值与录制值比较，
+该部署的指标：从一帧录制画面预测 40 步，把 40 × 64 个 motion token 值与录制值比较，
 一是吸附前的 MSE，二是吸附到 1/16 网格后与录制值相同的比例。`openloop` 从每个 episode
 取 5 帧（均匀分布，每帧之后都还有 40 帧），共 270 个样本；每个种子一条噪声流：
 
@@ -596,7 +595,7 @@ PyTorch ROCm 基线的指标：从一帧录制画面预测 40 步，把 40 × 64
 int8 权重在表中所示的位数上不改变这些指标；2 个 flow 步会让 MSE 和网格吻合率都略微
 下降。PyTorch ROCm 基线认为它的可选配置"在多次运行的波动范围之内"。
 
-模型卡给出的范围是 0.001–0.003。PyTorch ROCm 基线的第三个指标，即解码后关节目标的偏差（0.030
+模型卡给出的范围是 0.001–0.003。该部署的第三个指标，即解码后关节目标的偏差（0.030
 rad），需要 SONIC 解码器，这里没有复现。
 
 ## 11. Isaac-GR00T 的策略服务端协议

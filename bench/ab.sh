@@ -44,7 +44,7 @@
 # VLA_JEPA_GGUF, TURBOVLA_GGUF, VLA_ADAPTER_GGUF, XR0_GGUF, XR1_GGUF,
 # LINGBOT_VLA2_GGUF, XVLA_GGUF, as for the gates. Each pi0.5 shape, SmolVLA's 3 cameras at
 # 48 tokens and the gr00t-sonic set rerun the work of a measurement elsewhere
-# (FlashRT, NVIDIA, VLA-HWBench, the PyTorch ROCm baseline):
+# (FlashRT, NVIDIA, VLA-HWBench, GEAR-SONIC PyTorch ROCm baseline):
 # docs/pi05-comparison.md, "Matching the work", says which and what still
 # differs.
 set -euo pipefail

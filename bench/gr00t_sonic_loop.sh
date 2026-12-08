@@ -1,7 +1,7 @@
 #!/bin/bash
 # bench/gr00t_sonic_loop.py for every load (none, render, full), configuration and rate
 # (2.5, 5 Hz), 45 s each. Configurations: bf16_4 (BF16, 4 steps), i8_2 (int8 DiT, 2 steps),
-# i8ffn_2 (int8 for the DiT FFN only, 2 steps: the PyTorch ROCm baseline's). A run starts on a quiet
+# i8ffn_2 (int8 for the DiT FFN only, 2 steps: matched PyTorch optional config). A run starts on a quiet
 # GPU: no other /dev/kfd user, then 15 s with none arriving; other users seen during a run are
 # listed under it. CONFIGS, LOADS, RATES and RUN_SECONDS pick a subset or another length.
 #

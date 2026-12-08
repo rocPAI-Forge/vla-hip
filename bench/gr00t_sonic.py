@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""GR00T N1.7 on the GEAR-SONIC checkpoint, measured the way the PyTorch ROCm baseline measures its VLA (docs/gr00t-sonic.md).
+"""GR00T N1.7 on the GEAR-SONIC checkpoint, measured under this page's
+rate and core map (docs/gr00t-sonic.md).
 
     gr00t_sonic.py inputs   [--out tests/data/gr00t_sonic]
     gr00t_sonic.py openloop --gguf G [--seeds 0,1] [--per-episode 5]
@@ -14,7 +15,7 @@ Paths: SONIC_CKPT (the checkpoint directory), SONIC_DS (the dataset) and
 GR00T_SONIC_GGUF (default $SONIC_CKPT/gr00t-sonic.gguf), or --stats / --ds /
 --gguf.
 Observations follow the eval path of Isaac-GR00T 3df8b38, the commit that added
-the embodiment and the one the PyTorch ROCm baseline pins; vla.cpp's client does the same:
+the embodiment pinned for this GEAR-SONIC deployment; vla.cpp's client does the same:
 
 - image: letterbox to square, shortest edge 256 (INTER_AREA), centre crop of
   0.95, shortest edge 256;
@@ -39,7 +40,7 @@ boundaries and adds the engine's vision, prefix and denoise times and the rest
 of the call. Side loads for paced calls: --keepalive US runs bench/gpu_keepalive
 (make HIP_ARCH=gfx1151 bench/gpu_keepalive), a one-wave kernel every US
 microseconds, so the GPU does not idle between calls; --busy-cores spins a
-process on each of those cores, the PyTorch ROCm baseline's way to keep the CPU
+process on each of those cores, a way to keep the CPU
 package awake without root, and moves this process off them.
 """
 

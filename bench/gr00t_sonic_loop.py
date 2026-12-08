@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""vla-hip inside a rebuilt SONIC closed loop (docs/gr00t-sonic.md,
+"""vla-hip inside a rebuilt GEAR-SONIC closed loop (docs/gr00t-sonic.md,
 "Next to the closed loop's load").
 
     gr00t_sonic_loop.py [--hz 5] [--seconds 45] [--load full|render|none] [--task squat]
 
-the PyTorch ROCm baseline times its VLA inside a closed loop of three processes. This
-rebuilds the loop from public parts, with the PyTorch ROCm baseline's rates and core
-placement, to time vla-hip beside the same kind of load:
+Times vla-hip inside a closed loop of three processes rebuilt from public
+parts, at the rates and core placement used for the PyTorch ROCm baseline on
+this APU:
 
 - bus, core 15: the 1 kHz EtherCAT master emulation. Every 1 ms: read the
   RxPDO image, two 0.5 ms MuJoCo steps of the G1 (gear_sonic's

@@ -154,6 +154,76 @@ def fig_energy():
     fig.savefig(HERE / "fig_energy.pdf")
 
 
+def fig_sonic_stack():
+    """Deployment stack: rates and core partition on one APU."""
+    fig, ax = plt.subplots(figsize=(7.2, 2.55))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 4.2)
+    ax.axis("off")
+    boxes = [
+        (0.2, 2.6, 2.3, 1.2, "Ego camera\n640×480 + prompt\n+ 46-d state", "#e9ecef"),
+        (2.8, 2.6, 2.6, 1.2, "GR00T N1.7 VLA\ncores 0–7 · 5 Hz\nvla-hip / PyTorch", "#c1121f"),
+        (5.7, 2.6, 2.0, 1.2, "64-d motion\ntokens\n(40-step chunk)", "#f4a261"),
+        (8.0, 2.6, 1.8, 1.2, "Unitree G1\n(sim)", "#2a9d8f"),
+        (2.8, 0.35, 2.6, 1.35, "GEAR-SONIC decoder\nONNX · core 14\n50 Hz", "#457b9d"),
+        (5.7, 0.35, 2.0, 1.35, "1 kHz bus / PD\ncore 15", "#1d3557"),
+    ]
+    for x, y, w, h, text, col in boxes:
+        ax.add_patch(plt.Rectangle((x, y), w, h, facecolor=col, edgecolor="black",
+                                   linewidth=0.8, alpha=0.9, zorder=2))
+        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=7.5,
+                color="white" if col in ("#c1121f", "#1d3557", "#457b9d", "#2a9d8f") else "black",
+                zorder=3)
+    # arrows
+    for x0, x1, y in [(2.5, 2.8, 3.2), (5.4, 5.7, 3.2), (7.7, 8.0, 3.2)]:
+        ax.annotate("", xy=(x1, y), xytext=(x0, y),
+                    arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
+    ax.annotate("", xy=(4.1, 2.6), xytext=(4.1, 1.7),
+                arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
+    ax.annotate("", xy=(6.7, 2.6), xytext=(6.7, 1.7),
+                arrowprops=dict(arrowstyle="->", color="black", lw=1.0), zorder=1)
+    ax.annotate("", xy=(8.9, 2.6), xytext=(7.7, 1.0),
+                arrowprops=dict(arrowstyle="->", color="black", lw=1.0,
+                                connectionstyle="arc3,rad=-0.2"), zorder=1)
+    ax.text(5.0, 0.05, "Same Ryzen AI Max+ 395 package (shared LPDDR5X)", ha="center",
+            fontsize=8, color="black")
+    fig.tight_layout()
+    fig.savefig(HERE / "fig_sonic_stack.pdf")
+
+
+def fig_sonic_headroom():
+    """200 ms policy period: latency vs headroom at 5 Hz under full load."""
+    fig, ax = plt.subplots(figsize=(7.2, 2.4))
+    period = 200.0
+    rows = [
+        ("PyTorch ROCm BF16, 4 steps\np50 (p99 30 min)", 123.0, 177.0, "#9e9e9e"),
+        ("vla-hip BF16, 4 steps\np50 (p99 30 min)", 64.7, 66.0, "#c1121f"),
+        ("vla-hip int8 FFN, 2 steps\np50 (p99)", 40.9, 41.6, "#780000"),
+    ]
+    y = list(range(len(rows)))[::-1]
+    for i, (label, p50, p99, col) in enumerate(rows):
+        yi = y[i]
+        ax.barh(yi, period, height=0.55, color="#e9ecef", edgecolor="none", zorder=1)
+        ax.barh(yi, p50, height=0.55, color=col, edgecolor="none", zorder=2, label=None)
+        # p99 tick
+        ax.plot([p99, p99], [yi - 0.28, yi + 0.28], color="black", lw=1.2, zorder=3)
+        ax.text(p50 / 2, yi, f"{p50:.0f} ms", ha="center", va="center", fontsize=8,
+                color="white", zorder=4)
+        spare = period - p50
+        if spare > 25:
+            ax.text(p50 + spare / 2, yi, f"{spare:.0f} ms free", ha="center", va="center",
+                    fontsize=7.5, color="black", zorder=4)
+    ax.set_yticks(y)
+    ax.set_yticklabels([r[0] for r in rows], fontsize=8)
+    ax.set_xlim(0, period)
+    ax.set_xlabel("one 5 Hz policy period (200 ms)")
+    ax.axvline(period, color="black", lw=0.8)
+    ax.text(period, max(y) + 0.55, "period end", ha="right", fontsize=7)
+    ax.set_title("Observation-to-action latency under the full bus/decoder load", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(HERE / "fig_sonic_headroom.pdf")
+
+
 if __name__ == "__main__":
     latency_table()
     print()
@@ -168,3 +238,6 @@ if __name__ == "__main__":
     fig_latency()
     fig_ablation()
     fig_energy()
+    fig_sonic_stack()
+    fig_sonic_headroom()
+    print("wrote fig_sonic_stack.pdf, fig_sonic_headroom.pdf")

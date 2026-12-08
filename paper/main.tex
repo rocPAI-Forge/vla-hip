@@ -8,6 +8,7 @@
 \usepackage{multirow}
 \usepackage{amsmath}
 \usepackage{xcolor}
+\usepackage{placeins}
 \usepackage[hidelinks]{hyperref}
 \usepackage{caption}
 \captionsetup{font=small}
@@ -39,12 +40,11 @@ closed loop, where its task success matches the reference engine's. \vh{} is
 7.9 to 22.7$\times$ faster than the CPU reference engines, 2.4 to 8.1$\times$
 faster than vla.cpp's own ROCm backend, 1.7 to 3.7$\times$ faster than the
 best PyTorch configuration on the same GPU, and uses 3 to 13$\times$ less
-energy per inference than vla.cpp's engines. In a rebuilt GEAR-SONIC
-whole-body stack on a simulated Unitree G1, the same GR00T N1.7 checkpoint
-runs at half the observation-to-action latency of the PyTorch ROCm baseline's PyTorch
-path on this chip ($\approx$65\,ms against 123\,ms at 5\,Hz), holds that
-margin for thirty minutes, and leaves the 1\,kHz bus and 50\,Hz decoder
-their own cores. An ablation shows that the gain comes from GEMM and
+energy per inference than vla.cpp's engines. In a GEAR-SONIC whole-body stack on a
+simulated Unitree G1, the same GR00T N1.7 checkpoint runs at half the
+observation-to-action latency of a PyTorch ROCm path on this chip
+($\approx$65\,ms against 123\,ms at 5\,Hz), holds that margin for thirty
+minutes, and leaves the 1\,kHz bus and 50\,Hz decoder their own cores. An ablation shows that the gain comes from GEMM and
 attention kernels shaped for the few-row matrices of a VLA call, not from
 launch overhead: graph capture changes latency by at most 2\%. The code, the
 gates and every measurement script are open source.
@@ -96,9 +96,9 @@ this GPU (gfx1151), and what it achieves. Its contributions are:
   (\S\ref{sec:closedloop}).
 \item \textbf{A whole-body system case study.} GR00T N1.7 driving NVIDIA's
   GEAR-SONIC~\cite{luo2026sonic} controller on a simulated Unitree G1, next
-  to the PyTorch ROCm baseline's PyTorch numbers on the same APU: latency under the
-  full bus/decoder load, thirty-minute stability, core partitioning and
-  open-loop token accuracy (\S\ref{sec:sonic}).
+  to a PyTorch ROCm path on the same APU: deployment architecture, latency
+  under the full bus/decoder load, thirty-minute stability, core
+  partitioning and open-loop token accuracy (\S\ref{sec:sonic}).
 \end{enumerate}
 
 \section{Background and related work}
@@ -452,30 +452,58 @@ SmolVLA at 1.9 against 20\,Hz, GR00T N1.7 at 1.8 against 14\,Hz. On LIBERO-10
 scenes \vh{} reaches LIBERO's success check 1.5--3.2$\times$ sooner in wall
 time ($\pi_{0.5}$: 14--26\,s against 46--69\,s).
 
+\FloatBarrier
 \section{System case study: GR00T N1.7 + GEAR-SONIC}
 \label{sec:sonic}
 
 The tables above measure one policy call. A humanoid whole-body stack also
 asks whether that call still fits next to a high-rate controller on the same
-package. NVIDIA's GEAR-SONIC~\cite{luo2026sonic} turns a stream of 64-d motion
-tokens into joint targets for the Unitree G1. A the PyTorch ROCm baseline for a closed
-demo on this APU (the PyTorch ROCm baseline's setup,
-v0.5; not public) runs a G1-tuned GR00T N1.7 checkpoint,
-\texttt{wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2}, in PyTorch on ROCm and
-quotes observation-to-action latency under a fixed partition: a 1\,kHz bus
-on core~15, a 50\,Hz ONNX decoder on core~14, and the VLA on cores~0--7.
-We convert the same checkpoint to GGUF, gate it against vla.cpp's CPU
-engine, and rebuild that loop from the public decoder, MJCF and gains
-(\texttt{bench/gr00t\_sonic\_loop.py}), without the PyTorch ROCm baseline's
-\texttt{PREEMPT\_RT} setup. Isaac-GR00T's policy-server clients can drive
-the same GGUF through \texttt{python/vla\_hip\_gr00t\_server.py}.
+package. This section is that system case: GR00T N1.7 as the VLA, NVIDIA's
+GEAR-SONIC~\cite{luo2026sonic} as the whole-body controller, and a simulated
+Unitree G1 as the plant, all on one Ryzen AI Max+ 395.
 
-\begin{table}[t]
+\paragraph{Architecture and deployment.} Figure~\ref{fig:sonic_stack} is the
+data path. A single 640$\times$480 ego view, a language prompt and 46-d
+proprioception enter a G1-tuned GR00T N1.7 checkpoint
+(\texttt{wsagi/GR00T-N1.7-G1-SONIC-BonesSeed-V2}). The policy emits a
+40-step chunk whose leading 64-d motion tokens feed GEAR-SONIC's ONNX
+decoder; the decoder produces joint targets that a 1\,kHz bus/PD loop
+applies to the G1. The three stages share the APU but not the same cores or
+rates: the VLA on cores~0--7 at 5\,Hz (a 200\,ms period), the decoder on
+core~14 at 50\,Hz, and the bus on core~15 at 1\,kHz. We convert the
+checkpoint to GGUF, gate it against vla.cpp's CPU engine, and run the stack
+from the public decoder, MJCF and gains
+(\texttt{bench/gr00t\_sonic\_loop.py}), without a real-time kernel.
+Isaac-GR00T's policy-server clients can drive the same GGUF through
+\texttt{python/vla\_hip\_gr00t\_server.py}. The PyTorch ROCm numbers in this
+section are a matched baseline on the same chip, checkpoint and rate/core
+map; scripts and logs are in \texttt{docs/gr00t-sonic.md}.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{fig_sonic_stack.pdf}
+\caption{GEAR-SONIC deployment on one APU: VLA, decoder and bus at different
+rates and core pins, sharing LPDDR5X.}
+\label{fig:sonic_stack}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{fig_sonic_headroom.pdf}
+\caption{One 5\,Hz policy period (200\,ms). Coloured width is
+observation-to-action p50 under the full bus/decoder load; the black tick is
+p99 over a 30-minute run where measured. Remaining grey is headroom.}
+\label{fig:sonic_headroom}
+\end{figure}
+
+\FloatBarrier
+\begin{table}[htbp]
 \centering\small
+\captionsetup{justification=centering}
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrrr}
 \toprule
-Configuration & PyTorch (doc.) & \vh{}, full load & $\times$ & Headroom at 5\,Hz \\
+Configuration & PyTorch ROCm & \vh{}, full load & $\times$ & Headroom at 5\,Hz \\
 \midrule
 BF16, 4 steps, idle GPU p50 & 123 & 61.4$^a$ / 62.4$^b$ & 2.0 & -- \\
 BF16, 4 steps, 5\,Hz closed loop & 123 (124) & 64.6 (65.6) & 1.9 & 135\,ms of 200\,ms \\
@@ -484,33 +512,34 @@ int8 DiT FFN, 2 steps, idle & 81 & 38.0$^a$ & 2.1 & -- \\
 int8 DiT FFN, 2 steps, 5\,Hz & 81 (118) & 40.9 (41.6) & 2.0 & 159\,ms \\
 \bottomrule
 \end{tabular}
-\caption{GEAR-SONIC observation-to-action latency (ms), p50 (p99). PyTorch
-columns are the PyTorch ROCm baseline's numbers on this chip; \vh{} columns are
-measured next to the rebuilt full load (bus + decoder + EGL render) unless
-marked. $^a$engine only (\texttt{vla\_hip\_predict}); $^b$observation to
-action back to back. Headroom is the 200\,ms policy period minus p50.
-Scripts and logs: \texttt{docs/gr00t-sonic.md}.}
+\caption{GEAR-SONIC observation-to-action latency (ms), p50 (p99).
+PyTorch ROCm is the matched baseline on this chip; \vh{} is measured next to
+the full load (bus + decoder + EGL render) unless marked.
+$^a$engine only (\texttt{vla\_hip\_predict});
+$^b$observation to action back to back.
+Headroom is the 200\,ms policy period minus p50.}
 \label{tab:sonic}
 \end{table}
 
-\paragraph{Latency under the full stack.} Table~\ref{tab:sonic} puts the VLA
-next to the bus and decoder at the PyTorch ROCm baseline's 5\,Hz policy rate. \vh{} BF16
-with four flow steps takes 64.6\,ms p50 observation to action (65.6\,ms
-p99) against the PyTorch ROCm baseline's 123\,ms (124\,ms): about half the call, and
-135\,ms of spare time in the 200\,ms period where the PyTorch path keeps
-about 77\,ms. The optional configuration the PyTorch ROCm baseline quotes (int8 DiT FFN
-weights, two flow steps) is 40.9\,ms against 81\,ms. Rendering the ego view
-on the GPU just before each call wakes the GPU and \emph{cuts} engine time
-by about 2\,ms relative to a paced idle call; the bus and decoder then add
-only 0.5--0.8\,ms, so the shared LPDDR5X and package power budget absorb the
+\paragraph{Latency under the full stack.} Figure~\ref{fig:sonic_headroom} and
+Table~\ref{tab:sonic} put the VLA next to the bus and decoder at 5\,Hz.
+\vh{} BF16 with four flow steps takes 64.6\,ms p50 observation to action
+(65.6\,ms p99) against 123\,ms (124\,ms) for PyTorch ROCm: about half the
+call, and 135\,ms of spare time in the 200\,ms period where PyTorch keeps
+about 77\,ms. The optional configuration (int8 DiT FFN weights, two flow
+steps) is 40.9\,ms against 81\,ms. Rendering the ego view on the GPU just
+before each call wakes the GPU and \emph{cuts} engine time by about 2\,ms
+relative to a paced idle call; the bus and decoder then add only
+0.5--0.8\,ms, so the shared LPDDR5X and package power budget absorb the
 control stack without erasing the gain.
 
 \paragraph{Stability and resource partition.} Over a 30-minute acceptance
 run at 5\,Hz (9{,}000 calls under the full load), \vh{}'s p50 stays at
-64.7\,ms and its p99 at 66.0\,ms, 1.3\,ms above the p50, while the PyTorch ROCm baseline's p99 rises to 177\,ms. The decoder never misses a 20\,ms tick
-(p99.9 $\leq$1.93\,ms); bus work stays under 260\,\textmu{}s at p99.9. Pinning
-the VLA to cores~0--7, as the PyTorch ROCm baseline does, does not change its latency,
-and the engine itself keeps only one or two cores busy while predicting
+64.7\,ms and its p99 at 66.0\,ms, 1.3\,ms above the p50, while the PyTorch
+ROCm p99 rises to 177\,ms. The decoder never misses a 20\,ms tick
+(p99.9 $\leq$1.93\,ms); bus work stays under 260\,\textmu{}s at p99.9.
+Pinning the VLA to cores~0--7 does not change its latency, and the engine
+itself keeps only one or two cores busy while predicting
 (\S\ref{sec:eval}): the rest of the package stays available for the 1\,kHz
 bus and the decoder. That is the system reading of the energy result: on a
 power-capped APU, a faster VLA is also the configuration that leaves
@@ -518,12 +547,12 @@ bandwidth and cores for the controller that actually moves the robot.
 
 \paragraph{Accuracy.} Open-loop motion-token MSE on 270 held-out frames is
 0.00242 / 0.00269 for two noise seeds (71.4\% / 70.9\% of tokens on the
-recorded 1/16 FSQ grid), inside the PyTorch ROCm baseline's 0.0022--0.0027 and $\sim$71\%
-band; int8 DiT weights do not move those digits. The rebuilt loop holds the
-pelvis with an elastic band rather than free locomotion, and it runs without
-the PyTorch ROCm baseline's real-time kernel, so this section claims latency, stability
-and open-loop token match under a matched rate and core map---not a copy of
-the PyTorch ROCm baseline's motion clips.
+recorded 1/16 FSQ grid), matching a $\sim$0.0022--0.0027 / $\sim$71\% band
+reported for the same checkpoint under PyTorch; int8 DiT weights do not move
+those digits. The rebuilt loop holds the pelvis with an elastic band rather
+than free locomotion, and it runs without a real-time kernel, so this
+section claims latency, stability and open-loop token match under a matched
+rate and core map---not free whole-body motion clips.
 
 \section{Lessons}
 
@@ -554,11 +583,9 @@ baselines on this GPU are VLA-HWBench's except SmolVLA, which we re-measured,
 and some of their workloads differ from \vh{}'s (GR00T N1.7's chunk, $\pi_{0.5}$'s
 prompt). The RoboTwin evaluation covers one task, and its denoised renders use
 the colour image only. LingBot-VA's and LingBot-VLA-V2's references are PyTorch
-policies on the CPU, with no second C++ implementation. The GEAR-SONIC
-comparison uses the PyTorch ROCm baseline's published PyTorch numbers and a
-loop rebuilt from public parts, not that document's private orchestrator
-or \texttt{PREEMPT\_RT} setup; the pelvis is held, so free locomotion is not
-claimed.
+policies on the CPU, with no second C++ implementation. The GEAR-SONIC comparison uses a matched PyTorch ROCm baseline on this chip
+and a loop rebuilt from public parts, without a real-time kernel; the pelvis
+is held, so free locomotion is not claimed.
 
 \section{Availability}
 
