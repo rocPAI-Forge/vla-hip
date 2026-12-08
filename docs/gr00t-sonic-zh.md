@@ -724,14 +724,65 @@ token，直到下一个动作块到达。同一个闭环，vla-hip 只用三分�
 25.0 s），走起来 3 次。网页按同样的方式统计（`web --history`）；它的视频选的是 CPU 引擎在
 25.0 s 摔倒的那一轮。
 
+#### VLA 该多久调用一次
+
+演示每 0.2 s 调用一次 VLA，原因有两个：它依照的PyTorch ROCm 基线就是这样定的（SONIC 的 VLA 5 Hz、
+解码器 50 Hz、机器人 1 kHz）；而一个 40 token 的动作块持续 800 ms，5 Hz 的策略只用到每个
+计划的前五分之一。算上每次调用前约 5 ms 的渲染，vla-hip 在 BF16 下（往返 64 ms）最高可到约 14 Hz，
+int8 DiT 权重加 2 个 flow 步（往返 37 ms）可到约 24 Hz。`bench/gr00t_sonic_hz.sh` 回答提高频率值不值：默认时间表，VLA 分别
+以 5、7.5、10、14 Hz（BF16，4 步）和 10、15 Hz（int8 DiT，2 步；`VLA_HIP_EXPERT_I8=1
+VLA_HIP_STEPS=2`）调用，三轮，各设置交替进行，每次运行独占 GPU：
+
+```bash
+PY=$PY CHART_PY=<装了 matplotlib 的 python> bench/gr00t_sonic_hz.sh   # outputs/sonic_demo/hz，约 25 分钟
+```
+
+2026-11-19 的三轮（所用引擎构建的输出与 v0.3.3 逐位相同；取三次运行的均值，各次不同时
+括号里给出范围）：
+
+| 设置 | 每秒调用 | 往返 p50 | 使用时的计划年龄 p50 | 关节加速度 RMS（rad/s²） | 骨盆倾角 p95 | GPU 忙 | 封装功率（空闲 12-13 W） | 摔倒 | 行走 |
+|------|--------:|--------:|--------------------:|------------------------:|------------:|------:|-----------------------:|----:|----:|
+| BF16，4 步，5 Hz | 4.9 | 63.8 ms | 160 ms | 23.8（21.3-25.7） | 10.3° | 33% | 49.3 W | 0/3 | 3/3 |
+| BF16，4 步，7.5 Hz | 7.3 | 63.8 ms | 120 ms | 27.3（25.4-29.4） | 9.8° | 48% | 65.7 W | 0/3 | 3/3 |
+| BF16，4 步，10 Hz | 9.7 | 63.8 ms | 107 ms（100-120） | 46.5（32.0-59.2） | 11.0° | 63% | 80.7 W | 0/3 | 3/3 |
+| BF16，4 步，14 Hz | 13.4 | 65.9 ms | 100 ms | 36.2（28.3-40.3） | 31.2°（9.8-73.6） | 85% | 87.5 W | 1/3（24.6 s） | 2/3 |
+| int8 DiT，2 步，10 Hz | 9.7 | 36.8 ms | 80 ms | 26.7（20.8-33.4） | 11.4° | 37% | 55.1 W | 0/3 | 3/3 |
+| int8 DiT，2 步，15 Hz | 14.6 | 36.7 ms | 60 ms | 30.4（26.8-32.4） | 10.3° | 54% | 73.3 W | 0/3 | 3/3 |
+
+计划年龄是 wbc 所用 token 的序号乘 20 ms，大约等于往返时间加半个调用周期，以 20 ms 为
+单位。关节加速度是机器人自由站立期间，50 Hz 日志里 29 个身体关节二阶差分的 RMS：越低
+越平顺。所有设置都没有出现动作块用完。
+
+- 频率越高，计划越新，但动作并不更平顺。BF16 从 5 Hz 提到 14 Hz，计划年龄从 160 ms 降到
+  100 ms，关节加速度却上升（23.8 到 36-47），封装功率从 49 W 升到 88 W。每个回答都是用新
+  噪声重新采样的，wbc 会立即切换过去：回答越多，切换越多。
+- 160 到 100 ms 的下限就是往返时间。BF16 超过 10 Hz 后只有功率在涨；14 Hz 超出了 64 ms
+  往返能给出的频率（实际 13.4），GPU 忙到 85%，三次中摔倒一次。
+- int8 DiT 权重加 2 步把往返时间减半（36.8 ms），所以 10 Hz 时计划只有 80 ms，动作和
+  BF16 5 Hz 一样平顺（26.7 对 23.8，在各次运行的波动之内），功率只比 BF16 5 Hz 多 6 W，
+  比 BF16 10 Hz 少 26 W。15 Hz 时计划年龄到 60 ms。
+- 演示默认仍用 BF16 5 Hz：动作最平顺、功率最低、GPU 还空着三分之二。需要反应快的场合
+  （移动的目标、中途打断），用 int8 加 2 步、10 Hz。int8 和 2 步在精度上的代价见第 6 节和
+  第 10 节。
+
+`bench/gr00t_sonic_hz.py` 生成汇总（`summary`：上表和 `summary.json`）、每个设置第 1 轮
+按同一时钟拼成的 3 x 2 视频（`grid`，每格下方是它的数字和三轮的统计）和四联图（`chart`：
+计划年龄、关节加速度、功率、GPU）：
+
+![六个设置的计划年龄、关节加速度、功率和 GPU](img/g1_sonic_hz_chart.png)
+
+演示的常见问题和回答（包括这次扫描）见 [g1-demo-faq-zh.md](g1-demo-faq-zh.md)。
+
 后续还没做的：在同一块 GPU 上、VLA 旁边再跑第二个模型（FoundationStereo 的 HIP 移植，
-双目深度，用网页上显示的那部分余量）；int8 DiT 权重加 2 个 flow 步（约 40 ms），VLA 提到
-10 Hz；检查点的更多指令（kick、dance、jump on one leg）；在这台机器上提供、可以由观众下
-指令的实时版；以及在接入实体 G1 之前，离线检查真实相机画面与训练画面的差距。
+双目深度，用网页上显示的那部分余量）；检查点的更多指令（kick、dance、jump on one leg）；在这台机器上提供、可以由观众下
+指令的实时版；以及在接入实体 G1 之前，离线检查真实相机画面与训练画面的差距。对这个差距在
+仿真里的初步测试（把画面换成照片和真实感场景，开环和闭环），以及途中发现的、与相机无关的行走
+起步问题，见 [g1-real2sim2real-zh.md](g1-real2sim2real-zh.md)。
 
 它就是第 9 节的闭环，所以限制相同（没有 SCHED_FIFO、独立核和 PM QoS；场景和观测构造
 是用公开资料重建的），机器人相机看到的是训练画面里那种灰色场景。换成实体 G1 时，需要
-用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距。
+用它自己的总线接口替换 MuJoCo，并检查真实相机画面与训练画面的差距（G1 没有骨盆相机；
+[g1-real2sim2real-zh.md](g1-real2sim2real-zh.md#3-相机)）。
 
 ## 12. 端到端复现
 
@@ -775,6 +826,7 @@ $PY tests/test_gr00t_server.py
 $PY bench/gr00t_sonic_demo.py run
 $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
 PY=$PY bench/gr00t_sonic_demo.sh          # 三个引擎、网页和它的 zip
+PY=$PY CHART_PY=<装了 matplotlib 的 python> bench/gr00t_sonic_hz.sh   # VLA 该多久调用一次
 ```
 
 测延迟需要机器安静：没有其他 `/dev/kfd` 用户，也没有占 CPU 的任务（它们共用内存
@@ -815,5 +867,6 @@ PY=$PY bench/gr00t_sonic_demo.sh          # 三个引擎、网页和它的 zip
 | `python/vla_hip_gr00t_server.py`、`tests/test_gr00t_server.py` | 基于 vla-hip 的 Isaac-GR00T 策略服务端协议，以及它与 `bench/gr00t_sonic.py` 的对照测试 |
 | `bench/gr00t_sonic_demo.py`、`bench/gr00t_sonic_demo.html`、`bench/gr00t_sonic_demo.sh` | 仿真演示：闭环里松开的 G1，通过协议驱动；`run`（含 CPU 与 GPU 采样）、`render`、`web` 及其网页模板 |
 | `bench/gr00t_sonic_grid.py` | 一次会话的各引擎按同一时钟并排，每格画上记录的频率、往返时间、GPU、CPU、功率、计划年龄和摔倒（README 里的 WebP） |
+| `bench/gr00t_sonic_hz.sh`、`bench/gr00t_sonic_hz.py` | VLA 该多久调用一次：六个设置、三轮；`summary`、`grid`（3 x 2 视频）、`chart` |
 | `src/gr00t.c` | GR00T N1.7 和 VLA-JEPA 的 `VLA_HIP_STEPS`；`VLA_HIP_GR00T_I8_FFN`；最近 8 种输入形状各一个 graph |
 | 测量机器上的日志（不在 git 中） | `outputs/ab/sonic-20261105-183336.log`、`outputs/ab/sonic-ffn-20261105.log`、`outputs/sonic/loop-20261105.log`、`outputs/sonic/loop-ffn-20261105.log`、`outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`、`outputs/sonic/paced-20261106.log` |

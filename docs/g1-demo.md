@@ -6,7 +6,8 @@ Isaac-GR00T's policy-server protocol, GEAR-SONIC's whole-body controller and
 the robot's 1 kHz loop run on their own CPU cores. This page goes from a
 fresh machine to the demo's web page. What the demo measures and why is in
 [gr00t-sonic.md](gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol)
-(Chinese: [g1-demo-zh.md](g1-demo-zh.md)).
+(Chinese: [g1-demo-zh.md](g1-demo-zh.md)); questions asked about it, with
+the answers: [g1-demo-faq.md](g1-demo-faq.md).
 
 Two ways to show it:
 

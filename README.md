@@ -121,7 +121,14 @@ the three engines side by side, the numbers
 unzip and open `index.html`). To run it on a Strix Halo from scratch (about
 30 minutes, one script): [docs/g1-demo.md](docs/g1-demo.md) (Chinese:
 [docs/g1-demo-zh.md](docs/g1-demo-zh.md)); what it measures:
-[docs/gr00t-sonic.md](docs/gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol).
+[docs/gr00t-sonic.md](docs/gr00t-sonic.md#simulation-demo-the-g1-through-the-protocol);
+questions asked about it, answered with the measurements (how it works,
+where its parts come from, what carries over to a real G1, GPU busy percent,
+precision, how often to call the VLA, cameras): [docs/g1-demo-faq.md](docs/g1-demo-faq.md)
+(Chinese: [docs/g1-demo-faq-zh.md](docs/g1-demo-faq-zh.md)); what it means
+before a physical G1 (the camera exists only in simulation; images and
+motion style; walk onset from rest): [docs/g1-real2sim2real.md](docs/g1-real2sim2real.md)
+(Chinese: [docs/g1-real2sim2real-zh.md](docs/g1-real2sim2real-zh.md)).
 
 ## Scope
 
@@ -397,6 +404,8 @@ on average, a noise draw by 1.6e-1: 80x and 59x.
 - VLA-JEPA on GR00T N1.7's path: shapes, ledger, gate and its noise floor against vla.cpp with F32 weights, LIBERO closed loop: [docs/roofline.md](docs/roofline.md#vla-jepa-2-views-226-tokens-7-actions-4-steps-475-ms-measured-461-with-int8-dit-28-ms-floor)
 - GR00T N1.7's GEAR-SONIC checkpoint (Unitree G1), on its own: download, conversion, gate, the Isaac-GR00T policy server, a MuJoCo demo of the G1 driven through it, and the GEAR-SONIC closed-loop tests on this APU: [docs/gr00t-sonic.md](docs/gr00t-sonic.md) (Chinese: [docs/gr00t-sonic-zh.md](docs/gr00t-sonic-zh.md))
 - The G1 demo set up from scratch on a Strix Halo, one script from a fresh clone to its web page (`bench/gr00t_sonic_demo_setup.sh`): [docs/g1-demo.md](docs/g1-demo.md) (Chinese: [docs/g1-demo-zh.md](docs/g1-demo-zh.md))
+- The G1 demo's questions and answers, each with a one-line answer, the details and the source: [docs/g1-demo-faq.md](docs/g1-demo-faq.md) (Chinese: [docs/g1-demo-faq-zh.md](docs/g1-demo-faq-zh.md))
+- The G1 demo's real2sim2real notes: where the camera and the training images come from, how the image changes the motions, walk onset from rest, the potential issues and the guidance for a physical G1: [docs/g1-real2sim2real.md](docs/g1-real2sim2real.md) (Chinese: [docs/g1-real2sim2real-zh.md](docs/g1-real2sim2real-zh.md))
 - LIBERO closed loop through vla.cpp's client (`python/vla_hip_server.py`, `bench/libero.sh`): [docs/roofline.md](docs/roofline.md#libero-closed-loop), [docs/python.md](docs/python.md#vlacpps-server-protocol)
 - Side-by-side LIBERO videos, three models on vla.cpp CPU / vla-hip BF16 / int8 on the wall clock (`bench/libero_video/`): [docs/python.md](docs/python.md#side-by-side-libero-videos)
 

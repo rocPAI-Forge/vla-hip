@@ -825,19 +825,83 @@ vla.cpp CPU fell in 2 of 4 (7.0 and 25.0 s) and walked in 3. The page
 counts them the same way (`web --history`); its videos are the session in
 which the CPU engine fell at 25.0 s.
 
+#### How often to call the VLA
+
+The demo asks every 0.2 s because the PyTorch ROCm baseline it follows does
+(SONIC's VLA at 5 Hz, the decoder at 50 Hz, the robot at 1 kHz) and because
+a 40-token chunk lasts 800 ms, so a 5 Hz policy acts on the first fifth of
+each plan. With the 5 ms of rendering before each call, vla-hip's round trip
+would allow about 14 Hz in BF16 (64 ms) and 24 Hz with int8 DiT weights and
+2 flow steps (37 ms). `bench/gr00t_sonic_hz.sh`
+asks how far raising the rate is worth it: the default script with the VLA
+at 5, 7.5, 10 and 14 Hz (BF16, 4 steps) and at 10 and 15 Hz (int8 DiT,
+2 steps; `VLA_HIP_EXPERT_I8=1 VLA_HIP_STEPS=2`), three rounds with the
+settings interleaved, each run alone on the GPU:
+
+```bash
+PY=$PY CHART_PY=<python with matplotlib> bench/gr00t_sonic_hz.sh   # outputs/sonic_demo/hz, about 25 min
+```
+
+Three rounds on 2026-11-19 (an engine build whose outputs are v0.3.3's bit for
+bit; mean of the three runs, range in brackets where the runs differ):
+
+| setting | calls a second | round trip p50 | plan age when used, p50 | joint acceleration RMS (rad/s²) | pelvis tilt p95 | GPU busy | package power (idle 12-13 W) | fell | walked |
+|---------|---------------:|---------------:|------------------------:|--------------------------------:|----------------:|---------:|-----------------------------:|-----:|-------:|
+| BF16, 4 steps, 5 Hz | 4.9 | 63.8 ms | 160 ms | 23.8 (21.3-25.7) | 10.3° | 33% | 49.3 W | 0/3 | 3/3 |
+| BF16, 4 steps, 7.5 Hz | 7.3 | 63.8 ms | 120 ms | 27.3 (25.4-29.4) | 9.8° | 48% | 65.7 W | 0/3 | 3/3 |
+| BF16, 4 steps, 10 Hz | 9.7 | 63.8 ms | 107 ms (100-120) | 46.5 (32.0-59.2) | 11.0° | 63% | 80.7 W | 0/3 | 3/3 |
+| BF16, 4 steps, 14 Hz | 13.4 | 65.9 ms | 100 ms | 36.2 (28.3-40.3) | 31.2° (9.8-73.6) | 85% | 87.5 W | 1/3 (24.6 s) | 2/3 |
+| int8 DiT, 2 steps, 10 Hz | 9.7 | 36.8 ms | 80 ms | 26.7 (20.8-33.4) | 11.4° | 37% | 55.1 W | 0/3 | 3/3 |
+| int8 DiT, 2 steps, 15 Hz | 14.6 | 36.7 ms | 60 ms | 30.4 (26.8-32.4) | 10.3° | 54% | 73.3 W | 0/3 | 3/3 |
+
+The plan age is the wbc's token index times 20 ms, so about the round trip
+plus half the call period, in 20 ms steps. The joint acceleration is the
+RMS of the second difference of the 29 body joints in the 50 Hz log while
+the robot is free and up: lower is smoother. No setting used a plan up.
+
+- A higher rate gives fresher plans, not smoother motion. In BF16, 5 to
+  14 Hz cuts the plan's age from 160 to 100 ms, while the joint
+  acceleration rises (23.8 to 36-47) and the package power goes from 49 to
+  88 W. Each answer is a new sample from new noise, and the wbc switches to
+  it at once: more answers, more switches.
+- The 160 to 100 ms floor is the round trip. Above 10 Hz in BF16 only
+  the power goes up; 14 Hz asks for more than the 64 ms round trip gives
+  (13.4 answered), the GPU is 85% busy, and one run of three fell.
+- int8 DiT weights with 2 steps halve the round trip (36.8 ms), so at 10 Hz
+  the plan is 80 ms old with the motion as smooth as BF16 at 5 Hz (26.7
+  against 23.8, within the runs' spread), for 6 W more than BF16 at 5 Hz and
+  26 W less than BF16 at 10 Hz. At 15 Hz it reaches 60 ms.
+- For the demo, BF16 at 5 Hz stays the default: the smoothest motion, the
+  lowest power, and two thirds of the GPU free. Where reaction time matters
+  (a moving target, an interruption), int8 with 2 steps at 10 Hz. Section 6
+  and section 10 give what int8 and 2 steps cost in accuracy.
+
+`bench/gr00t_sonic_hz.py` makes the summary (`summary`, the table above and
+`summary.json`), a 3 x 2 video of round 1 of each setting on one clock
+(`grid`, under each tile its numbers and the three rounds' tally) and a
+four-panel chart (`chart`: plan age, joint acceleration, power, GPU):
+
+![plan age, joint acceleration, power and GPU of the six settings](img/g1_sonic_hz_chart.png)
+
+The demo's questions and answers, this sweep's among them, are in
+[g1-demo-faq.md](g1-demo-faq.md).
+
 Next, not done yet: a second model on the same GPU next to the VLA (the
 FoundationStereo HIP port, stereo depth, in the headroom the page shows);
-int8 DiT weights with 2 flow steps (about 40 ms) and the VLA at 10 Hz;
 more of the checkpoint's instructions (kick, dance, jump on one leg); a live
 version, served from this machine, that takes instructions from the
 viewer; and the gap between a real camera's frames and the training views,
-offline, before any physical G1.
+offline, before any physical G1. A first look at that gap in simulation
+(the image replaced by photos and realistic scenes, open and closed loop),
+and a walk-onset issue found on the way that has nothing to do with the
+camera, are in [g1-real2sim2real.md](g1-real2sim2real.md).
 
 It is the loop of section 9, so the same limits hold (no SCHED_FIFO,
 isolated cores or PM QoS; the scene and observation building rebuilt from
 public parts), and the robot camera sees the grey scene the training views
 show. A physical G1 needs its own bus in place of MuJoCo's, and the gap
-between its camera and the training views checked.
+between its camera and the training views checked (a G1 has no pelvis
+camera; [g1-real2sim2real.md](g1-real2sim2real.md#3-cameras)).
 
 ## 12. Reproduce, end to end
 
@@ -882,6 +946,7 @@ $PY tests/test_gr00t_server.py
 $PY bench/gr00t_sonic_demo.py run
 $PY bench/gr00t_sonic_demo.py render outputs/sonic_demo/run.npz outputs/sonic_demo/g1_demo.mp4
 PY=$PY bench/gr00t_sonic_demo.sh          # the three engines, the web page and its zip
+PY=$PY CHART_PY=<python with matplotlib> bench/gr00t_sonic_hz.sh   # how often to call the VLA
 ```
 
 Latency runs want a quiet machine: no other `/dev/kfd` user and no
@@ -929,5 +994,6 @@ CPU-heavy job (they share the memory bandwidth). `bench/ab.sh -w` and
 | `python/vla_hip_gr00t_server.py`, `tests/test_gr00t_server.py` | Isaac-GR00T's policy-server protocol over vla-hip, and its check against `bench/gr00t_sonic.py` |
 | `bench/gr00t_sonic_demo.py`, `bench/gr00t_sonic_demo.html`, `bench/gr00t_sonic_demo.sh` | the simulation demo: the G1 free in the loop, driven through the protocol; `run` (with the CPU and GPU sampling), `render`, `web` and its page template |
 | `bench/gr00t_sonic_grid.py` | a session's engines side by side on one clock, each with its logged rate, round trip, GPU, CPU, power, plan age and fall (the README's WebP) |
+| `bench/gr00t_sonic_hz.sh`, `bench/gr00t_sonic_hz.py` | how often to call the VLA: six settings, three rounds; `summary`, `grid` (3 x 2 video), `chart` |
 | `src/gr00t.c` | `VLA_HIP_STEPS` for GR00T N1.7 and VLA-JEPA; `VLA_HIP_GR00T_I8_FFN`; a graph for each of the last 8 geometries |
 | logs on the measuring machine (not in git) | `outputs/ab/sonic-20261105-183336.log`, `outputs/ab/sonic-ffn-20261105.log`, `outputs/sonic/loop-20261105.log`, `outputs/sonic/loop-ffn-20261105.log`, `outputs/sonic/loop-30min-{bf16,i8ffn}-20261105.log`, `outputs/sonic/paced-20261106.log` |

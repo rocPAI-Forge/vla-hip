@@ -5,7 +5,7 @@ GR00T N1.7 的 GEAR-SONIC 检查点在一颗 Strix Halo 上实时驱动 MuJoCo �
 和机器人的 1 kHz 循环分别运行在各自的 CPU 核上。本页从一台全新的机器一直走到演示网页。
 演示测了什么、为什么这样测，见
 [gr00t-sonic-zh.md](gr00t-sonic-zh.md#仿真演示g1-通过协议运行)（英文版：
-[g1-demo.md](g1-demo.md)）。
+[g1-demo.md](g1-demo.md)）；关于它的常见问题和回答：[g1-demo-faq-zh.md](g1-demo-faq-zh.md)。
 
 展示有两种方式：
 
