@@ -4,7 +4,7 @@
     python3 paper/make_zh_en.py      # writes paper/main_vla-hip-paper_zh_en.tex
 
 The English text is main.tex verbatim; Chinese blocks are inserted after the
-lines below, so the line numbers refer to main.tex at commit fe61f92.
+lines below, so the line numbers refer to main.tex as of the Andy Luo author change.
 """
 from pathlib import Path
 
@@ -54,7 +54,7 @@ PREAMBLE = r"""% Nested ZH/EN review draft of main.tex (review aid, not the arXi
 \title{\vh: Real-Time Vision-Language-Action Inference on an AMD APU\\
 with HIP Kernels and Reference-Gated Numerics\\[0.6em]
 {\zhfont\large \vh{}：用 HIP 内核与参考门禁数值在 AMD APU 上\\实现实时视觉—语言—动作推理}}
-\author{Alex He\\\small Advanced Micro Devices, Inc. (AMD)\\\small \texttt{alehe@amd.com}\quad\href{https://github.com/alexhegit}{github.com/alexhegit}}
+\author{Alex He\qquad Andy Luo\\\small Advanced Micro Devices, Inc. (AMD)\\\small \texttt{alehe@amd.com} (\href{https://github.com/alexhegit}{github.com/alexhegit})\quad\texttt{andy.luo@amd.com}}
 \date{December 2026\quad/\quad{\zhfont 中英嵌套审阅稿}}
 
 \begin{document}
@@ -149,7 +149,7 @@ ZH = {
     663: r"\textbf{用好 APU 的两半。} GPU 运行 VLA，一个 CPU 核运行 50\,Hz 全身控制器且 p99.9 低于 2\,ms，另一个核运行 1\,kHz 总线；控制器不需要 GPU 时间，它与 VLA 之间只通过共享内存系统相互影响。",
     683: r"\vh{} 只在一种 ISA（gfx1151）上构建和测试过；CDNA 移植已在计划中但尚未完成。所有测量使用的系统配置在这颗芯片 45--120\,W cTDP 区间的上端，推理时封装功耗平均 85--93\,W；Ryzen AI 嵌入式 X199 以 45--55\,W 运行同一颗芯片，在那里稠密前缀和视觉塔等受算力限制的阶段会比受访存限制的去噪步骤慢得更多。X199 实机上的测量留待本报告的后续版本。所有闭环都在仿真中进行。这颗 GPU 上的 PyTorch 基线除我们复测的 SmolVLA 外都来自 VLA-HWBench，且部分工作负载与 \vh{} 不同（GR00T N1.7 的动作块、$\pi_{0.5}$ 的提示词）。RoboTwin 评测只覆盖一个任务，其降噪渲染只用了彩色图像。LingBot-VA 和 LingBot-VLA-V2 的参考是 CPU 上的 PyTorch 策略，没有第二个 C++ 实现。GEAR-SONIC 的对比使用本芯片上的对照 PyTorch ROCm 基线和用公开部件重建的闭环，没有实时内核。其计时运行固定了骨盆；自由运动演示只统计了每个引擎少数几次运行中的摔倒次数，说明的是趋势，不是成功率。",
     692: r"代码、门禁、输入集、测量脚本以及本报告每个数字背后的日志：\url{https://github.com/rocPAI-Forge/vla-hip}（Apache License 2.0），版本 v0.4.0。GGUF 文件来自 vrfai，或用仓库中的转换器从上游权重转换而来。LIBERO 对比、G1 演示和 RoboTwin 的视频见项目页 \url{https://rocpai-forge.github.io/vla-hip/}。",
-    699: r"感谢 Andy Luo（AMD）赞助本工作。本工作建立在 vla.cpp 和 Embodied.cpp 之上，它们的 CPU 引擎用作参考，也建立在各模型作者开源的权重之上。代码的开发和本报告的起草使用了 AI 编程助手；作者核查了全部代码、数据和文字。",
+    699: r"本工作建立在 vla.cpp 和 Embodied.cpp 之上，它们的 CPU 引擎用作参考，也建立在各模型作者开源的权重之上。代码的开发和本报告的起草使用了 AI 编程助手；作者们核查了全部代码、数据和文字。",
 }
 
 

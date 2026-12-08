@@ -26,3 +26,17 @@ abstract: >-
   LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA) on gfx1151
   (Strix Halo), each gated numerically against a CPU reference engine and
   checked in simulated closed loops.
+preferred-citation:
+  type: report
+  title: "vla-hip: Real-Time Vision-Language-Action Inference on an AMD APU with HIP Kernels and Reference-Gated Numerics"
+  authors:
+    - family-names: He
+      given-names: Alex
+      affiliation: "Advanced Micro Devices, Inc. (AMD)"
+      email: alehe@amd.com
+    - family-names: Luo
+      given-names: Andy
+      affiliation: "Advanced Micro Devices, Inc. (AMD)"
+      email: andy.luo@amd.com
+  year: 2026
+  url: "https://rocpai-forge.github.io/vla-hip/"
