@@ -70,6 +70,13 @@ finds that ``only compilation exists there'', that optimization widens the gap
 to an NVIDIA Jetson AGX Thor from 2.0--2.5$\times$ to 5.7--7.8$\times$, and
 that the vision stage runs largely without the matrix units.
 
+The chip matters beyond the desktop. AMD's Ryzen AI Embedded X100 series
+brings the same combination of Zen~5 cores, an RDNA~3.5 GPU and an NPU on one
+SoC to robots and other physical-AI systems, and AMD characterizes the
+series' top part, the X199, on a Ryzen AI Max+ 395 configured to the X199's
+clocks and power limits~\cite{amdx100}. Results on this chip therefore speak
+directly to that robotics platform.
+
 This report describes \vh{}~\cite{vlahipc}, an inference engine written directly in HIP~\cite{rocm} for
 this GPU (gfx1151), and what it achieves. Its contributions are:
 \begin{enumerate}
@@ -645,7 +652,13 @@ bandwidth for the controller.
 \section{Limitations}
 
 \vh{} has been built and tested on one ISA (gfx1151); CDNA ports are
-planned but not done. All closed loops are in simulation. The PyTorch
+planned but not done. All measurements use the Ryzen AI Max+ 395 at its
+default power limits, under which the socket draws 85--93\,W during
+inference; the Ryzen AI Embedded X199 runs the same kind of chip at 45--55\,W,
+where compute-bound stages such as dense prefixes and vision towers will
+slow down more than the memory-bound denoising steps. Measurements on X199
+hardware are left to a later version of this report. All closed loops are in
+simulation. The PyTorch
 baselines on this GPU are VLA-HWBench's except SmolVLA, which we re-measured,
 and some of their workloads differ from \vh{}'s (GR00T N1.7's chunk, $\pi_{0.5}$'s
 prompt). The RoboTwin evaluation covers one task, and its denoised renders use
