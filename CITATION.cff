@@ -9,8 +9,8 @@ authors:
     email: alehe@amd.com
 repository-code: "https://github.com/rocPAI-Forge/vla-hip"
 license: Apache-2.0
-version: 0.4.0
-date-released: "2026-12-06"
+version: 0.4.1
+date-released: "2026-12-09"
 keywords:
   - vision-language-action
   - robot learning
@@ -39,4 +39,9 @@ preferred-citation:
       affiliation: "Advanced Micro Devices, Inc. (AMD)"
       email: andy.luo@amd.com
   year: 2026
-  url: "https://rocpai-forge.github.io/vla-hip/"
+  doi: "10.48550/arXiv.2612.13120"
+  url: "https://arxiv.org/abs/2612.13120"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.13120"
+      description: "arXiv identifier"

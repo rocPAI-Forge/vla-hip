@@ -9,6 +9,11 @@ Correctness oracle and GGUF packaging stay with
 [VinRobotics/vla.cpp](https://github.com/VinRobotics/vla.cpp). This repo owns the
 AMD path: residency, short-sequence GEMM/attention, and fused denoise steps.
 
+Paper: [arXiv:2612.13120](https://arxiv.org/abs/2612.13120), *vla-hip:
+Real-Time Vision-Language-Action Inference on an AMD APU with HIP Kernels and
+Reference-Gated Numerics* (Alex He, Andy Luo); project page
+[rocpai-forge.github.io/vla-hip](https://rocpai-forge.github.io/vla-hip/).
+
 ![LIBERO-10 task 3 on one Ryzen AI Max+ 395: pi0.5, SmolVLA and GR00T N1.7 on vla.cpp's CPU engine, vla-hip BF16 and vla-hip int8, with each engine's policy rate, GPU and CPU](docs/img/libero10_grid_t3.webp)
 
 Three VLA models on one Strix Halo, in LIBERO's closed loop at 4× speed:
@@ -20,7 +25,11 @@ GPU at 7.5-21 Hz and keeps the CPU almost free
 
 ## Releases
 
-- **[v0.4.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.4.0)** (latest, 2026-12-06): eleven models, seven of them new since v0.3.4; v0.4.0-rc1's outputs bit for bit (all 196).
+- **[v0.4.1](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.4.1)** (latest, 2026-12-09): documents, the paper and bench scripts; the engine is v0.4.0's, with its outputs bit for bit.
+  - The technical report, [arXiv:2612.13120](https://arxiv.org/abs/2612.13120), in [paper/](paper/): its LaTeX source (v2, which corrects v1's description of FlashRT's ROCm backends), figures (`paper/figures.py`) and raw logs (`paper/data`), with the scripts behind them: `bench/ablation.sh` (the ablation ladder), `bench/energy.sh` (energy per inference from package power) and `bench/lerobot_baseline.py` (LeRobot's PyTorch on this GPU).
+  - The G1 demo: questions and answers ([docs/g1-demo-faq.md](docs/g1-demo-faq.md)), notes on taking it from simulation to a physical robot ([docs/g1-real2sim2real.md](docs/g1-real2sim2real.md)), both also in Chinese, and how often to call the VLA (`bench/gr00t_sonic_hz.sh`).
+  - The project is named vla-hip, at `rocPAI-Forge/vla-hip`; [NOTICE](NOTICE) lists third-party code and test data with their licences, and [CITATION.cff](CITATION.cff) cites the software and the report.
+- **[v0.4.0](https://github.com/rocPAI-Forge/vla-hip/releases/tag/v0.4.0)** (2026-12-06): eleven models, seven of them new since v0.3.4; v0.4.0-rc1's outputs bit for bit (all 196).
   - New since rc1: [X-VLA](docs/xvla.md) (DaViT vision, BART encoder, a 24-block soft-prompted DiT; gated against Embodied.cpp's CPU engine with F32 weights) and [LingBot-VLA-V2](docs/lingbot-vla2.md) (Qwen3-VL-4B with a 36-layer MoE action expert; gated against the upstream PyTorch policy), both behind the `vla_hip_*` API. With rc1's TurboVLA, VLA-Adapter, Xiaomi-Robotics-0, Xiaomi-Robotics-1 and LingBot-VA, the whole v0.4.0 batch of [docs/new-models.md](docs/new-models.md) is in.
   - Closed loops: X-VLA on LIBERO, 776 / 780 of 800 in BF16 over two seeds and 778 / 772 with int8 DiT, against 774 for Embodied.cpp's CPU engine in the same harness. LingBot-VLA-V2 on RoboTwin 2.0 `beat_block_hammer`, 10 of 10 seeds with the post-trained checkpoint, on the raw frames and on frames denoised by OIDN 2.5.1 on the GPU.
   - RoboTwin 2.0 on an AMD machine, [docs/robotwin.md](docs/robotwin.md) (Chinese: [docs/robotwin-zh.md](docs/robotwin-zh.md)): setup, a curobo stub, and denoising with OIDN 2.5.1's HIP device (`python/oidn_denoise.py`, `--denoise hip`), since sapien's own denoiser needs CUDA.

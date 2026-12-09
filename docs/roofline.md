@@ -689,10 +689,13 @@ On the same work, VLA-HWBench measured the authors' PyTorch on this chip at
 24.2 ms per step, horizon 16), against vla-hip's 14.8 / 15.5 / 9.7 ms (6.9
 with int8 DiT) per phase and step at horizon 40. VLA-HWBench's Thor run puts
 FlashRT on a Jetson AGX Thor at 80.7 / 60.9 / 45.6 ms (FP16 / FP8 / NVFP4).
-There is no FlashRT number on this chip to compare with: FlashRT's GR00T N1.7
-frontend (`groot_n17`) has no gfx1151 route (on its `main`, 86ef457d of
-2026-10-29, the AMD routes are CDNA3 and CDNA4 only), so every FlashRT figure
-here is from VLA-HWBench's Thor run. vla.cpp on this CPU (16 threads) takes
+FlashRT has had a gfx1151 route for GR00T N1.7 since 2026-11-04 (its PR #248,
+`groot_n17_rdna.py`, BF16 behind a PyTorch frontend). Its
+`docs/deployment_amd_groot_n17.md` (main, 2026-12-07) reports 136.63 ms model
+time with HIP graphs on this chip against 256.21 ms for Isaac-GR00T eager, on a
+DROID workload: two cameras with two history frames each, horizon 40, four
+steps. That is not vla-hip's two-view LIBERO case, so it is context, not a
+matched pair; we have not rerun it. vla.cpp on this CPU (16 threads) takes
 548 ms (vision 228 ms), and on this GPU through its ROCm backend 210 ms
 (table above).
 

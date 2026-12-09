@@ -26,9 +26,9 @@ with HIP Kernels and Reference-Gated Numerics}
 \begin{abstract}
 Vision-language-action (VLA) policies are deployed on small computers next to
 the robot, where their inference latency sets the control rate. Optimized VLA
-inference exists for NVIDIA GPUs and for CPUs, but on AMD hardware only
-generic compilation is available, and a recent benchmark on an AMD Ryzen AI
-Max+ 395 finds no fused kernels or low-bit paths for VLAs there. We present
+inference is mature on NVIDIA GPUs and on CPUs. On an AMD Ryzen AI Max+ 395,
+a recent benchmark finds no fused kernels or low-bit paths for VLAs, and
+FlashRT's newer RDNA backend runs three policies in BF16. We present
 \vh{}, a single HIP inference engine that runs eleven open policies on the
 Radeon 8060S integrated GPU of that chip (gfx1151): SmolVLA, $\pi_{0.5}$,
 GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and -1,
@@ -60,12 +60,14 @@ action tokens~\cite{black2025pi0,black2025pi05,bjorck2025gr00t,shukor2025smolvla
 On the robot, the time of one such call bounds how often the policy can
 replan, and slow calls force long open-loop action chunks.
 
-Deployment-oriented runtimes exist for some of these models. TensorRT~\cite{tensorrt} and
-FlashRT~\cite{su2026flashrt} target NVIDIA GPUs; vla.cpp~\cite{nguyen2026vlacpp}
+Deployment-oriented runtimes exist for some of these models. TensorRT~\cite{tensorrt}
+targets NVIDIA GPUs; FlashRT~\cite{su2026flashrt} targets them first and has
+ROCm backends for CDNA and RDNA GPUs; vla.cpp~\cite{nguyen2026vlacpp}
 and Embodied.cpp~\cite{xu2026embodiedcpp} are portable C++ runtimes built on
 ggml~\cite{ggml}. On AMD's Strix Halo APU, a 40-CU RDNA~3.5 GPU sharing LPDDR5X
 memory with sixteen Zen~5 cores in one package, the situation is different:
-VLA-HWBench~\cite{xu2026vlahwbench} measures eighteen VLAs on this chip and
+VLA-HWBench~\cite{xu2026vlahwbench} measures eighteen VLAs on this chip
+through PyTorch and
 finds that ``only compilation exists there'', that optimization widens the gap
 to an NVIDIA Jetson AGX Thor from 2.0--2.5$\times$ to 5.7--7.8$\times$, and
 that the vision stage runs largely without the matrix units.
@@ -132,8 +134,10 @@ an action head over 10--60 tokens, run once or a few times.
 
 \paragraph{Inference runtimes.} TensorRT~\cite{tensorrt} and FlashRT~\cite{su2026flashrt}
 reach tens of milliseconds for $\pi_{0.5}$ and GR00T N1.7 on a Jetson AGX Thor
-with fused kernels, CUDA graphs and FP8/NVFP4 weights; FlashRT also has a ROCm
-backend for CDNA data-center GPUs (MI300X, MI350X) but not for RDNA APUs.
+with fused kernels, CUDA graphs and FP8/NVFP4 weights. FlashRT also has two
+ROCm backends: one for CDNA data-center GPUs (MI300X, MI350X), and one for
+RDNA GPUs, this chip's gfx1151 included, that runs $\pi_{0.5}$, GR00T N1.7
+and LingBot-VLA-V2 in BF16 behind a PyTorch frontend.
 vla.cpp~\cite{nguyen2026vlacpp} and Embodied.cpp~\cite{xu2026embodiedcpp} are
 portable ggml-based C++ runtimes with CPU and GPU backends, including ROCm for
 vla.cpp. LeRobot~\cite{cadene2026lerobot} runs several policies in PyTorch
